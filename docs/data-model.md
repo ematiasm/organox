@@ -6,6 +6,8 @@ sources:
   - migrations/0001_init.sql
   - migrations/0003_purchase_orders.sql
   - migrations/0004_purchase_order_conversion.sql
+  - migrations/0005_expenses_enum.sql
+  - migrations/0006_expenses.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
   - src/ledger/mod.rs
   - src/money.rs
@@ -16,8 +18,9 @@ sources:
   - src/customer_accounts/service.rs
   - src/supplier_accounts/service.rs
   - src/payments/service.rs
+  - src/expenses/service.rs
   - src/auth/service.rs
-verified: 48087a6
+verified: ca767d5
 status: current
 ---
 
@@ -25,7 +28,7 @@ status: current
 
 ## How to read this document
 
-The schema is 31 tables and 2 derived balance views in one Postgres database.
+The schema is 33 tables and 3 derived balance views in one Postgres database.
 `migrations/0001_init.sql` is the single consolidated pre-production baseline
 (including `product_groups.share_price`, the composite return line-item foreign
 keys and ceiling triggers, the operational/ledger actor foreign keys, and the
@@ -35,6 +38,11 @@ schema changes are new numbered migrations, never edits to an applied migration.
 the order-supplier fallback setting, the purchase-order documents and their
 1:1 link from purchases; `migrations/0004_purchase_order_conversion.sql` scopes
 the manual open-draft uniqueness index to unlinked purchases.
+`migrations/0005_expenses_enum.sql` adds the `expense_payable` ledger account
+kind, and `migrations/0006_expenses.sql` seeds the fifth control account
+`expenses_payable`, adds `expense_categories` and `expenses` (with sequence
+`expenses_doc_number_seq`), links expenses into `journal_entries` and
+`payments`, and adds the `ledger_expense_balances` view.
 
 Three mechanisms enforce financial and operational integrity at the database
 layer:
@@ -68,7 +76,10 @@ layer:
   discardable, confirmation freezes the supplier/line snapshots, total and
   `doc_number`, and a confirmed order can only move to `converted` or `cancelled`
   without changing those frozen fields; their lines are mutable only while the
-  parent order is a draft.
+  parent order is a draft. Expense documents (`expenses`) are created
+  immutable: a trigger forbids `DELETE` and rejects any update to identity or
+  financial columns, allowing only `due_date`, `external_reference`, `note`,
+  and `updated_at` to change (`migrations/0006_expenses.sql`).
 
 ## Catalog and stock
 
@@ -350,8 +361,8 @@ erDiagram
 ## Unified double-entry ledger, wallets, and auth
 
 All financial movements — wallet cash flows, customer AR, supplier AP, sales
-revenue, purchases cost, operating expenses, and manual adjustments — live in
-four append-only tables governed by ADR 0015:
+revenue, purchases cost, operating expenses, expenses payable, and manual
+adjustments — live in four append-only tables governed by ADR 0015:
 
 ```mermaid
 erDiagram
@@ -371,6 +382,10 @@ erDiagram
     journal_lines ||--o| payment_tenders : "backs cash_leg 1:1"
     wallets ||--o{ payment_tenders : "receives or pays"
     payment_methods ||--o{ payment_tenders : "tendered via"
+    expense_categories ||--o{ expenses : "classifies"
+    suppliers ||--o{ expenses : "tagged on"
+    expenses ||--o{ journal_entries : "accrual and payments"
+    expenses ||--o{ payments : "settled by"
     users ||--o{ sessions : "owns"
 
     ledger_accounts {
@@ -388,6 +403,7 @@ erDiagram
         uuid purchase_id FK
         uuid credit_note_id FK
         uuid purchase_return_id FK
+        uuid expense_id FK
         uuid reverses_entry_id FK
         uuid idempotency_scope
         text idempotency_key
@@ -444,6 +460,7 @@ erDiagram
         uuid purchase_id FK
         uuid credit_note_id FK
         uuid purchase_return_id FK
+        uuid expense_id FK
         text note
         uuid created_by FK
         timestamptz created_at
@@ -459,6 +476,31 @@ erDiagram
         text reference_number
         text note
         timestamptz created_at
+    }
+    expense_categories {
+        uuid id PK
+        text name
+        boolean is_active
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    expenses {
+        uuid id PK
+        bigint doc_number
+        uuid category_id FK
+        uuid supplier_id FK
+        text payee_name
+        text document_type
+        text external_reference
+        text description
+        text note
+        date expense_date
+        date due_date
+        numeric total
+        text idempotency_key
+        uuid created_by FK
+        timestamptz created_at
+        timestamptz updated_at
     }
     users {
         uuid id PK
@@ -513,16 +555,18 @@ erDiagram
     }
 ```
 
-Four system control accounts are seeded in `ledger_accounts` by
-`migrations/0001_init.sql`: `sales_revenue` (`revenue`, credit normal),
-`purchases_cost` (`purchases`, debit normal), `operating_expenses` (`expense`,
-debit normal), and `manual_adjustments` (`adjustment`, credit normal). Each
+Five system control accounts are seeded in `ledger_accounts`: `sales_revenue`
+(`revenue`, credit normal), `purchases_cost` (`purchases`, debit normal),
+`operating_expenses` (`expense`, debit normal), and `manual_adjustments`
+(`adjustment`, credit normal) by `migrations/0001_init.sql`, plus
+`expenses_payable` (`expense_payable`, credit normal,
+`00000000-0000-4000-8000-000000000005`) by `migrations/0006_expenses.sql`. Each
 account's `normal_side` must match its `kind`
-(`ledger_accounts_normal_side_matches_kind`), and only the four system kinds
+(`ledger_accounts_normal_side_matches_kind`), and only the five system kinds
 carry a non-blank unique `code` (`ledger_accounts_system_code_required`).
 
-Two SQL views derive live balances from the ledger with zero duplication
-(`migrations/0001_init.sql:1989-2035`):
+Three SQL views derive live balances from the ledger with zero duplication
+(`migrations/0001_init.sql:1989-2035`, `migrations/0006_expenses.sql`):
 - `ledger_wallet_balances` (`migrations/0001_init.sql:1989-1996`): per wallet,
   `wallet_id`, `account_id`, and
   `balance = COALESCE(SUM(debit - credit), 0)::numeric(14,2)`, so debit is
@@ -544,6 +588,15 @@ Two SQL views derive live balances from the ledger with zero duplication
   - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`.
   - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`.
   - Together these rules preserve the identity `balance = outstanding_total - available_credit` before and after reversing receipts, payments, credit refunds, credit notes, or purchase returns.
+- `ledger_expense_balances` (`migrations/0006_expenses.sql`): one row per
+  expense with `expense_id`, `accrual_entry_id`, `charge_line_id`, `total`,
+  `is_voided`, `paid_total`, `outstanding_total`, and `status`
+  (`voided`/`pending`/`partial`/`paid`). `paid_total` sums
+  `ledger_allocations.amount` targeting the accrual's `expense_payable`
+  `charge` line where neither the source payment entry nor the accrual entry is
+  reversed; `outstanding_total` is `0` when voided and `total - paid_total`
+  otherwise. List, detail, payment, void, and summary reads all consume this
+  single-source view.
 
 `app_settings` and `business_profile` are singletons (`id boolean PRIMARY KEY
 CHECK (id)`). `app_settings` stores the store `timezone` (validated against
@@ -577,15 +630,16 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
   `movement_reason`, `credit_note_surplus_mode`, `purchase_return_surplus_mode`,
   `ledger_account_kind`, `posting_side`, `journal_entry_type`,
   `journal_line_kind`); `sales.status`, `purchases.status`, `purchase_orders.status`,
-  `payments.kind`, and `payments.direction` are `text` columns guarded by
-  `CHECK` constraints.
+  `payments.kind`, `payments.direction`, and `expenses.document_type` are
+  `text` columns guarded by `CHECK` constraints.
 - Operational and ledger actor columns all enforce `REFERENCES public.users(id)
   ON DELETE RESTRICT`: `sales.created_by`, `sales.completed_by`,
   `purchases.created_by`, `purchases.completed_by`,
   `purchase_orders.created_by`, `purchase_orders.confirmed_by`,
   `purchase_orders.cancelled_by`, `credit_notes.created_by`,
-  `purchase_returns.created_by`, `stock_movements.created_by`,
-  `journal_entries.created_by`, and `payments.created_by`. Users are
+  `purchase_returns.created_by`, `expenses.created_by`,
+  `stock_movements.created_by`, `journal_entries.created_by`, and
+  `payments.created_by`. Users are
   soft-deactivated (`users.is_active`, ADR 0009), never deleted while referenced,
   so historical attribution stays verifiable. `login_attempts.username` remains
   intentionally unlinked from `users` so failed login tracking cannot enumerate
@@ -615,14 +669,17 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `purchase_return_items` | Lines of a purchase return, pinned to the returned purchase line | `id uuid PK`, `purchase_return_id`, `purchase_id`, `purchase_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_return_id, purchase_item_id)` (`migrations/0001_init.sql:1159`); composite FKs `(purchase_return_id, purchase_id) -> purchase_returns(id, purchase_id)` (`:1375`) and `(purchase_id, purchase_item_id, product_id) -> purchase_items(purchase_id, id, product_id)` (`:1383`), both `ON DELETE RESTRICT`; deferred trigger `purchase_return_items_fit_purchase_line_check` (`:2799-2802`) caps cumulative returned quantity per `purchase_item_id` at `purchase_items.quantity` and requires the frozen `unit_cost`; `product_name`/`sku`/`unit_code` snapshot the parent `purchase_items` line at issue time | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
 | `payment_methods` | Named tender pointing at a default wallet | `id uuid PK`, `name`, `wallet_id`, `is_active` | `payments::service` | No |
-| `payments` | Unified operational payment header (sales, purchases, returns, counterparty receipts/payments/credit refunds) mapped 1:1 to a posted `journal_entries` row | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `payments_doc_number_seq`), `kind text`, `direction text`, `total numeric(14,2) > 0`, `journal_entry_id uuid UNIQUE FK`, nullable party FKs (`customer_id`, `supplier_id`), nullable document FKs (`sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`), `note text`, `created_by uuid FK` | `payments::operational::insert_operational_payment` | **Yes** — `payments_append_only` |
+| `payments` | Unified operational payment header (sales, purchases, returns, counterparty receipts/payments/credit refunds, expense payments) mapped 1:1 to a posted `journal_entries` row | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `payments_doc_number_seq`), `kind text` (`sale_payment`, `purchase_payment`, `customer_receipt`, `supplier_payment`, `credit_note_refund`, `purchase_return_refund`, `customer_credit_refund`, `supplier_credit_refund`, `expense_payment`), `direction text`, `total numeric(14,2) > 0`, `journal_entry_id uuid UNIQUE FK`, nullable party FKs (`customer_id`, `supplier_id`), nullable document FKs (`sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `expense_id`), `note text`, `created_by uuid FK`; `expense_payment` requires direction `outflow`, `expense_id NOT NULL`, and both party FKs `NULL` | `payments::operational::insert_operational_payment` | **Yes** — `payments_append_only` |
 | `payment_tenders` | Individual tender lines of an operational payment, mapped 1:1 to wallet `cash_leg` `journal_lines` | `id uuid PK`, `payment_id uuid FK`, `line_no smallint > 0` (`UNIQUE (payment_id, line_no)`), `payment_method_id uuid FK`, `wallet_id uuid FK`, `amount numeric(14,2) > 0`, `journal_line_id uuid UNIQUE FK`, `reference_number text`, `note text` | `payments::operational::insert_operational_payment` | **Yes** — `payment_tenders_append_only` |
-| `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 4 seeded control accounts; system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind`, `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seed | **Yes** — `ledger_accounts_append_only` |
-| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`) | **Yes** — `journal_entries_append_only` |
+| `expense_categories` | Owner-managed expense classification catalog, seeded with seven editable defaults (`Utilities`, `Rent`, `Maintenance`, `Taxes & Fees`, `Freight & Shipping`, `Supplies`, `Miscellaneous`) | `id uuid PK`, `name text` (non-blank, unique on `lower(btrim(name))` via `expense_categories_name_lower_unique`), `is_active boolean NOT NULL DEFAULT true`, timestamps | `expenses::service` | No — rename/deactivate only (no delete endpoint) |
+| `expenses` | Immutable expense document numbered `EXP-XXXXXX` with optional informational supplier tag and optional idempotency key | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `expenses_doc_number_seq`, positive), `category_id uuid FK` (`ON DELETE RESTRICT`), `supplier_id uuid FK` (`ON DELETE RESTRICT`, informational only), `payee_name text`, `document_type text` (`invoice`/`receipt`/`ticket`/`tax_bill`/`other`), `external_reference text`, `description text`, `note text`, `expense_date date`, `due_date date`, `total numeric(14,2) > 0`, `idempotency_key text` (partial unique `expenses_idempotency_key_unique`), `created_by uuid FK`; derived balances and status come from `ledger_expense_balances` | `expenses::service` | **Frozen** — `expenses_prevent_delete_or_immutable_update` forbids `DELETE` and allows only `due_date`, `external_reference`, `note`, `updated_at` updates |
+| `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 5 seeded control accounts (`sales_revenue`, `purchases_cost`, `operating_expenses`, `manual_adjustments`, `expenses_payable`); system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind` (includes `expense_payable`), `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seeds | **Yes** — `ledger_accounts_append_only` |
+| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `expense_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`, `expenses`) | **Yes** — `journal_entries_append_only` |
 | `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
-| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`) | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
+| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`), including `expense_payable` `payment -> charge` links for the same expense | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
 | `ledger_party_balances` (view) | Derived balances per `customer_ar`/`supplier_ap` account: `balance`, charged/credited totals, `outstanding_total`, and `available_credit` | `account_id`, `account_kind`, `balance`, `charged_total`, `credited_total`, `outstanding_total`, `available_credit` | Derived on read | Read-only view |
 | `ledger_wallet_balances` (view) | Derived wallet balance (`COALESCE(SUM(debit - credit), 0)`) per wallet account | `wallet_id`, `account_id`, `balance` | Derived on read | Read-only view |
+| `ledger_expense_balances` (view) | Single-source derived expense balances and lifecycle status | `expense_id`, `accrual_entry_id`, `charge_line_id`, `total`, `is_voided`, `paid_total`, `outstanding_total`, `status` (`pending`/`partial`/`paid`/`voided`) | Derived on read | Read-only view |
 | `users` | Login identity, public operator label and role | `id uuid PK`, `username citext`, `display_name`, `email citext`, `password_hash`, `role`, `is_active` | `auth::service` | No — soft deactivation |
 | `sessions` | Live sessions keyed by SHA-256 of cookie token | `token_hash bytea PK`, `user_id`, `user_agent`, `expires_at` | `auth::service` | No |
 | `login_attempts` | Per-username brute-force counter and lockout (no FK to `users`) | `username citext PK`, `failed_count`, `window_start`, `blocked_until` | `ratelimit::AccountLimiter` | No |
@@ -638,7 +695,7 @@ by the column definitions:
 |---|---|---|
 | `numeric(12,2)` | Unit prices and unit costs | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `purchase_items.unit_cost`, `purchase_order_items.unit_cost`, `purchase_return_items.unit_cost` |
 | `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity` |
-| `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
+| `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `expenses.total`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
 
 **Unit.** Every money column is a decimal with two fractional digits, and every
 quantity a decimal with three. Rust uses `rust_decimal::Decimal`, and decimals
@@ -708,6 +765,15 @@ Document headers and lines enforce these constraints at the schema level:
 | `purchase_return_items_product_name_not_blank` | `btrim(product_name) <> ''` |
 | `purchase_return_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
 | `purchase_return_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
+| `expense_categories_name_not_blank` | `btrim(name) <> ''` |
+| `expenses_doc_number_positive` | `doc_number > 0` |
+| `expenses_document_type_valid` | `document_type IN ('invoice', 'receipt', 'ticket', 'tax_bill', 'other')` |
+| `expenses_payee_name_not_blank` | `btrim(payee_name) <> ''` |
+| `expenses_external_reference_not_blank` | `external_reference IS NULL OR btrim(external_reference) <> ''` |
+| `expenses_description_not_blank` | `btrim(description) <> ''` |
+| `expenses_note_not_blank` | `note IS NULL OR btrim(note) <> ''` |
+| `expenses_total_positive` | `total > 0` |
+| `expenses_idempotency_key_not_blank` | `idempotency_key IS NULL OR btrim(idempotency_key) <> ''` |
 
 Database triggers enforce the double-entry sub-ledger invariants across rows:
 
@@ -742,12 +808,14 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
 - **Allocation validation & ceilings**: `ledger_allocations` only connects a
   credit source (`payment`, `return_credit`) to a valid target (`charge`,
   `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**
-  (`customer_ar` or `supplier_ap`) where neither the source nor the target
-  journal entry has been reversed; a `return_refund` target must be funded by
-  the `return_credit` line of the same journal entry, and active allocations
-  (ignoring allocations whose opposite side's entry is reversed) never exceed
-  either the source line amount or the target line amount (checked on insert and
-  again deferred at commit).
+  (`customer_ar`, `supplier_ap`, or `expense_payable`) where neither the source
+  nor the target journal entry has been reversed. On `expense_payable` the link
+  is restricted to `payment -> charge` between entries sharing the same non-null
+  `expense_id` (`ledger_allocations_validate_before_insert`). A `return_refund`
+  target must be funded by the `return_credit` line of the same journal entry,
+  and active allocations (ignoring allocations whose opposite side's entry is
+  reversed) never exceed either the source line amount or the target line amount
+  (checked on insert and again deferred at commit).
 - **Full refund attribution (`DEFERRABLE INITIALLY DEFERRED`)**: every
   `return_refund` and `credit_refund` line must have `SUM(allocations) = line
   amount` before commit, ensuring no unattributed refund can exist.
@@ -806,13 +874,26 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   coexist for the same user. `product_supplier_costs.is_preferred` is guarded by
   partial unique index `product_supplier_costs_one_preferred_per_product` on
   `(product_id) WHERE is_preferred`.
-- **Actor foreign keys**: all twelve operational/ledger actor columns
+- **Expenses immutability and accrual reversal guard**: `expenses_are_immutable`
+  (`expenses_prevent_delete_or_immutable_update`, migration 0006) rejects
+  `DELETE` and rejects any update to `id`, `doc_number`, `category_id`,
+  `supplier_id`, `payee_name`, `document_type`, `description`, `expense_date`,
+  `total`, `idempotency_key`, `created_by`, or `created_at`; only `due_date`,
+  `external_reference`, `note`, and `updated_at` may change.
+  `journal_entries_validate_before_insert` rejects reversing a first-class
+  `entry_type = 'expense'` accrual while any active (non-reversed source entry)
+  `ledger_allocations` row targets its `expense_payable` `charge` line. The
+  `expense_payable` line rules in `journal_lines_validate_before_insert` require
+  `charge` credits without `counterpart_line_id` and `payment` debits with a
+  same-entry `counterpart_line_id` pointing to a wallet `cash_leg`; a wallet
+  `cash_leg` on a first-class expense entry requires `payment_method_id`.
+- **Actor foreign keys**: all thirteen operational/ledger actor columns
   (`sales.created_by`, `sales.completed_by`, `purchases.created_by`,
   `purchases.completed_by`, `purchase_orders.created_by`,
   `purchase_orders.confirmed_by`, `purchase_orders.cancelled_by`,
   `credit_notes.created_by`, `purchase_returns.created_by`,
-  `stock_movements.created_by`, `journal_entries.created_by`,
-  `payments.created_by`) enforce
+  `expenses.created_by`, `stock_movements.created_by`,
+  `journal_entries.created_by`, `payments.created_by`) enforce
   `REFERENCES public.users(id) ON DELETE RESTRICT`, consistent with soft
   deactivation (`users.is_active`); `login_attempts.username` remains
   intentionally unlinked from `users`.
@@ -830,35 +911,44 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `purchase_return_id` (other three FKs `NULL`), and `adjustment`/`loss` no
   source. Manual movements leave all four NULL; document and reversal writers
   populate their matching FK.
-- **Journal entry document source integrity**: `journal_entries` carries four
+- **Journal entry document source integrity**: `journal_entries` carries five
   nullable typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
-  `purchase_return_id`), each `REFERENCES ... ON DELETE RESTRICT` and backed by
-  a partial unique btree index (`journal_entries_one_per_sale`,
+  `purchase_return_id`, `expense_id`), each `REFERENCES ... ON DELETE RESTRICT`
+  and backed by partial unique btree indexes (`journal_entries_one_per_sale`,
   `journal_entries_one_per_purchase`, `journal_entries_one_per_credit_note`,
-  `journal_entries_one_per_purchase_return`) so one document posts at most one
-  entry. `journal_entries_single_source` allows at most one non-null source per
-  entry, and `journal_entries_source_matches_type` requires `sale_completion`
-  to carry `sale_id`, `purchase_completion` `purchase_id`, `credit_note`
-  `credit_note_id`, `purchase_return` `purchase_return_id`, and
-  `receipt`/`payment`/`credit_refund`/`expense`/`wallet_adjustment`/`reversal`
-  all four NULL.
+  `journal_entries_one_per_purchase_return`, and
+  `journal_entries_one_per_expense` on `(expense_id) WHERE expense_id IS NOT
+  NULL AND entry_type = 'expense'`) so one document posts at most one entry of
+  each kind. `journal_entries_single_source` allows at most one non-null source
+  per entry, and `journal_entries_source_matches_type` requires
+  `sale_completion` to carry `sale_id`, `purchase_completion` `purchase_id`,
+  `credit_note` `credit_note_id`, `purchase_return` `purchase_return_id`;
+  `expense` and `payment` entries leave the other four document FKs NULL (their
+  `expense_id` may be set — `expense` for the accrual and `payment` for an
+  expense payment — while legacy unlinked `expense` or supplier `payment` rows
+  leave all five NULL); `receipt`/`credit_refund`/`wallet_adjustment`/`reversal`
+  leave all five NULL. `journal_entries_expense_id_idx` backs expense lookups.
 - **Operational payment integrity & ledger parity**: `payments` and
   `payment_tenders` are append-only (`payments_append_only`,
   `payment_tenders_append_only`) and map operational cash flows 1:1 onto the
   sub-ledger (`payments.journal_entry_id UNIQUE`,
   `payment_tenders.journal_line_id UNIQUE`). On `payments`, CHECK constraints
-  pin valid `kind` (8 operational kinds), `direction` (`inflow`/`outflow`),
-  positive `total` and `doc_number`, non-blank optional `note`, at most one
-  party (`payments_single_party`), at most one document
-  (`payments_single_document`), and exact shape per kind
+  pin valid `kind` (9 operational kinds, including `expense_payment`),
+  `direction` (`inflow`/`outflow`), positive `total` and `doc_number`,
+  non-blank optional `note`, at most one party (`payments_single_party`), at
+  most one document (`payments_single_document`), and exact shape per kind
   (`payments_shape_matches_kind`, allowing nullable `customer_id` on walk-in
-  `sale_payment` and `credit_note_refund` while requiring `supplier_id` on
-  `purchase_payment` and `purchase_return_refund`); four partial unique indexes
+  `sale_payment` and `credit_note_refund`, requiring `supplier_id` on
+  `purchase_payment` and `purchase_return_refund`, and requiring
+  `expense_payment` to be `outflow` with `expense_id NOT NULL` and both party
+  FKs `NULL`); four partial unique indexes
   (`payments_one_per_sale`, `payments_one_per_purchase`,
   `payments_one_per_credit_note`, `payments_one_per_purchase_return`) cap each
   document at one operational payment. `BEFORE INSERT` triggers verify journal
   entry type, document FK parity, and document party parity on `payments`
-  (`payments_validate_before_insert`), and verify same-entry `cash_leg`,
+  (`payments_validate_before_insert`, including `expense_payment` expecting an
+  `entry_type = 'payment'` journal entry with the same `expense_id`), and
+  verify same-entry `cash_leg`,
   `payment_method_id`, `wallet_id` (`wallets.ledger_account_id`), and
   direction/amount side (`inflow` => debit, `outflow` => credit) on
   `payment_tenders` (`payment_tenders_validate_before_insert`).
@@ -872,18 +962,20 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   lines touch that party's `ledger_account_id`.
 - **Sequential document numbers & UI prefixes**: `sales.doc_number`,
   `purchases.doc_number`, `purchase_orders.doc_number`,
-  `credit_notes.doc_number`, `purchase_returns.doc_number`, and
-  `payments.doc_number` store plain positive `bigint` values from independent
-  PostgreSQL sequences (`sales_doc_number_seq`, `purchases_doc_number_seq`,
+  `credit_notes.doc_number`, `purchase_returns.doc_number`,
+  `payments.doc_number`, and `expenses.doc_number` store plain positive
+  `bigint` values from independent PostgreSQL sequences
+  (`sales_doc_number_seq`, `purchases_doc_number_seq`,
   `purchase_orders_doc_number_seq`, `credit_notes_doc_number_seq`,
-  `purchase_returns_doc_number_seq`, `payments_doc_number_seq`) — `NULL` on
-  open sale, purchase and Pedido drafts and assigned on completion,
-  confirmation or issue without zero-padding or stored prefixes. The UI formats
-  the sale, purchase, return and payment numbers per active locale via
-  `formatDocNumber` (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`,
-  `CN-`, `PR-`, `PAY-`; `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-`. A Pedido
-  `doc_number` is shown as `#N` in `en` and `N.º N` in `es`, without a
-  localized prefix.
+  `purchase_returns_doc_number_seq`, `payments_doc_number_seq`,
+  `expenses_doc_number_seq`) — `NULL` on open sale, purchase and Pedido drafts
+  and assigned on completion, confirmation, issue, or expense creation without
+  stored prefixes. The UI formats the sale, purchase, return and payment
+  numbers per active locale via `formatDocNumber`
+  (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`, `CN-`, `PR-`, `PAY-`;
+  `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-`. Expense numbers are zero-padded
+  to six digits as `EXP-XXXXXX` in both locales. A Pedido `doc_number` is shown
+  as `#N` in `en` and `N.º N` in `es`, without a localized prefix.
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,

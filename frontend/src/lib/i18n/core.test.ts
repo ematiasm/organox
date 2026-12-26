@@ -220,6 +220,9 @@ const docNumberRows: ReadonlyArray<readonly [DocNumberKind, number, 'en' | 'es',
 	['purchase_return', 3, 'es', 'DP-3'],
 	['payment', 12, 'en', 'PAY-12'],
 	['payment', 12, 'es', 'PAG-12'],
+	['expense', 1, 'en', 'EXP-000001'],
+	['expense', 42, 'es', 'EXP-000042'],
+	['expense', 1234567, 'en', 'EXP-1234567'],
 	// Unpadded plain integers, without locale thousand grouping.
 	['sale', 10000, 'en', 'S-10000'],
 	['sale', 10000, 'es', 'V-10000']
@@ -254,6 +257,11 @@ test('formatDocNumber returns null for missing or non-positive/non-integer input
 				formatDocNumber('sale', value, locale),
 				null,
 				`formatDocNumber(sale, ${String(value)}, ${locale}) must return null`
+			);
+			assert.equal(
+				formatDocNumber('expense', value, locale),
+				null,
+				`formatDocNumber(expense, ${String(value)}, ${locale}) must return null`
 			);
 		}
 	}

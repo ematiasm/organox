@@ -6,8 +6,10 @@ sources:
   - migrations/0001_init.sql
   - migrations/0003_purchase_orders.sql
   - migrations/0004_purchase_order_conversion.sql
+  - migrations/0005_expenses_enum.sql
+  - migrations/0006_expenses.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
-verified: 48087a6
+verified: ca767d5
 status: current
 ---
 
@@ -21,11 +23,11 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 |---|---|---|---|
 | Owner | The single top role: manages users, settings and business profile, views the global trial balance, and does everything a manager does | Manager | `Role::Owner`, `src/auth/model.rs` |
 | Manager | Day-to-day role: catalog, sales, purchases, accounts. Cannot manage users, settings or the business profile, and cannot view the trial balance | Owner | `Role::Manager`, `src/auth/model.rs` |
-| Capability check | A boolean method on `Role` (`can_manage_users`, `can_manage_settings`, `can_manage_business_profile`, `can_view_trial_balance`) enforced through `AuthUser::require_*` | A permissions table (there is none) | `src/auth/model.rs`, `src/auth/extract.rs` |
+| Capability check | A boolean method on `Role` (`can_manage_users`, `can_manage_settings`, `can_manage_business_profile`, `can_view_trial_balance`, `can_manage_expense_categories`, `can_void_expenses`, `can_view_expenses_summary`) enforced through `AuthUser::require_*` | A permissions table (there is none) | `src/auth/model.rs`, `src/auth/extract.rs` |
 | Setup | The one-time first-run flow that creates the initial owner when no user exists, optionally storing initial settings and business profile fields in the same transaction | User management | `needs_setup`, `setup_initial_owner`, `src/auth/service.rs` |
 | Session | A row in `sessions` plus an opaque cookie token. The database stores only the token's SHA-256 | An access token / JWT (there is none) | `sessions` table, `src/auth/token.rs` |
 | Login attempt | A recorded failure used by rate limiting; survives logout | Audit log (there is none) | `login_attempts`, `src/ratelimit/account.rs` |
-| Operator attribution | Public attribution of a user on business documents: `{ id, display_name }` only, never username, email or role | A `users` row or login identity | `ActorRef`, `src/auth/model.rs`; the twelve operational/ledger actor columns enforce `REFERENCES public.users(id) ON DELETE RESTRICT` (`migrations/0001_init.sql:1443-1503`, `migrations/0003_purchase_orders.sql`) |
+| Operator attribution | Public attribution of a user on business documents: `{ id, display_name }` only, never username, email or role | A `users` row or login identity | `ActorRef`, `src/auth/model.rs`; the thirteen operational/ledger actor columns enforce `REFERENCES public.users(id) ON DELETE RESTRICT` (`migrations/0001_init.sql:1443-1503`, `migrations/0003_purchase_orders.sql`, `migrations/0006_expenses.sql`) |
 
 ## Catalog and stock
 
@@ -67,7 +69,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 |---|---|---|---|
 | Payment method | A named tender (cash, card, transfer) chosen when money is recorded, pointing at the default wallet future money lands in; past movements keep the wallet account they hit | Wallet (where the money lands) | `payment_methods`, `payment_methods.wallet_id`, `migrations/0001_init.sql` |
 | Wallet | A place money actually sits or is owed from, linked 1:1 to a `wallet` ledger account; balance is derived from `ledger_wallet_balances` | Payment method | `wallets`, `wallets.ledger_account_id`, `ledger_wallet_balances` |
-| Ledger account | A financial account (`wallet`, `customer_ar`, `supplier_ap`, `revenue`, `purchases`, `expense`, `adjustment`) with a fixed normal side (`debit` or `credit`) | A `customers`/`suppliers`/`wallets` domain row | `ledger_accounts`, `LedgerAccountKind`, `src/ledger/model.rs` |
+| Ledger account | A financial account (`wallet`, `customer_ar`, `supplier_ap`, `revenue`, `purchases`, `expense`, `adjustment`, `expense_payable`) with a fixed normal side (`debit` or `credit`) | A `customers`/`suppliers`/`wallets` domain row | `ledger_accounts`, `LedgerAccountKind`, `src/ledger/model.rs` |
 | Journal entry | One atomic, immutable accounting event with global sequence `seq` whose `journal_lines` balance (`SUM(debit) = SUM(credit)`, ≥ 2 lines) | A single statement line | `journal_entries`, `JournalEntryType` |
 | Journal line | One strictly-positive `debit` or `credit` posting on one `ledger_accounts` row, tagged with a `line_kind` from `JournalLineKind` and ordered deterministically by `(seq, line_no)` | Wallet movement (which is a projection over wallet lines) | `journal_lines`, `JournalLineKind` |
 | Reversal entry | A `journal_entries` row with `entry_type = reversal` that exactly mirrors one other entry: unique non-self `reverses_entry_id`, every line `line_kind = reversal_leg` (valid only here), and a commit-time trigger checks the mirrored debits/credits; an entry can be reversed only once | A compensating manual expense or adjustment | `JournalEntryType::Reversal`, `JournalLineKind::ReversalLeg`, `journal_entries_not_self_reversal`, `migrations/0001_init.sql` |
@@ -95,6 +97,16 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Purchase return item snapshot | Historical `purchase_return_items.(product_name, sku, unit_code)` copied from the completed parent `purchase_items` snapshot when the return is issued; reads return the stored columns directly so later product/unit renames never rewrite a return, preserving a `NULL` `sku` | Live catalog display, or `purchase_return_items.unit_cost` (frozen when issued) | `purchase_return_items.product_name`, `purchase_return_items.sku`, `purchase_return_items.unit_code`, `purchase_return_items_product_name_not_blank`, `purchase_return_items_sku_not_blank`, `purchase_return_items_unit_code_not_blank`, `src/purchase_returns/repository.rs` |
 | Purchase return supplier snapshot | `PurchaseReturnsSummaryResponse.supplier_tax_id` read directly from frozen `purchases.supplier_tax_id` (never `COALESCE` with live `suppliers.tax_id`), so a `NULL` tax ID at purchase completion stays `null` | Live supplier registry row | `purchases.supplier_tax_id`, `PurchaseReturnsSummaryResponse`, `src/purchase_returns/repository.rs` |
 | Supplier credit | Surplus from a purchase return left as unallocated `return_credit` on the supplier's AP sub-ledger | Wallet refund (`return_refund` + wallet `cash_leg`) | `purchase_return_surplus_mode = 'supplier_credit'` |
+
+## Expenses
+
+| Term | Meaning | Not to be confused with | In code |
+|---|---|---|---|
+| Expense | An immutable `EXP-XXXXXX` document recording a non-merchandise business outflow, with category, payee, document metadata, and balances/status derived from `ledger_expense_balances` | A merchandise purchase, or future payroll | `expenses`, `src/expenses/`, `migrations/0006_expenses.sql` |
+| Expense category | An owner-managed classification row in `expense_categories` with case-insensitive unique non-blank name and `is_active` deactivate-only lifecycle; seeded with seven editable operational defaults, and `?include_inactive=true` is owner-only | A product `categories` row | `expense_categories`, `expense_categories_name_lower_unique`, `src/expenses/service.rs` |
+| Expense payable | The ledger account kind `expense_payable` (credit normal) and seeded control account `expenses_payable` (`00000000-0000-4000-8000-000000000005`): accruals credit it, expense payments debit it, and its allocations link a `payment` line to a `charge` line for the same expense | `supplier_ap` (merchandise supplier debt) | `LedgerAccountKind::ExpensePayable`, `EXPENSES_PAYABLE_ACCOUNT_ID`, `src/ledger/model.rs`, `migrations/0006_expenses.sql` |
+| Quick expense | The Wallets action on `/settings/payments` that creates a real immediately-paid `EXP-XXXXXX` via `POST /api/v1/expenses` with one full-amount tender from a method of that wallet | The retired unlinked manual `WalletMovementKind::Expense` (`422` on `POST /wallets/{id}/movements`) | `wallet-quick-expense-dialog.svelte`, `WalletQuickExpenseDialog` |
+| Consolidated outflows summary | Owner-only `GET /api/v1/expenses/summary` snapshot (`REPEATABLE READ READ ONLY`) by date range: operating expenses grouped by category excluding voided (overdue measured against `business_today`) plus completed merchandise purchases net of non-reversed returns, with consolidated total outflows | The global trial balance | `ExpensesSummary`, `expenses::repository::get_expenses_summary`, `src/expenses/handlers.rs` |
 
 ## Accounts
 
@@ -127,7 +139,7 @@ The words this codebase gives a precise meaning, and the place it gives it. Ever
 | Derive, don't store | The house rule for anything computable (stock, markup, group cost/price/category, wallet balance, account position): compute it from the rows that own the fact | Caching | ADRs `0005`, `0015`, `ledger_party_balances`, `ledger_wallet_balances` |
 | Business profile | The singleton `business_profile` row with store identity, contact, tax and bank data plus an optional PNG/JPEG/WebP logo; profile reads/writes and logo writes are owner-only, while logo bytes are readable by any session | General store settings | `business_profile`, `BusinessProfile`, `src/business_profile/service.rs` |
 | General store settings | The singleton `app_settings` row holding the store IANA `timezone`, default UI `locale` (`en`/`es`), `time_format` (`auto`/`h12`/`h23`), the out-of-stock sale policy `allow_out_of_stock_sales` (default `false`; when true completion skips the stock check and the balance may go negative) and the Pedido supplier fallback `order_supplier_fallback` (`last_supplier` default, `lowest_cost` or `manual`); reads are open to any session, updates are owner-only | Business profile | `app_settings`, `AppSettings`, `src/settings/service.rs`, `src/sales/repository.rs` |
-| Document number | Sequential positive `bigint` (`doc_number`) assigned from a per-document PostgreSQL sequence when a sale/purchase completes, a Pedido is confirmed, or a credit note/purchase return is issued (`NULL` on open drafts); sale/purchase/return/payment numbers display unpadded with a localized UI prefix (`en`: `S-`, `P-`, `CN-`, `PR-`, `PAY-`; `es`: `V-`, `C-`, `NC-`, `DP-`, `PAG-`), while a Pedido number shows as `#N` (`en`) or `N.º N` (`es`) | A tax-authority fiscal invoice number, or a UUID primary key | `sales.doc_number`, `purchases.doc_number`, `purchase_orders.doc_number`, `credit_notes.doc_number`, `purchase_returns.doc_number`, `formatDocNumber`, `frontend/src/lib/i18n/core.ts` |
+| Document number | Sequential positive `bigint` (`doc_number`) assigned from a per-document PostgreSQL sequence when a sale/purchase completes, a Pedido is confirmed, a credit note/purchase return is issued, or an expense is created (`NULL` on open sale/purchase/Pedido drafts); sale/purchase/return/payment numbers display unpadded with a localized UI prefix (`en`: `S-`, `P-`, `CN-`, `PR-`, `PAY-`; `es`: `V-`, `C-`, `NC-`, `DP-`, `PAG-`), expense numbers display zero-padded to six digits as `EXP-XXXXXX` in both locales, while a Pedido number shows as `#N` (`en`) or `N.º N` (`es`) | A tax-authority fiscal invoice number, or a UUID primary key | `sales.doc_number`, `purchases.doc_number`, `purchase_orders.doc_number`, `credit_notes.doc_number`, `purchase_returns.doc_number`, `payments.doc_number`, `expenses.doc_number`, `formatDocNumber`, `frontend/src/lib/i18n/core.ts` |
 | Problem document | The RFC 7807 JSON body every error returns, with `type: about:blank` | An error code (there are none) | `src/error.rs` |
 | Offline SQLx | Building without a live database by trusting the committed `.sqlx/` query cache | Migrations | `SQLX_OFFLINE`, `Makefile` |
 | Probe | A browser end-to-end target selected by `PROBE` in the E2E suite | A unit test | `scripts/e2e.sh`, `Makefile` |

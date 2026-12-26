@@ -1,8 +1,14 @@
+<script module lang="ts">
+	import type { MovementSource } from '$lib/api/client';
+
+	export type MovementDocumentSource = MovementSource | { kind: 'expense'; id: string };
+</script>
+
 <script lang="ts">
 	import {
 		api,
 		type CreditNote,
-		type MovementSource,
+		type Expense,
 		type Purchase,
 		type PurchaseReturn,
 		type Sale
@@ -19,6 +25,11 @@
 	} from '$lib/components/ui/table';
 	import { formatIsoDate } from '$lib/dates';
 	import {
+		EXPENSE_DOCUMENT_TYPE_LABEL,
+		EXPENSE_STATUS_LABEL,
+		labelKey
+	} from '$lib/i18n/enums.ts';
+	import {
 		currentLocale,
 		formatDateTime,
 		formatDocNumber,
@@ -28,20 +39,21 @@
 		tp
 	} from '$lib/i18n/index.svelte.ts';
 
-	let { source }: { source: MovementSource } = $props();
+	let { source }: { source: MovementDocumentSource } = $props();
 
 	type Loaded =
 		| { kind: 'sale'; sale: Sale }
 		| { kind: 'purchase'; purchase: Purchase }
 		| { kind: 'credit_note'; note: CreditNote | null; saleDocNumber: number | null }
-		| { kind: 'purchase_return'; ret: PurchaseReturn | null; purchaseDocNumber: number | null };
+		| { kind: 'purchase_return'; ret: PurchaseReturn | null; purchaseDocNumber: number | null }
+		| { kind: 'expense'; expense: Expense };
 
 	let loaded = $state<Loaded | null>(null);
 	let loading = $state(true);
 	let loadFailed = $state(false);
 	let seq = 0;
 
-	async function load(src: MovementSource) {
+	async function load(src: MovementDocumentSource) {
 		const current = ++seq;
 		loading = true;
 		loadFailed = false;
@@ -60,7 +72,7 @@
 				if (current !== seq) return;
 				const note = summary.credit_notes.find((entry) => entry.id === src.id) ?? null;
 				loaded = { kind: 'credit_note', note, saleDocNumber: summary.sale_doc_number ?? null };
-			} else {
+			} else if (src.kind === 'purchase_return') {
 				const summary = await api.purchaseReturns(src.purchase_id);
 				if (current !== seq) return;
 				const ret = summary.returns.find((entry) => entry.id === src.id) ?? null;
@@ -69,6 +81,10 @@
 					ret,
 					purchaseDocNumber: summary.purchase_doc_number ?? null
 				};
+			} else {
+				const expense = await api.getExpense(src.id);
+				if (current !== seq) return;
+				loaded = { kind: 'expense', expense };
 			}
 		} catch {
 			if (current !== seq) return;
@@ -637,5 +653,198 @@
 				{t('account.document.purchaseReturnMissing')}
 			</p>
 		{/if}
+	{:else if loaded?.kind === 'expense'}
+		{@const expense = loaded.expense}
+		{@const docNumber = formatDocNumber('expense', expense.doc_number)}
+		<header class="border-b border-border px-5 py-4 pr-12">
+			<div class="flex flex-wrap items-center gap-2">
+				<h2 class="text-base font-semibold">{t('expenses.detail.title')}</h2>
+				{#if docNumber}
+					<Badge variant="secondary" class="font-mono text-xs tabular-nums">{docNumber}</Badge>
+				{/if}
+				<Badge
+					variant={expense.status === 'paid'
+						? 'secondary'
+						: expense.status === 'voided'
+							? 'destructive'
+							: 'outline'}
+				>
+					{t(labelKey(EXPENSE_STATUS_LABEL, expense.status) ?? 'enums.expenseStatus.pending')}
+				</Badge>
+				{#if expense.is_overdue}
+					<Badge variant="destructive" class="text-xs">{t('common.overdue')}</Badge>
+				{/if}
+				<Badge variant="outline" class="text-xs">
+					{t(
+						labelKey(EXPENSE_DOCUMENT_TYPE_LABEL, expense.document_type) ??
+							'enums.expenseDocumentType.other'
+					)}
+				</Badge>
+			</div>
+			<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+				{@render meta(
+					t('expenses.table.expenseDate'),
+					formatIsoDate(expense.expense_date, currentLocale())
+				)}
+				{@render meta(
+					t('common.dueDate'),
+					expense.due_date
+						? formatIsoDate(expense.due_date, currentLocale())
+						: t('common.none')
+				)}
+				{@render meta(t('expenses.table.category'), expense.category_name)}
+				{@render meta(t('expenses.table.payee'), expense.payee_name)}
+				{@render meta(
+					t('expenses.table.supplier'),
+					expense.supplier_name ?? t('common.none')
+				)}
+				{@render meta(
+					t('expenses.detail.externalReference'),
+					expense.external_reference ?? t('common.none')
+				)}
+				{@render meta(
+					t('common.operator'),
+					expense.operator?.display_name ?? t('common.none')
+				)}
+				{@render meta(t('expenses.table.description'), expense.description)}
+				{@render meta(t('expenses.detail.note'), expense.note ?? t('common.none'))}
+			</dl>
+		</header>
+		<div class="grid gap-4 px-5 py-4">
+			<dl
+				class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3"
+			>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('common.total')}</dt>
+					<dd class="font-semibold tabular-nums">{formatMoney(expense.total)}</dd>
+				</div>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('expenses.table.paid')}</dt>
+					<dd class="font-medium text-primary tabular-nums">
+						{formatMoney(expense.paid_total)}
+					</dd>
+				</div>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">
+						{t('expenses.table.outstanding')}
+					</dt>
+					<dd class="tabular-nums">{formatMoney(expense.outstanding_total)}</dd>
+				</div>
+			</dl>
+
+			<section class="border-t border-border pt-4">
+				<div class="mb-2 flex items-baseline justify-between gap-2">
+					<h3 class="text-sm font-semibold">{t('expenses.detail.payments')}</h3>
+					<span class="text-xs text-muted-foreground tabular-nums">
+						{tp('expenses.detail.paymentCount', expense.payments.length)}
+					</span>
+				</div>
+				{#if expense.payments.length === 0}
+					<p class="text-sm text-muted-foreground">
+						{t('expenses.detail.paymentsEmpty')}
+					</p>
+				{:else}
+					<div class="overflow-x-auto rounded-lg border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('expenses.detail.paymentDoc')}</TableHead>
+									<TableHead>{t('expenses.detail.paymentDate')}</TableHead>
+									<TableHead>{t('expenses.detail.paymentMethods')}</TableHead>
+									<TableHead class="text-right">
+										{t('expenses.detail.paymentAmount')}
+									</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each expense.payments as payment (payment.id)}
+									{@const payDocNumber =
+										formatDocNumber('payment', payment.doc_number) ?? t('common.none')}
+									<TableRow>
+										<TableCell class="align-top whitespace-normal">
+											<div class="flex flex-wrap items-center gap-1">
+												<Badge
+													variant="secondary"
+													class="font-mono text-[11px] tabular-nums"
+												>
+													{payDocNumber}
+												</Badge>
+												{#if payment.is_reversed}
+													<Badge variant="destructive" class="text-[11px]">
+														{t('expenses.detail.paymentReversed')}
+													</Badge>
+												{:else}
+													<Badge variant="outline" class="text-[11px]">
+														{t('expenses.detail.paymentActive')}
+													</Badge>
+												{/if}
+											</div>
+											{#if payment.is_reversed}
+												<div class="mt-1 text-[11px] text-destructive">
+													{#if payment.reversed_at}
+														<div>
+															{t('reversal.reversedAt')}:
+															{formatDateTime(payment.reversed_at)}
+														</div>
+													{/if}
+													{#if payment.reversal_reason}
+														<div>
+															{t('reversal.reversalReason')}:
+															{payment.reversal_reason}
+														</div>
+													{/if}
+												</div>
+											{/if}
+											{#if payment.note}
+												<div class="mt-1 text-[11px] text-muted-foreground">
+													{payment.note}
+												</div>
+											{/if}
+										</TableCell>
+										<TableCell
+											class="align-top text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+										>
+											{formatDateTime(payment.created_at)}
+										</TableCell>
+										<TableCell class="align-top whitespace-normal">
+											<ul class="grid gap-1">
+												{#each payment.tenders as tender (tender.id)}
+													<li class="text-[11px]">
+														<span class="font-medium">
+															{tender.payment_method_name}
+														</span>
+														<span class="text-muted-foreground">
+															· {tender.wallet_name}
+														</span>
+														{#if tender.reference_number}
+															<span class="font-mono text-muted-foreground">
+																· {tender.reference_number}
+															</span>
+														{/if}
+														{#if tender.note}
+															<span class="text-muted-foreground">
+																· {tender.note}
+															</span>
+														{/if}
+														<span class="font-medium tabular-nums">
+															· {formatMoney(tender.amount)}
+														</span>
+													</li>
+												{/each}
+											</ul>
+										</TableCell>
+										<TableCell
+											class="text-right align-top text-xs font-semibold tabular-nums"
+										>
+											{formatMoney(payment.total)}
+										</TableCell>
+									</TableRow>
+								{/each}
+							</TableBody>
+						</Table>
+					</div>
+				{/if}
+			</section>
+		</div>
 	{/if}
 </div>

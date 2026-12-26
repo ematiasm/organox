@@ -153,6 +153,41 @@ export type LoginResponse = components['schemas']['LoginResponse'];
 export type CreateUserRequest = components['schemas']['CreateUserRequest'];
 export type CreateUserResponse = components['schemas']['CreateUserResponse'];
 export type UpdateUserRequest = components['schemas']['UpdateUserRequest'];
+export type ExpenseCategory = components['schemas']['ExpenseCategoryResponse'];
+export type ExpenseCategoryList = components['schemas']['ExpenseCategoryListResponse'];
+export type CreateExpenseCategoryRequest = components['schemas']['CreateExpenseCategoryRequest'];
+export type UpdateExpenseCategoryRequest = components['schemas']['UpdateExpenseCategoryRequest'];
+export type Expense = components['schemas']['ExpenseResponse'];
+export type ExpenseListItem = components['schemas']['ExpenseListItemResponse'];
+export type ExpenseList = components['schemas']['ExpenseListResponse'];
+export type ExpenseStatus = components['schemas']['ExpenseStatus'];
+export type ExpenseDocumentType = components['schemas']['ExpenseDocumentType'];
+export type ExpensePayment = components['schemas']['ExpensePaymentResponse'];
+export type ExpensePaymentTender = components['schemas']['ExpensePaymentTenderResponse'];
+export type ExpenseTenderInput = components['schemas']['ExpenseTenderRequest'];
+export type CreateExpenseInput = components['schemas']['CreateExpenseRequest'];
+export type UpdateExpenseInput = components['schemas']['UpdateExpenseRequest'];
+export type PayExpenseInput = components['schemas']['PayExpenseRequest'];
+export type VoidExpenseInput = components['schemas']['VoidExpenseRequest'];
+export type ExpensesSummary = components['schemas']['ExpensesSummaryResponse'];
+export type OperatingExpensesSummary = components['schemas']['OperatingExpensesSummaryResponse'];
+export type ExpenseCategorySummary = components['schemas']['ExpenseCategorySummaryResponse'];
+export type MerchandisePurchasesSummary =
+	components['schemas']['MerchandisePurchasesSummaryResponse'];
+export type ConsolidatedOutflowsSummary = components['schemas']['ConsolidatedOutflowsSummaryResponse'];
+
+/** Filters accepted by `GET /api/v1/expenses` (keyset cursor pagination). */
+export type ExpenseListParams = {
+	q?: string | null;
+	category_id?: string | null;
+	supplier_id?: string | null;
+	status?: ExpenseStatus | null;
+	overdue?: boolean | null;
+	date_from?: string | null;
+	date_to?: string | null;
+	limit?: number | null;
+	before_id?: string | null;
+};
 
 /** Normalized API error. */
 export class ApiError extends Error {
@@ -1029,6 +1064,79 @@ export const api = {
 		request<OperationalPaymentDetail>(`/api/v1/payments/${encodeURIComponent(id)}/reverse`, {
 			method: 'POST',
 			body
+		}),
+
+	// --- Expenses ---
+	//
+	// Expense categories are owner-managed; operational endpoints let owners
+	// and managers record expenses and payments. Decimals travel as strings.
+	// `updateExpense` keeps the tri-state metadata: `undefined` leaves a field
+	// unchanged, `null` clears it, a trimmed string sets it.
+
+	listExpenseCategories: (includeInactive = false) =>
+		request<ExpenseCategoryList>('/api/v1/expense-categories', {
+			query: { include_inactive: includeInactive || undefined }
+		}),
+
+	createExpenseCategory: (body: CreateExpenseCategoryRequest) =>
+		request<ExpenseCategory>('/api/v1/expense-categories', { method: 'POST', body }),
+
+	updateExpenseCategory: (id: string, body: UpdateExpenseCategoryRequest) =>
+		request<ExpenseCategory>(`/api/v1/expense-categories/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	listExpenses: (params: ExpenseListParams = {}) =>
+		request<ExpenseList>('/api/v1/expenses', {
+			query: {
+				q: params.q?.trim() || undefined,
+				category_id: params.category_id?.trim() || undefined,
+				supplier_id: params.supplier_id?.trim() || undefined,
+				status: params.status ?? undefined,
+				overdue: params.overdue ?? undefined,
+				date_from: params.date_from?.trim() || undefined,
+				date_to: params.date_to?.trim() || undefined,
+				limit:
+					typeof params.limit === 'number' &&
+					Number.isSafeInteger(params.limit) &&
+					params.limit > 0
+						? params.limit
+						: undefined,
+				before_id: params.before_id?.trim() || undefined
+			}
+		}),
+
+	createExpense: (body: CreateExpenseInput) =>
+		request<Expense>('/api/v1/expenses', { method: 'POST', body }),
+
+	getExpense: (id: string) =>
+		request<Expense>(`/api/v1/expenses/${encodeURIComponent(id)}`),
+
+	updateExpense: (id: string, body: UpdateExpenseInput) =>
+		request<Expense>(`/api/v1/expenses/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	payExpense: (id: string, body: PayExpenseInput) =>
+		request<Expense>(`/api/v1/expenses/${encodeURIComponent(id)}/payments`, {
+			method: 'POST',
+			body
+		}),
+
+	voidExpense: (id: string, body: VoidExpenseInput) =>
+		request<Expense>(`/api/v1/expenses/${encodeURIComponent(id)}/void`, {
+			method: 'POST',
+			body
+		}),
+
+	getExpensesSummary: (params: { date_from?: string; date_to?: string } = {}) =>
+		request<ExpensesSummary>('/api/v1/expenses/summary', {
+			query: {
+				date_from: params.date_from?.trim() || undefined,
+				date_to: params.date_to?.trim() || undefined
+			}
 		}),
 
 	// --- Sales ---

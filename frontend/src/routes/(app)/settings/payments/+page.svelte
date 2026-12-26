@@ -3,13 +3,23 @@
 	import {
 		api,
 		ApiError,
+		type Expense,
 		type PaymentMethod,
 		type Wallet,
 		type WalletMovement,
 		type WalletMovementKind
 	} from '$lib/api/client';
+	import WalletQuickExpenseDialog from '$lib/components/expenses/wallet-quick-expense-dialog.svelte';
+	import MovementDocumentDetail from '$lib/components/movement-document-detail.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import {
+		Dialog,
+		DialogContent,
+		DialogDescription,
+		DialogHeader,
+		DialogTitle
+	} from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import * as Select from '$lib/components/ui/select';
@@ -28,6 +38,7 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import { activeMethodsForWallet, walletMovementExpenseSource } from '$lib/expenses';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 	import { activeLabelKey } from '$lib/i18n/enums.ts';
 	import {
@@ -146,6 +157,8 @@
 	let movementsLoading = $state(false);
 	let movementsError = $state<string | null>(null);
 	let movementOpen = $state(false);
+	let quickExpenseOpen = $state(false);
+	let inspectExpenseId = $state<string | null>(null);
 	let movementKind = $state<ManualKind>('adjustment_out');
 	let movementAmount = $state('');
 	let movementNote = $state('');
@@ -194,6 +207,9 @@
 	let openWallet = $derived(data.wallets.find((wallet) => wallet.id === openWalletId) ?? null);
 	let openWalletMethods = $derived(
 		openWallet ? data.methods.filter((method) => method.wallet_id === openWallet.id) : []
+	);
+	let openWalletActiveMethods = $derived(
+		openWallet ? activeMethodsForWallet(data.methods, openWallet.id) : []
 	);
 
 	function methodsForWallet(walletId: string): PaymentMethod[] {
@@ -356,6 +372,8 @@
 		editErrorTarget = { kind: 'form' };
 		movementError = null;
 		movementOpen = false;
+		quickExpenseOpen = false;
+		inspectExpenseId = null;
 		movementAmount = '';
 		movementNote = '';
 		movementKind = 'adjustment_out';
@@ -375,6 +393,8 @@
 		editErrorTarget = { kind: 'form' };
 		movementError = null;
 		movementOpen = false;
+		quickExpenseOpen = false;
+		inspectExpenseId = null;
 		movementsError = null;
 	}
 
@@ -408,6 +428,17 @@
 				movementsError = failure(error, 'payments.movementsLoadFailed');
 			}
 		}, (message) => (movementError = message), 'payments.movementRecordFailed');
+	}
+
+	async function onQuickExpenseCreated(_expense: Expense) {
+		const walletId = openWallet?.id ?? null;
+		quickExpenseOpen = false;
+		try {
+			await invalidateAll();
+		} catch (error) {
+			movementsError = failure(error, 'payments.movementsLoadFailed');
+		}
+		if (walletId) await loadMovements(walletId);
 	}
 
 </script>
@@ -812,6 +843,17 @@
 						>
 							{movementOpen ? t('common.cancel') : t('payments.recordMovement')}
 						</Button>
+						{#if wallet.is_active && openWalletActiveMethods.length > 0}
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={busy}
+								onclick={() => (quickExpenseOpen = true)}
+								data-testid="wallet-quick-expense-btn"
+							>
+								{t('payments.quickExpense')}
+							</Button>
+						{/if}
 						{#if wallet.is_active}
 							{#if deactivateWalletId === wallet.id}
 								<Button
@@ -999,6 +1041,7 @@
 												'payment',
 												movement.payment_doc_number
 											)}
+											{@const expenseSource = walletMovementExpenseSource(movement)}
 											{@const negative = isNegative(movement.signed_amount)}
 											<TableRow>
 												<TableCell class="align-top text-xs whitespace-nowrap text-muted-foreground tabular-nums">
@@ -1021,6 +1064,17 @@
 															<span class="font-mono text-[11px] text-muted-foreground">
 																{t('common.reference')}: {movement.reference_number}
 															</span>
+														{/if}
+														{#if expenseSource}
+															<button
+																type="button"
+																class="rounded-sm text-[11px] font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+																title={t('payments.viewExpense')}
+																aria-label={t('payments.viewExpense')}
+																onclick={() => (inspectExpenseId = expenseSource.id)}
+															>
+																{t('payments.viewExpense')}
+															</button>
 														{/if}
 													</div>
 													<p class="mt-0.5 text-xs text-muted-foreground">
@@ -1074,3 +1128,29 @@
 		{/if}
 	</SheetContent>
 </Sheet>
+
+<Dialog
+	open={inspectExpenseId !== null}
+	onOpenChange={(next) => !next && (inspectExpenseId = null)}
+>
+	<DialogContent
+		class="max-h-[90vh] overflow-y-auto gap-0 p-0 sm:max-w-[640px]"
+		data-slot="wallet-expense-detail-dialog"
+	>
+		<DialogHeader class="sr-only">
+			<DialogTitle>{t('expenses.detail.title')}</DialogTitle>
+			<DialogDescription>{t('payments.viewExpense')}</DialogDescription>
+		</DialogHeader>
+		{#if inspectExpenseId}
+			<MovementDocumentDetail source={{ kind: 'expense', id: inspectExpenseId }} />
+		{/if}
+	</DialogContent>
+</Dialog>
+
+<WalletQuickExpenseDialog
+	open={quickExpenseOpen}
+	wallet={openWallet}
+	activeMethods={openWalletActiveMethods}
+	onClose={() => (quickExpenseOpen = false)}
+	onCreated={onQuickExpenseCreated}
+/>
