@@ -3063,6 +3063,290 @@
         }
       }
     },
+    "/api/v1/payroll/profiles": {
+      "get": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "List payroll profiles (`owner`-only), active first.",
+        "operationId": "payroll_list_profiles",
+        "parameters": [
+          {
+            "name": "include_inactive",
+            "in": "query",
+            "description": "Include deactivated payroll profiles (default `false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive, word-order-insensitive, accent-insensitive search\nacross display name, username, and email.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payroll profiles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollProfileListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Create a payroll profile and its employee ledger account (`owner`-only).",
+        "operationId": "payroll_create_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePayrollProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Payroll profile created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollProfileResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A payroll profile already exists for this user",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/payroll/profiles/{id}": {
+      "get": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Read one payroll profile with its derived balances (`owner`-only).",
+        "operationId": "payroll_get_profile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payroll profile ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payroll profile detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollProfileResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payroll profile not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Update mutable payroll profile fields (`owner`-only).",
+        "operationId": "payroll_update_profile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payroll profile ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePayrollProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Payroll profile updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollProfileResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payroll profile not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty patch or invalid input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/product-groups": {
       "get": {
         "tags": [
@@ -9862,6 +10146,41 @@
           }
         }
       },
+      "CreatePayrollProfileRequest": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "pay_frequency",
+          "base_salary"
+        ],
+        "properties": {
+          "base_salary": {
+            "type": "string",
+            "example": "1500.00"
+          },
+          "hire_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional note. Trimmed; blank strings normalize to `null`; max 500\ncharacters."
+          },
+          "pay_frequency": {
+            "$ref": "#/components/schemas/PayFrequency"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "CreateProductGroupRequest": {
         "type": "object",
         "required": [
@@ -11439,6 +11758,38 @@
           }
         }
       },
+      "JournalEntryType": {
+        "type": "string",
+        "enum": [
+          "sale_completion",
+          "purchase_completion",
+          "receipt",
+          "payment",
+          "credit_note",
+          "purchase_return",
+          "credit_refund",
+          "expense",
+          "payroll",
+          "wallet_adjustment",
+          "reversal"
+        ]
+      },
+      "JournalLineKind": {
+        "type": "string",
+        "enum": [
+          "charge",
+          "payment",
+          "return_credit",
+          "return_refund",
+          "credit_refund",
+          "cash_leg",
+          "revenue_leg",
+          "purchases_leg",
+          "expense_leg",
+          "adjustment_leg",
+          "reversal_leg"
+        ]
+      },
       "LedgerAccountKind": {
         "type": "string",
         "enum": [
@@ -12426,6 +12777,16 @@
           }
         }
       },
+      "PayFrequency": {
+        "type": "string",
+        "description": "How often an employee's base salary is paid.",
+        "enum": [
+          "monthly",
+          "biweekly",
+          "weekly",
+          "daily"
+        ]
+      },
       "PayableSupplierResponse": {
         "type": "object",
         "description": "One supplier with an open account position (`balance != 0` or\n`available_credit != 0`).",
@@ -12590,6 +12951,216 @@
             "description": "Whether the wallet can still take money. A method may stay active while\nits wallet is deactivated; the active selector hides it regardless."
           },
           "wallet_name": {
+            "type": "string"
+          }
+        }
+      },
+      "PayrollProfileListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PayrollProfileSummaryResponse"
+            }
+          }
+        }
+      },
+      "PayrollProfileResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "username",
+          "display_name",
+          "user_is_active",
+          "pay_frequency",
+          "base_salary",
+          "is_active",
+          "accrued_total",
+          "paid_total",
+          "allocated_total",
+          "payable_balance",
+          "advance_credit",
+          "net_balance",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "accrued_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "advance_credit": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "allocated_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "base_salary": {
+            "type": "string",
+            "example": "1500.00"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hire_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "net_balance": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "pay_frequency": {
+            "$ref": "#/components/schemas/PayFrequency"
+          },
+          "payable_balance": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_is_active": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "PayrollProfileSummaryResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "username",
+          "display_name",
+          "user_is_active",
+          "pay_frequency",
+          "base_salary",
+          "is_active",
+          "accrued_total",
+          "paid_total",
+          "allocated_total",
+          "payable_balance",
+          "advance_credit",
+          "net_balance",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "accrued_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "advance_credit": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "allocated_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "base_salary": {
+            "type": "string",
+            "example": "1500.00"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hire_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "net_balance": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "pay_frequency": {
+            "$ref": "#/components/schemas/PayFrequency"
+          },
+          "payable_balance": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_is_active": {
+            "type": "boolean"
+          },
+          "username": {
             "type": "string"
           }
         }
@@ -16275,6 +16846,49 @@
           }
         }
       },
+      "UpdatePayrollProfileRequest": {
+        "type": "object",
+        "properties": {
+          "base_salary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "1500.00"
+          },
+          "hire_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Tri-state hire date: omitted leaves it unchanged, explicit `null`\nclears it, a date sets it."
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tri-state note: omitted leaves it unchanged, explicit `null` or blank\nclears it, text is trimmed and stored."
+          },
+          "pay_frequency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PayFrequency"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "UpdateProductGroupRequest": {
         "type": "object",
         "properties": {
@@ -16926,6 +17540,10 @@
     {
       "name": "payments",
       "description": "Wallets, payment methods and the money ledger"
+    },
+    {
+      "name": "payroll",
+      "description": "Owner-only payroll profiles"
     },
     {
       "name": "credit_notes",
