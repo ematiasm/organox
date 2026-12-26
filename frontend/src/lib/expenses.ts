@@ -8,6 +8,7 @@
  */
 
 import type {
+	ExpenseCategory,
 	ExpenseListItem,
 	ExpenseListParams,
 	ExpenseStatus,
@@ -20,6 +21,52 @@ import { buildTenderPayload } from './operational-payments.ts';
 
 /** Maximum number of split tenders the API accepts on one expense operation. */
 export const MAX_EXPENSE_TENDERS = 20;
+
+/** Expense lifecycle statuses in filter order. */
+export const EXPENSE_STATUSES = [
+	'pending',
+	'partial',
+	'paid',
+	'voided'
+] as const satisfies readonly ExpenseStatus[];
+
+/** Validate a URL query parameter against the known expense statuses. */
+export function parseExpenseStatus(raw: string | null | undefined): ExpenseStatus | undefined {
+	if (!raw) return undefined;
+	return (EXPENSE_STATUSES as readonly string[]).includes(raw)
+		? (raw as ExpenseStatus)
+		: undefined;
+}
+
+/**
+ * Keyset pagination: keep the cursor (`before_id`) that opened each page so
+ * Previous can return to it without offset drift. The first page is `null`.
+ */
+export function pushExpenseCursor(
+	stack: ReadonlyArray<string | null>,
+	currentBeforeId: string | null
+): Array<string | null> {
+	return [...stack, currentBeforeId];
+}
+
+/** Pop the cursor of the previous page, or `null` when already on page one. */
+export function popExpenseCursor(
+	stack: ReadonlyArray<string | null>
+): { stack: Array<string | null>; beforeId: string | null } | null {
+	if (stack.length === 0) return null;
+	return {
+		stack: stack.slice(0, -1),
+		beforeId: stack[stack.length - 1] ?? null
+	};
+}
+
+/** Owner category management view: inactive rows appear only when requested. */
+export function visibleExpenseCategories(
+	categories: ReadonlyArray<ExpenseCategory>,
+	includeInactive: boolean
+): ExpenseCategory[] {
+	return categories.filter((category) => includeInactive || category.is_active);
+}
 
 /** Whether an open expense's due date is strictly before `todayIso`. */
 export function isExpenseOverdue(

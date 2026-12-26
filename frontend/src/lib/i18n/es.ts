@@ -1598,6 +1598,7 @@ export const es = {
 		loadingMore: 'Cargando más…',
 		total_one: '{count} gasto',
 		total_other: '{count} gastos',
+		page: 'Página {page}',
 		listLoadFailed: 'No se pudieron cargar los gastos.',
 		openDetail: 'Abrir gasto',
 		create: {
@@ -1643,6 +1644,8 @@ export const es = {
 			created: 'Gasto {docNumber} creado.',
 			failed: 'No se pudo crear el gasto.',
 			validationTotal: 'Ingresa un total mayor a cero con hasta dos decimales.',
+			validationRequired:
+				'Elige una categoría y completa el beneficiario, la descripción y la fecha del gasto.',
 			validationTenders:
 				'Revisa los medios de pago: cada uno necesita un método y un monto mayor a cero, y la suma no puede superar el total.'
 		},

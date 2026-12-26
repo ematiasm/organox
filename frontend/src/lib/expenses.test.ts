@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { ExpenseListItem, ExpenseStatus } from './api/client.ts';
+import type { ExpenseCategory, ExpenseListItem, ExpenseStatus } from './api/client.ts';
 import {
 	MAX_EXPENSE_TENDERS,
 	buildExpenseListQuery,
@@ -16,8 +16,12 @@ import {
 	canPayExpense,
 	canVoidExpense,
 	isExpenseOverdue,
+	parseExpenseStatus,
+	popExpenseCursor,
+	pushExpenseCursor,
 	summarizeVisibleExpenses,
-	validateExpenseTenders
+	validateExpenseTenders,
+	visibleExpenseCategories
 } from './expenses.ts';
 
 function expenseItem(overrides: Partial<ExpenseListItem> = {}): ExpenseListItem {
@@ -47,6 +51,67 @@ function expenseItem(overrides: Partial<ExpenseListItem> = {}): ExpenseListItem 
 		...overrides
 	};
 }
+
+test('parseExpenseStatus accepts known statuses and drops invalid values', () => {
+	assert.equal(parseExpenseStatus('pending'), 'pending');
+	assert.equal(parseExpenseStatus('partial'), 'partial');
+	assert.equal(parseExpenseStatus('paid'), 'paid');
+	assert.equal(parseExpenseStatus('voided'), 'voided');
+	assert.equal(parseExpenseStatus(''), undefined);
+	assert.equal(parseExpenseStatus(null), undefined);
+	assert.equal(parseExpenseStatus(undefined), undefined);
+	assert.equal(parseExpenseStatus('all'), undefined);
+	assert.equal(parseExpenseStatus('PENDING'), undefined);
+	assert.equal(parseExpenseStatus('unknown'), undefined);
+});
+
+test('expense cursor stack navigates forward and back without offset drift', () => {
+	assert.deepEqual(popExpenseCursor([]), null);
+
+	// Page 1 has no cursor; Next stores null so Previous can return to page 1.
+	const afterFirstNext = pushExpenseCursor([], null);
+	assert.deepEqual(afterFirstNext, [null]);
+
+	const afterSecondNext = pushExpenseCursor(afterFirstNext, 'cursor-page-2');
+	assert.deepEqual(afterSecondNext, [null, 'cursor-page-2']);
+
+	const backToPage2 = popExpenseCursor(afterSecondNext);
+	assert.deepEqual(backToPage2, { stack: [null], beforeId: 'cursor-page-2' });
+
+	const backToPage1 = popExpenseCursor(backToPage2!.stack);
+	assert.deepEqual(backToPage1, { stack: [], beforeId: null });
+	assert.deepEqual(popExpenseCursor(backToPage1!.stack), null);
+	assert.deepEqual(afterFirstNext, [null]);
+});
+
+test('visibleExpenseCategories hides inactive rows unless requested', () => {
+	const categories: ExpenseCategory[] = [
+		{
+			id: 'cat-1',
+			name: 'Utilities',
+			is_active: true,
+			created_at: '2026-01-01T00:00:00Z',
+			updated_at: '2026-01-01T00:00:00Z'
+		},
+		{
+			id: 'cat-2',
+			name: 'Legacy fees',
+			is_active: false,
+			created_at: '2026-01-01T00:00:00Z',
+			updated_at: '2026-01-01T00:00:00Z'
+		}
+	];
+
+	assert.deepEqual(
+		visibleExpenseCategories(categories, false).map((category) => category.id),
+		['cat-1']
+	);
+	assert.deepEqual(
+		visibleExpenseCategories(categories, true).map((category) => category.id),
+		['cat-1', 'cat-2']
+	);
+	assert.deepEqual(visibleExpenseCategories([], true), []);
+});
 
 test('isExpenseOverdue uses the business-day boundary and open statuses only', () => {
 	const today = '2026-02-15';

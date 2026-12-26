@@ -1588,6 +1588,7 @@ export const en = {
 		loadingMore: 'Loading more…',
 		total_one: '{count} expense',
 		total_other: '{count} expenses',
+		page: 'Page {page}',
 		listLoadFailed: 'Could not load expenses.',
 		openDetail: 'Open expense',
 		create: {
@@ -1633,6 +1634,8 @@ export const en = {
 			created: 'Expense {docNumber} created.',
 			failed: 'Could not create the expense.',
 			validationTotal: 'Enter a positive total with at most two decimals.',
+			validationRequired:
+				'Select a category and fill in the payee, description, and expense date.',
 			validationTenders:
 				'Check the payment tenders: each needs a method and a positive amount, and the sum cannot exceed the total.'
 		},

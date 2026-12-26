@@ -36,6 +36,7 @@
 	import WalletIcon from '@lucide/svelte/icons/wallet';
 	import BoxesIcon from '@lucide/svelte/icons/boxes';
 	import ClipboardListIcon from '@lucide/svelte/icons/clipboard-list';
+	import ReceiptTextIcon from '@lucide/svelte/icons/receipt-text';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 	import LogOutIcon from '@lucide/svelte/icons/log-out';
@@ -91,6 +92,12 @@
 					labelKey: 'nav.items.operationalPayments',
 					icon: BanknoteIcon,
 					current: (path) => path.startsWith('/operations/payments')
+				},
+				{
+					href: '/operations/expenses',
+					labelKey: 'nav.items.expenses',
+					icon: ReceiptTextIcon,
+					current: (path) => path.startsWith('/operations/expenses')
 				}
 			]
 		},
