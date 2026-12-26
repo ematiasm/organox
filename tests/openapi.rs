@@ -1282,6 +1282,7 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
     for (path, methods) in [
         ("/api/v1/payroll/profiles", &["get", "post"][..]),
         ("/api/v1/payroll/profiles/{id}", &["get", "patch"][..]),
+        ("/api/v1/payroll/profiles/{id}/ledger", &["get"][..]),
     ] {
         let entry = paths
             .get(path)
@@ -1331,6 +1332,18 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
                 "net_balance",
             ],
         ),
+        (
+            "PayrollProfileLedgerResponse",
+            &[
+                "accrued_total",
+                "paid_total",
+                "allocated_total",
+                "payable_balance",
+                "advance_credit",
+                "net_balance",
+            ],
+        ),
+        ("PayrollLedgerEntryResponse", &["debit", "credit"]),
         ("CreatePayrollProfileRequest", &["base_salary"]),
         ("UpdatePayrollProfileRequest", &["base_salary"]),
     ];

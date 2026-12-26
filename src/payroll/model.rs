@@ -1,4 +1,5 @@
-//! Payroll domain types: pay frequency and payroll profiles.
+//! Payroll domain types: pay frequency, payroll profiles, and employee ledger
+//! projections.
 
 use std::fmt;
 use std::str::FromStr;
@@ -7,6 +8,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::ledger::{JournalEntryType, JournalLineKind};
 
 /// How often an employee's base salary is paid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
@@ -59,7 +62,8 @@ impl TryFrom<&str> for PayFrequency {
     }
 }
 
-/// A payroll profile with its joined user identity and derived balances.
+/// A payroll profile with its joined user identity and derived employee
+/// ledger balances.
 #[derive(Debug, Clone)]
 pub struct PayrollProfile {
     pub id: Uuid,
@@ -81,6 +85,39 @@ pub struct PayrollProfile {
     pub net_balance: Decimal,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Derived balance snapshot for one employee account.
+#[derive(Debug, Clone)]
+pub struct PayrollProfileLedger {
+    pub profile_id: Uuid,
+    pub accrued_total: Decimal,
+    pub paid_total: Decimal,
+    pub allocated_total: Decimal,
+    pub payable_balance: Decimal,
+    pub advance_credit: Decimal,
+    pub net_balance: Decimal,
+    pub entries: Vec<PayrollLedgerEntry>,
+    pub next_before_id: Option<Uuid>,
+}
+
+/// One `employee_ap` journal line in the employee sub-ledger.
+#[derive(Debug, Clone)]
+pub struct PayrollLedgerEntry {
+    pub journal_line_id: Uuid,
+    pub journal_entry_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub entry_type: JournalEntryType,
+    pub line_kind: JournalLineKind,
+    pub debit: Decimal,
+    pub credit: Decimal,
+    pub note: Option<String>,
+    pub payroll_settlement_id: Option<Uuid>,
+    pub payroll_settlement_doc_number: Option<i64>,
+    pub payment_id: Option<Uuid>,
+    pub payment_doc_number: Option<i64>,
+    pub is_reversed: bool,
+    pub reverses_entry_id: Option<Uuid>,
 }
 
 #[cfg(test)]

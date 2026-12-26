@@ -156,6 +156,7 @@ pub struct Problem {
         crate::payroll::handlers::create_profile,
         crate::payroll::handlers::get_profile,
         crate::payroll::handlers::update_profile,
+        crate::payroll::handlers::get_profile_ledger,
         crate::suppliers::handlers::list_suppliers,
         crate::suppliers::handlers::create_supplier,
         crate::suppliers::handlers::get_supplier,
@@ -329,6 +330,8 @@ pub struct Problem {
         crate::payroll::handlers::PayrollProfileResponse,
         crate::payroll::handlers::CreatePayrollProfileRequest,
         crate::payroll::handlers::UpdatePayrollProfileRequest,
+        crate::payroll::handlers::PayrollLedgerEntryResponse,
+        crate::payroll::handlers::PayrollProfileLedgerResponse,
         crate::ledger::model::JournalEntryType,
         crate::ledger::model::JournalLineKind,
         crate::credit_notes::model::CreditNoteSurplusMode,
@@ -414,7 +417,7 @@ pub struct Problem {
         (name = "customer_accounts", description = "Customer accounts: debt and collections"),
         (name = "sales", description = "Persisted cart and checkout"),
         (name = "payments", description = "Wallets, payment methods and the money ledger"),
-        (name = "payroll", description = "Owner-only payroll profiles"),
+        (name = "payroll", description = "Owner-only payroll profiles and employee ledger"),
         (name = "credit_notes", description = "Returns of a charged sale"),
         (name = "suppliers", description = "Suppliers and their documents"),
         (name = "supplier_accounts", description = "Supplier accounts: payables and payments"),
@@ -550,6 +553,7 @@ mod tests {
             "/api/v1/expenses/{id}/void",
             "/api/v1/payroll/profiles",
             "/api/v1/payroll/profiles/{id}",
+            "/api/v1/payroll/profiles/{id}/ledger",
         ] {
             assert!(
                 paths.contains_key(expected),
@@ -752,6 +756,18 @@ mod tests {
             ),
             ("CreatePayrollProfileRequest", &["base_salary"]),
             ("UpdatePayrollProfileRequest", &["base_salary"]),
+            ("PayrollLedgerEntryResponse", &["debit", "credit"]),
+            (
+                "PayrollProfileLedgerResponse",
+                &[
+                    "accrued_total",
+                    "paid_total",
+                    "allocated_total",
+                    "payable_balance",
+                    "advance_credit",
+                    "net_balance",
+                ],
+            ),
         ];
 
         let doc = json();

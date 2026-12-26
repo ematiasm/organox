@@ -5,8 +5,8 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::model::{PayFrequency, PayrollProfile};
-use crate::ledger::LedgerAccountKind;
+use super::model::{PayFrequency, PayrollLedgerEntry, PayrollProfile, PayrollProfileLedger};
+use crate::ledger::{JournalEntryType, JournalLineKind, LedgerAccountKind};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoError {
@@ -18,6 +18,9 @@ pub enum RepoError {
 
     #[error("a payroll profile already exists for this user")]
     ProfileAlreadyExists,
+
+    #[error("the before_id cursor does not match any ledger entry")]
+    UnknownCursor,
 
     #[error("invalid payroll row data: {0}")]
     InvalidData(String),
@@ -301,4 +304,223 @@ pub async fn update_profile(
         .ok_or(RepoError::NotFound)?;
     tx.commit().await?;
     Ok(profile)
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct LedgerHeaderRow {
+    profile_id: Uuid,
+    ledger_account_id: Uuid,
+    accrued_total: Decimal,
+    paid_total: Decimal,
+    allocated_total: Decimal,
+    payable_balance: Decimal,
+    advance_credit: Decimal,
+    net_balance: Decimal,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CursorRow {
+    posted_at: DateTime<Utc>,
+    entry_id: Uuid,
+    line_no: i16,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct LedgerEntryRow {
+    journal_line_id: Uuid,
+    journal_entry_id: Uuid,
+    created_at: DateTime<Utc>,
+    entry_type: JournalEntryType,
+    line_kind: JournalLineKind,
+    debit: Decimal,
+    credit: Decimal,
+    note: Option<String>,
+    payroll_settlement_id: Option<Uuid>,
+    payroll_settlement_doc_number: Option<i64>,
+    payment_id: Option<Uuid>,
+    payment_doc_number: Option<i64>,
+    is_reversed: bool,
+    reverses_entry_id: Option<Uuid>,
+}
+
+/// Read the employee sub-ledger for one payroll profile inside a
+/// repeatable-read read-only snapshot, newest first.
+pub async fn get_profile_ledger(
+    pool: &PgPool,
+    profile_id: Uuid,
+    limit: i64,
+    before_id: Option<Uuid>,
+) -> Result<PayrollProfileLedger, RepoError> {
+    let limit = limit.clamp(1, 100);
+    let fetch_limit = limit.saturating_add(1);
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let header = sqlx::query_as::<_, LedgerHeaderRow>(
+        r#"
+        SELECT pp.id AS profile_id,
+               pp.ledger_account_id,
+               b.accrued_total,
+               b.paid_total,
+               b.allocated_total,
+               b.payable_balance,
+               b.advance_credit,
+               b.net_balance
+        FROM payroll_profiles pp
+        JOIN ledger_employee_balances b ON b.payroll_profile_id = pp.id
+        WHERE pp.id = $1
+        "#,
+    )
+    .bind(profile_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(RepoError::NotFound)?;
+
+    let cursor = match before_id {
+        None => None,
+        Some(before_id) => {
+            let cursor = sqlx::query_as::<_, CursorRow>(
+                r#"
+                SELECT je.posted_at, je.id AS entry_id, jl.line_no
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                WHERE jl.id = $1
+                  AND jl.account_id = $2
+                "#,
+            )
+            .bind(before_id)
+            .bind(header.ledger_account_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(RepoError::UnknownCursor)?;
+            Some(cursor)
+        }
+    };
+
+    let rows = match cursor {
+        None => {
+            sqlx::query_as::<_, LedgerEntryRow>(
+                r#"
+                SELECT jl.id AS journal_line_id,
+                       je.id AS journal_entry_id,
+                       je.posted_at AS created_at,
+                       je.entry_type,
+                       jl.line_kind,
+                       jl.debit,
+                       jl.credit,
+                       je.note,
+                       COALESCE(je.payroll_settlement_id, rev_orig_je.payroll_settlement_id)
+                           AS payroll_settlement_id,
+                       ps.doc_number AS payroll_settlement_doc_number,
+                       pay.id AS payment_id,
+                       pay.doc_number AS payment_doc_number,
+                       (rev.id IS NOT NULL) AS is_reversed,
+                       je.reverses_entry_id
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+                LEFT JOIN journal_entries rev_orig_je ON rev_orig_je.id = je.reverses_entry_id
+                LEFT JOIN payroll_settlements ps
+                  ON ps.id = COALESCE(je.payroll_settlement_id, rev_orig_je.payroll_settlement_id)
+                LEFT JOIN payments pay
+                  ON pay.journal_entry_id = COALESCE(je.reverses_entry_id, je.id)
+                WHERE jl.account_id = $1
+                ORDER BY je.posted_at DESC, je.id DESC, jl.line_no DESC
+                LIMIT $2
+                "#,
+            )
+            .bind(header.ledger_account_id)
+            .bind(fetch_limit)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        Some(cursor) => {
+            sqlx::query_as::<_, LedgerEntryRow>(
+                r#"
+                SELECT jl.id AS journal_line_id,
+                       je.id AS journal_entry_id,
+                       je.posted_at AS created_at,
+                       je.entry_type,
+                       jl.line_kind,
+                       jl.debit,
+                       jl.credit,
+                       je.note,
+                       COALESCE(je.payroll_settlement_id, rev_orig_je.payroll_settlement_id)
+                           AS payroll_settlement_id,
+                       ps.doc_number AS payroll_settlement_doc_number,
+                       pay.id AS payment_id,
+                       pay.doc_number AS payment_doc_number,
+                       (rev.id IS NOT NULL) AS is_reversed,
+                       je.reverses_entry_id
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+                LEFT JOIN journal_entries rev_orig_je ON rev_orig_je.id = je.reverses_entry_id
+                LEFT JOIN payroll_settlements ps
+                  ON ps.id = COALESCE(je.payroll_settlement_id, rev_orig_je.payroll_settlement_id)
+                LEFT JOIN payments pay
+                  ON pay.journal_entry_id = COALESCE(je.reverses_entry_id, je.id)
+                WHERE jl.account_id = $1
+                  AND (je.posted_at, je.id, jl.line_no) < ($2, $3, $4)
+                ORDER BY je.posted_at DESC, je.id DESC, jl.line_no DESC
+                LIMIT $5
+                "#,
+            )
+            .bind(header.ledger_account_id)
+            .bind(cursor.posted_at)
+            .bind(cursor.entry_id)
+            .bind(cursor.line_no)
+            .bind(fetch_limit)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+    };
+
+    let has_more = rows.len() as i64 > limit;
+    let mut rows = rows;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_before_id = if has_more {
+        rows.last().map(|row| row.journal_line_id)
+    } else {
+        None
+    };
+
+    tx.commit().await?;
+
+    let entries = rows
+        .into_iter()
+        .map(|row| PayrollLedgerEntry {
+            journal_line_id: row.journal_line_id,
+            journal_entry_id: row.journal_entry_id,
+            created_at: row.created_at,
+            entry_type: row.entry_type,
+            line_kind: row.line_kind,
+            debit: row.debit,
+            credit: row.credit,
+            note: row.note,
+            payroll_settlement_id: row.payroll_settlement_id,
+            payroll_settlement_doc_number: row.payroll_settlement_doc_number,
+            payment_id: row.payment_id,
+            payment_doc_number: row.payment_doc_number,
+            is_reversed: row.is_reversed,
+            reverses_entry_id: row.reverses_entry_id,
+        })
+        .collect();
+
+    Ok(PayrollProfileLedger {
+        profile_id: header.profile_id,
+        accrued_total: header.accrued_total,
+        paid_total: header.paid_total,
+        allocated_total: header.allocated_total,
+        payable_balance: header.payable_balance,
+        advance_credit: header.advance_credit,
+        net_balance: header.net_balance,
+        entries,
+        next_before_id,
+    })
 }

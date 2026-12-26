@@ -2,21 +2,25 @@
 //!
 //! Covers owner-only RBAC on every payroll endpoint, profile creation for
 //! active and inactive users, duplicate/not-found/validation rejections, list
-//! filtering, accent-insensitive search, deterministic ordering, and
-//! tri-state PATCH clears.
+//! filtering, accent-insensitive search, deterministic ordering, tri-state
+//! PATCH clears, and the employee ledger read with keyset pagination.
 
 use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use chrono::{DateTime, TimeZone, Utc};
 use common::app;
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
+use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+const PAYROLL_EXPENSES_ID: &str = "00000000-0000-4000-8000-000000000006";
 
 async fn login_cookie(pool: &PgPool, username: &str, password: &str) -> String {
     let req = Request::builder()
@@ -190,6 +194,287 @@ async fn ledger_account_count(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
+/// Seed one wallet, one active payment method, and return
+/// `(wallet_id, wallet_account_id, payment_method_id)`.
+async fn seed_wallet(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
+    let account_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO ledger_accounts (id, kind, normal_side)
+         VALUES ($1, 'wallet', 'debit')",
+    )
+    .bind(account_id)
+    .execute(pool)
+    .await
+    .expect("seed wallet ledger account");
+
+    let wallet_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO wallets (id, ledger_account_id, name) VALUES ($1, $2, $3)")
+        .bind(wallet_id)
+        .bind(account_id)
+        .bind(format!("Cashbox-{wallet_id}"))
+        .execute(pool)
+        .await
+        .expect("seed wallet");
+
+    let method_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO payment_methods (id, name, wallet_id)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(method_id)
+    .bind(format!("Cash-{method_id}"))
+    .bind(wallet_id)
+    .execute(pool)
+    .await
+    .expect("seed payment method");
+
+    (wallet_id, account_id, method_id)
+}
+
+async fn seed_settlement(
+    pool: &PgPool,
+    actor: Uuid,
+    profile_id: Uuid,
+    amount: rust_decimal::Decimal,
+) -> (Uuid, i64) {
+    let id = Uuid::now_v7();
+    let (doc_number,): (i64,) = sqlx::query_as(
+        "INSERT INTO payroll_settlements
+            (id, payroll_profile_id, period_start, period_end, settlement_date,
+             base_amount, additions_total, deductions_total, net_total, created_by)
+         VALUES ($1, $2, DATE '2026-01-01', DATE '2026-01-31', DATE '2026-01-31',
+                 $3, 0.00, 0.00, $3, $4)
+         RETURNING doc_number",
+    )
+    .bind(id)
+    .bind(profile_id)
+    .bind(amount)
+    .bind(actor)
+    .fetch_one(pool)
+    .await
+    .expect("seed settlement");
+    (id, doc_number)
+}
+
+async fn post_accrual(
+    pool: &PgPool,
+    actor: Uuid,
+    settlement_id: Uuid,
+    profile_account_id: Uuid,
+    amount: rust_decimal::Decimal,
+    posted_at: DateTime<Utc>,
+) -> (Uuid, Uuid) {
+    let mut tx = pool.begin().await.expect("begin accrual");
+    let entry_id = Uuid::now_v7();
+    let charge_line_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries
+            (id, entry_type, payroll_settlement_id, created_by, note, posted_at)
+         VALUES ($1, 'payroll', $2, $3, $4, $5)",
+    )
+    .bind(entry_id)
+    .bind(settlement_id)
+    .bind(actor)
+    .bind(format!("Payroll settlement {settlement_id}"))
+    .bind(posted_at)
+    .execute(&mut *tx)
+    .await
+    .expect("insert accrual entry");
+
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'expense_leg', $6, 0.00),
+           ($2, $3, 2, $5, 'charge',      0.00, $6)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(charge_line_id)
+    .bind(entry_id)
+    .bind(Uuid::parse_str(PAYROLL_EXPENSES_ID).unwrap())
+    .bind(profile_account_id)
+    .bind(amount)
+    .execute(&mut *tx)
+    .await
+    .expect("insert accrual lines");
+
+    tx.commit().await.expect("commit accrual");
+    (entry_id, charge_line_id)
+}
+
+struct SeededPayment {
+    entry_id: Uuid,
+    payment_line_id: Uuid,
+    payment_id: Uuid,
+    doc_number: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_employee_payment(
+    pool: &PgPool,
+    actor: Uuid,
+    profile_id: Uuid,
+    profile_account_id: Uuid,
+    wallet_id: Uuid,
+    wallet_account_id: Uuid,
+    method_id: Uuid,
+    settlement_id: Option<Uuid>,
+    amount: rust_decimal::Decimal,
+    posted_at: DateTime<Utc>,
+) -> SeededPayment {
+    let mut tx = pool.begin().await.expect("begin employee payment");
+    let entry_id = Uuid::now_v7();
+    let cash_line_id = Uuid::now_v7();
+    let payment_line_id = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO journal_entries
+            (id, entry_type, payroll_settlement_id, created_by, note, posted_at)
+         VALUES ($1, 'payment', $2, $3, $4, $5)",
+    )
+    .bind(entry_id)
+    .bind(settlement_id)
+    .bind(actor)
+    .bind("Employee payment")
+    .bind(posted_at)
+    .execute(&mut *tx)
+    .await
+    .expect("insert payment entry");
+
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit,
+             payment_method_id, counterpart_line_id)
+         VALUES
+           ($1, $3, 1, $4, 'cash_leg', 0.00, $6, $7, NULL),
+           ($2, $3, 2, $5, 'payment',  $6, 0.00, NULL, $1)",
+    )
+    .bind(cash_line_id)
+    .bind(payment_line_id)
+    .bind(entry_id)
+    .bind(wallet_account_id)
+    .bind(profile_account_id)
+    .bind(amount)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert payment lines");
+
+    let (payment_id, doc_number): (Uuid, i64) = sqlx::query_as(
+        "INSERT INTO payments
+            (kind, direction, total, journal_entry_id, payroll_profile_id,
+             payroll_settlement_id, created_by)
+         VALUES ('employee_payment', 'outflow', $1, $2, $3, $4, $5)
+         RETURNING id, doc_number",
+    )
+    .bind(amount)
+    .bind(entry_id)
+    .bind(profile_id)
+    .bind(settlement_id)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("insert payments row");
+
+    sqlx::query(
+        "INSERT INTO payment_tenders
+            (payment_id, line_no, payment_method_id, wallet_id, amount, journal_line_id)
+         VALUES ($1, 1, $2, $3, $4, $5)",
+    )
+    .bind(payment_id)
+    .bind(method_id)
+    .bind(wallet_id)
+    .bind(amount)
+    .bind(cash_line_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert payment tender");
+
+    tx.commit().await.expect("commit employee payment");
+    SeededPayment {
+        entry_id,
+        payment_line_id,
+        payment_id,
+        doc_number,
+    }
+}
+
+async fn allocate(
+    pool: &PgPool,
+    source_line_id: Uuid,
+    target_line_id: Uuid,
+    amount: rust_decimal::Decimal,
+) {
+    sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(source_line_id)
+    .bind(target_line_id)
+    .bind(amount)
+    .execute(pool)
+    .await
+    .expect("allocate payment to charge");
+}
+
+async fn reverse_payment_entry(
+    pool: &PgPool,
+    actor: Uuid,
+    original_entry_id: Uuid,
+    posted_at: DateTime<Utc>,
+) -> Uuid {
+    let original: Vec<(Uuid, Uuid, rust_decimal::Decimal, rust_decimal::Decimal)> = sqlx::query_as(
+        "SELECT id, account_id, debit, credit
+         FROM journal_lines
+         WHERE entry_id = $1
+         ORDER BY line_no ASC",
+    )
+    .bind(original_entry_id)
+    .fetch_all(pool)
+    .await
+    .expect("load original lines");
+
+    let mut tx = pool.begin().await.expect("begin reversal");
+    let reversal_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries
+            (id, entry_type, reverses_entry_id, created_by, note, posted_at)
+         VALUES ($1, 'reversal', $2, $3, $4, $5)",
+    )
+    .bind(reversal_id)
+    .bind(original_entry_id)
+    .bind(actor)
+    .bind("Reversed by mistake")
+    .bind(posted_at)
+    .execute(&mut *tx)
+    .await
+    .expect("insert reversal entry");
+
+    for (idx, (line_id, account_id, debit, credit)) in original.into_iter().enumerate() {
+        let line_no = i16::try_from(idx + 1).expect("line_no fits i16");
+        sqlx::query(
+            "INSERT INTO journal_lines
+                (id, entry_id, line_no, account_id, line_kind, debit, credit,
+                 counterpart_line_id)
+             VALUES ($1, $2, $3, $4, 'reversal_leg', $5, $6, $7)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(reversal_id)
+        .bind(line_no)
+        .bind(account_id)
+        .bind(credit)
+        .bind(debit)
+        .bind(line_id)
+        .execute(&mut *tx)
+        .await
+        .expect("insert reversal line");
+    }
+
+    tx.commit().await.expect("commit reversal");
+    reversal_id
+}
+
 #[sqlx::test]
 async fn payroll_endpoints_require_session_and_are_owner_only(pool: PgPool) {
     let (owner, manager) = owner_and_manager(&pool).await;
@@ -218,6 +503,11 @@ async fn payroll_endpoints_require_session_and_are_owner_only(pool: PgPool) {
             "PATCH",
             format!("/api/v1/payroll/profiles/{profile_id}"),
             Some(json!({ "is_active": false })),
+        ),
+        (
+            "GET",
+            format!("/api/v1/payroll/profiles/{profile_id}/ledger"),
+            None,
         ),
     ] {
         let (status, content_type, _) = send(&pool, method, &uri, None, body).await;
@@ -251,6 +541,11 @@ async fn payroll_endpoints_require_session_and_are_owner_only(pool: PgPool) {
             format!("/api/v1/payroll/profiles/{profile_id}"),
             Some(json!({ "is_active": false })),
         ),
+        (
+            "GET",
+            format!("/api/v1/payroll/profiles/{profile_id}/ledger"),
+            None,
+        ),
     ] {
         let (status, content_type, _) = send(&pool, method, &uri, Some(&manager), body).await;
         assert_eq!(
@@ -280,6 +575,15 @@ async fn payroll_endpoints_require_session_and_are_owner_only(pool: PgPool) {
         send(&pool, "GET", "/api/v1/payroll/profiles", Some(&owner), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let (status, _, _) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/payroll/profiles/{profile_id}/ledger"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[sqlx::test]
@@ -820,6 +1124,275 @@ async fn get_and_patch_profile_updates_fields_and_clears_tri_state(pool: PgPool)
 }
 
 #[sqlx::test]
+async fn employee_ledger_empty_profile_returns_zero_balances(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let worker = seed_worker(&pool, "worker.empty", "Empty Worker", None, true).await;
+    let profile = create_profile(&pool, &owner, worker, "monthly", "1000.00").await;
+    let profile_id = id_of(&profile, "id");
+
+    let (status, _, ledger) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/payroll/profiles/{profile_id}/ledger"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {ledger}");
+    assert_eq!(ledger["profile_id"], profile_id.to_string());
+    for field in [
+        "accrued_total",
+        "paid_total",
+        "allocated_total",
+        "payable_balance",
+        "advance_credit",
+        "net_balance",
+    ] {
+        assert_eq!(ledger[field], "0.00", "{field} must start at zero");
+    }
+    assert_eq!(ledger["entries"].as_array().unwrap().len(), 0);
+    assert_eq!(ledger["next_before_id"], Value::Null);
+}
+
+#[sqlx::test]
+async fn employee_ledger_returns_balances_entries_and_keyset_pagination(pool: PgPool) {
+    let (owner_id, owner) = login_as(&pool, "owner", "Store Owner", None, Role::Owner).await;
+    let worker = seed_worker(&pool, "worker.ledger", "Ledger Worker", None, true).await;
+    let profile = create_profile(&pool, &owner, worker, "monthly", "1000.00").await;
+    let profile_id = id_of(&profile, "id");
+    let profile_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM payroll_profiles WHERE id = $1")
+            .bind(profile_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let (wallet_id, wallet_account_id, method_id) = seed_wallet(&pool).await;
+    let (settlement_id, settlement_doc_number) =
+        seed_settlement(&pool, owner_id, profile_id, dec!(100.00)).await;
+
+    let t1 = Utc.with_ymd_and_hms(2026, 1, 31, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 2, 1, 10, 0, 0).unwrap();
+    let t3 = Utc.with_ymd_and_hms(2026, 2, 2, 10, 0, 0).unwrap();
+    let t4 = Utc.with_ymd_and_hms(2026, 2, 3, 10, 0, 0).unwrap();
+
+    let (_accrual_entry_id, charge_line_id) = post_accrual(
+        &pool,
+        owner_id,
+        settlement_id,
+        profile_account_id,
+        dec!(100.00),
+        t1,
+    )
+    .await;
+
+    // Directed payment toward the settlement, partially allocated to accrual.
+    let first_payment = post_employee_payment(
+        &pool,
+        owner_id,
+        profile_id,
+        profile_account_id,
+        wallet_id,
+        wallet_account_id,
+        method_id,
+        Some(settlement_id),
+        dec!(60.00),
+        t2,
+    )
+    .await;
+    allocate(
+        &pool,
+        first_payment.payment_line_id,
+        charge_line_id,
+        dec!(40.00),
+    )
+    .await;
+
+    // Unlinked advance, later reversed.
+    let second_payment = post_employee_payment(
+        &pool,
+        owner_id,
+        profile_id,
+        profile_account_id,
+        wallet_id,
+        wallet_account_id,
+        method_id,
+        None,
+        dec!(25.00),
+        t3,
+    )
+    .await;
+    let reversal_entry_id =
+        reverse_payment_entry(&pool, owner_id, second_payment.entry_id, t4).await;
+
+    let ledger_uri = format!("/api/v1/payroll/profiles/{profile_id}/ledger");
+    let (status, _, ledger) = send(&pool, "GET", &ledger_uri, Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {ledger}");
+    assert_eq!(ledger["profile_id"], profile_id.to_string());
+    assert_eq!(ledger["accrued_total"], "100.00");
+    assert_eq!(ledger["paid_total"], "60.00");
+    assert_eq!(ledger["allocated_total"], "40.00");
+    assert_eq!(ledger["payable_balance"], "60.00");
+    assert_eq!(ledger["advance_credit"], "20.00");
+    assert_eq!(ledger["net_balance"], "40.00");
+    assert_eq!(ledger["next_before_id"], Value::Null);
+
+    let entries = ledger["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "entries: {entries:?}");
+
+    // Newest first: reversal of the advance.
+    assert_eq!(entries[0]["entry_type"], "reversal");
+    assert_eq!(entries[0]["line_kind"], "reversal_leg");
+    assert_eq!(entries[0]["debit"], "0.00");
+    assert_eq!(entries[0]["credit"], "25.00");
+    assert_eq!(entries[0]["note"], "Reversed by mistake");
+    assert_eq!(
+        entries[0]["journal_entry_id"],
+        reversal_entry_id.to_string()
+    );
+    assert_eq!(
+        entries[0]["reverses_entry_id"],
+        second_payment.entry_id.to_string()
+    );
+    assert_eq!(entries[0]["is_reversed"], false);
+    assert_eq!(
+        entries[0]["payment_id"],
+        second_payment.payment_id.to_string()
+    );
+    assert_eq!(entries[0]["payment_doc_number"], second_payment.doc_number);
+    assert_eq!(entries[0]["payroll_settlement_id"], Value::Null);
+    assert_eq!(entries[0]["payroll_settlement_doc_number"], Value::Null);
+
+    // The reversed advance row.
+    assert_eq!(entries[1]["entry_type"], "payment");
+    assert_eq!(entries[1]["line_kind"], "payment");
+    assert_eq!(entries[1]["debit"], "25.00");
+    assert_eq!(entries[1]["credit"], "0.00");
+    assert_eq!(
+        entries[1]["journal_line_id"],
+        second_payment.payment_line_id.to_string()
+    );
+    assert_eq!(entries[1]["is_reversed"], true);
+    assert_eq!(entries[1]["reverses_entry_id"], Value::Null);
+    assert_eq!(
+        entries[1]["payment_id"],
+        second_payment.payment_id.to_string()
+    );
+    assert_eq!(entries[1]["payment_doc_number"], second_payment.doc_number);
+
+    // The active directed payment.
+    assert_eq!(entries[2]["entry_type"], "payment");
+    assert_eq!(entries[2]["line_kind"], "payment");
+    assert_eq!(entries[2]["debit"], "60.00");
+    assert_eq!(entries[2]["credit"], "0.00");
+    assert_eq!(
+        entries[2]["journal_line_id"],
+        first_payment.payment_line_id.to_string()
+    );
+    assert_eq!(
+        entries[2]["payment_id"],
+        first_payment.payment_id.to_string()
+    );
+    assert_eq!(entries[2]["payment_doc_number"], first_payment.doc_number);
+    assert_eq!(
+        entries[2]["payroll_settlement_id"],
+        settlement_id.to_string()
+    );
+    assert_eq!(
+        entries[2]["payroll_settlement_doc_number"],
+        settlement_doc_number
+    );
+    assert_eq!(entries[2]["is_reversed"], false);
+
+    // Oldest: the payroll accrual charge.
+    assert_eq!(entries[3]["entry_type"], "payroll");
+    assert_eq!(entries[3]["line_kind"], "charge");
+    assert_eq!(entries[3]["debit"], "0.00");
+    assert_eq!(entries[3]["credit"], "100.00");
+    assert_eq!(entries[3]["journal_line_id"], charge_line_id.to_string());
+    assert_eq!(
+        entries[3]["payroll_settlement_id"],
+        settlement_id.to_string()
+    );
+    assert_eq!(
+        entries[3]["payroll_settlement_doc_number"],
+        settlement_doc_number
+    );
+    assert_eq!(entries[3]["payment_id"], Value::Null);
+    assert_eq!(entries[3]["payment_doc_number"], Value::Null);
+    assert_eq!(entries[3]["is_reversed"], false);
+
+    // Keyset pagination: newest two, then the remaining two.
+    let (status, _, page1) = send(
+        &pool,
+        "GET",
+        &format!("{ledger_uri}?limit=2"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page1_entries = page1["entries"].as_array().unwrap();
+    assert_eq!(page1_entries.len(), 2);
+    assert_eq!(
+        page1_entries[0]["journal_line_id"],
+        entries[0]["journal_line_id"]
+    );
+    assert_eq!(
+        page1_entries[1]["journal_line_id"],
+        entries[1]["journal_line_id"]
+    );
+    let cursor = page1["next_before_id"]
+        .as_str()
+        .expect("next cursor")
+        .to_string();
+
+    let (status, _, page2) = send(
+        &pool,
+        "GET",
+        &format!("{ledger_uri}?limit=2&before_id={cursor}"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page2_entries = page2["entries"].as_array().unwrap();
+    assert_eq!(page2_entries.len(), 2);
+    assert_eq!(
+        page2_entries[0]["journal_line_id"],
+        entries[2]["journal_line_id"]
+    );
+    assert_eq!(
+        page2_entries[1]["journal_line_id"],
+        entries[3]["journal_line_id"]
+    );
+    assert_eq!(page2["next_before_id"], Value::Null);
+
+    // Unknown cursor -> 422; unknown profile -> 404.
+    let (status, content_type, unknown_cursor) = send(
+        &pool,
+        "GET",
+        &format!("{ledger_uri}?before_id={}", Uuid::now_v7()),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(content_type.starts_with("application/problem+json"));
+    assert!(unknown_cursor["detail"].is_string());
+
+    let (status, _, _) = send(
+        &pool,
+        "GET",
+        &format!("/api/v1/payroll/profiles/{}/ledger", Uuid::now_v7()),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
 async fn verifier_concurrent_profile_creation_conflicts_without_orphan_account(pool: PgPool) {
     let (owner, _) = owner_and_manager(&pool).await;
     let worker = seed_worker(&pool, "worker.race", "Race Worker", None, true).await;
@@ -853,4 +1426,117 @@ async fn verifier_concurrent_profile_creation_conflicts_without_orphan_account(p
         .await
         .unwrap();
     assert_eq!(count, 1);
+}
+
+#[sqlx::test]
+async fn verifier_ledger_reports_voided_accrual_and_reversed_advance(pool: PgPool) {
+    let (owner_id, owner) = login_as(&pool, "owner", "Store Owner", None, Role::Owner).await;
+    let worker = seed_worker(&pool, "worker.void", "Void Worker", None, true).await;
+    let profile = create_profile(&pool, &owner, worker, "monthly", "1000.00").await;
+    let profile_id = id_of(&profile, "id");
+    let profile_account_id: Uuid =
+        sqlx::query_scalar("SELECT ledger_account_id FROM payroll_profiles WHERE id = $1")
+            .bind(profile_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (wallet_id, wallet_account_id, method_id) = seed_wallet(&pool).await;
+    let (settlement_id, settlement_doc_number) =
+        seed_settlement(&pool, owner_id, profile_id, dec!(100.00)).await;
+    let t1 = Utc.with_ymd_and_hms(2026, 1, 31, 10, 0, 0).unwrap();
+    let t2 = Utc.with_ymd_and_hms(2026, 2, 1, 10, 0, 0).unwrap();
+    let t3 = Utc.with_ymd_and_hms(2026, 2, 2, 10, 0, 0).unwrap();
+    let (accrual_entry_id, charge_line_id) = post_accrual(
+        &pool,
+        owner_id,
+        settlement_id,
+        profile_account_id,
+        dec!(100.00),
+        t1,
+    )
+    .await;
+    let payment = post_employee_payment(
+        &pool,
+        owner_id,
+        profile_id,
+        profile_account_id,
+        wallet_id,
+        wallet_account_id,
+        method_id,
+        Some(settlement_id),
+        dec!(60.00),
+        t2,
+    )
+    .await;
+    allocate(&pool, payment.payment_line_id, charge_line_id, dec!(40.00)).await;
+    let reversal_entry_id = reverse_payment_entry(&pool, owner_id, accrual_entry_id, t3).await;
+
+    let uri = format!("/api/v1/payroll/profiles/{profile_id}/ledger");
+    let (status, _, ledger) = send(&pool, "GET", &uri, Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {ledger}");
+    assert_eq!(ledger["accrued_total"], "0.00");
+    assert_eq!(ledger["paid_total"], "60.00");
+    assert_eq!(ledger["allocated_total"], "0.00");
+    assert_eq!(ledger["payable_balance"], "0.00");
+    assert_eq!(ledger["advance_credit"], "60.00");
+    assert_eq!(ledger["net_balance"], "-60.00");
+
+    let entries = ledger["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries[0]["journal_entry_id"],
+        reversal_entry_id.to_string()
+    );
+    assert_eq!(entries[0]["entry_type"], "reversal");
+    assert_eq!(entries[0]["line_kind"], "reversal_leg");
+    assert_eq!(entries[0]["debit"], "100.00");
+    assert_eq!(
+        entries[0]["payroll_settlement_id"],
+        settlement_id.to_string()
+    );
+    assert_eq!(
+        entries[0]["payroll_settlement_doc_number"],
+        settlement_doc_number
+    );
+    assert_eq!(
+        entries[0]["reverses_entry_id"],
+        accrual_entry_id.to_string()
+    );
+    assert_eq!(entries[1]["entry_type"], "payment");
+    assert_eq!(entries[1]["debit"], "60.00");
+    assert_eq!(entries[1]["payment_id"], payment.payment_id.to_string());
+    assert_eq!(
+        entries[1]["payroll_settlement_id"],
+        settlement_id.to_string()
+    );
+    assert_eq!(entries[2]["entry_type"], "payroll");
+    assert_eq!(entries[2]["line_kind"], "charge");
+    assert_eq!(entries[2]["is_reversed"], true);
+    assert_eq!(
+        entries[2]["payroll_settlement_doc_number"],
+        settlement_doc_number
+    );
+
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page_uri = match &cursor {
+            Some(id) => format!("{uri}?limit=1&before_id={id}"),
+            None => format!("{uri}?limit=1"),
+        };
+        let (status, _, page) = send(&pool, "GET", &page_uri, Some(&owner), None).await;
+        assert_eq!(status, StatusCode::OK);
+        for entry in page["entries"].as_array().unwrap() {
+            seen.push(entry["journal_line_id"].as_str().unwrap().to_string());
+        }
+        match page["next_before_id"].as_str() {
+            Some(id) => cursor = Some(id.to_string()),
+            None => break,
+        }
+    }
+    let expected: Vec<String> = entries
+        .iter()
+        .map(|e| e["journal_line_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(seen, expected);
 }

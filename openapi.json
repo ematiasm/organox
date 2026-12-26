@@ -3347,6 +3347,99 @@
         }
       }
     },
+    "/api/v1/payroll/profiles/{id}/ledger": {
+      "get": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Employee sub-ledger for one payroll profile (`owner`-only).",
+        "operationId": "payroll_get_profile_ledger",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payroll profile ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of entries to return (default 50, clamped to 1..=100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "description": "Last journal line id seen on the previous page (keyset cursor ordered\nby `posted_at DESC, entry_id DESC, line_no DESC`).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Employee ledger with derived balances",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayrollProfileLedgerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payroll profile not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown before_id cursor",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/product-groups": {
       "get": {
         "tags": [
@@ -12955,6 +13048,147 @@
           }
         }
       },
+      "PayrollLedgerEntryResponse": {
+        "type": "object",
+        "required": [
+          "journal_line_id",
+          "journal_entry_id",
+          "created_at",
+          "entry_type",
+          "line_kind",
+          "debit",
+          "credit",
+          "is_reversed"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credit": {
+            "type": "string",
+            "example": "100.00"
+          },
+          "debit": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "entry_type": {
+            "$ref": "#/components/schemas/JournalEntryType"
+          },
+          "is_reversed": {
+            "type": "boolean"
+          },
+          "journal_entry_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "journal_line_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "line_kind": {
+            "$ref": "#/components/schemas/JournalLineKind"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "payroll_settlement_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "payroll_settlement_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reverses_entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "PayrollProfileLedgerResponse": {
+        "type": "object",
+        "required": [
+          "profile_id",
+          "accrued_total",
+          "paid_total",
+          "allocated_total",
+          "payable_balance",
+          "advance_credit",
+          "net_balance",
+          "entries"
+        ],
+        "properties": {
+          "accrued_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "advance_credit": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "allocated_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PayrollLedgerEntryResponse"
+            }
+          },
+          "net_balance": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "next_before_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "payable_balance": {
+            "type": "string",
+            "example": "0.00"
+          },
+          "profile_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "PayrollProfileListResponse": {
         "type": "object",
         "required": [
@@ -17543,7 +17777,7 @@
     },
     {
       "name": "payroll",
-      "description": "Owner-only payroll profiles"
+      "description": "Owner-only payroll profiles and employee ledger"
     },
     {
       "name": "credit_notes",

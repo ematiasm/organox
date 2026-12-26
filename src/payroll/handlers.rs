@@ -16,7 +16,7 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::money::format_money;
-use crate::payroll::model::{PayFrequency, PayrollProfile};
+use crate::payroll::model::{PayFrequency, PayrollLedgerEntry, PayrollProfile};
 use crate::payroll::service::{
     self, CreatePayrollProfileInput, ListPayrollProfilesInput, PayrollError,
     UpdatePayrollProfileInput,
@@ -29,6 +29,7 @@ pub fn router() -> Router<AppState> {
             "/payroll/profiles/{id}",
             get(get_profile).patch(update_profile),
         )
+        .route("/payroll/profiles/{id}/ledger", get(get_profile_ledger))
 }
 
 // --- DTOs ---------------------------------------------------------------
@@ -77,6 +78,16 @@ pub struct UpdatePayrollProfileRequest {
     #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<String>)]
     pub note: Option<Option<String>>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PayrollLedgerQuery {
+    /// Maximum number of entries to return (default 50, clamped to 1..=100).
+    pub limit: Option<i64>,
+    /// Last journal line id seen on the previous page (keyset cursor ordered
+    /// by `posted_at DESC, entry_id DESC, line_no DESC`).
+    pub before_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -141,6 +152,45 @@ pub struct PayrollProfileResponse {
     pub net_balance: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollLedgerEntryResponse {
+    pub journal_line_id: Uuid,
+    pub journal_entry_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub entry_type: crate::ledger::JournalEntryType,
+    pub line_kind: crate::ledger::JournalLineKind,
+    #[schema(value_type = String, example = "0.00")]
+    pub debit: String,
+    #[schema(value_type = String, example = "100.00")]
+    pub credit: String,
+    pub note: Option<String>,
+    pub payroll_settlement_id: Option<Uuid>,
+    pub payroll_settlement_doc_number: Option<i64>,
+    pub payment_id: Option<Uuid>,
+    pub payment_doc_number: Option<i64>,
+    pub is_reversed: bool,
+    pub reverses_entry_id: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PayrollProfileLedgerResponse {
+    pub profile_id: Uuid,
+    #[schema(value_type = String, example = "0.00")]
+    pub accrued_total: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub paid_total: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub allocated_total: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub payable_balance: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub advance_credit: String,
+    #[schema(value_type = String, example = "0.00")]
+    pub net_balance: String,
+    pub entries: Vec<PayrollLedgerEntryResponse>,
+    pub next_before_id: Option<Uuid>,
 }
 
 // --- Handlers -----------------------------------------------------------
@@ -289,6 +339,54 @@ async fn update_profile(
     Ok(Json(to_profile_response(profile)))
 }
 
+/// Employee sub-ledger for one payroll profile (`owner`-only).
+#[utoipa::path(
+    get,
+    operation_id = "payroll_get_profile_ledger",
+    path = "/api/v1/payroll/profiles/{id}/ledger",
+    tag = "payroll",
+    params(
+        ("id" = Uuid, Path, description = "Payroll profile ID"),
+        PayrollLedgerQuery,
+    ),
+    responses(
+        (status = 200, description = "Employee ledger with derived balances", body = PayrollProfileLedgerResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll profile not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 422, description = "Unknown before_id cursor", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_profile_ledger(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<PayrollLedgerQuery>,
+) -> Result<Json<PayrollProfileLedgerResponse>, AppError> {
+    user.require_payroll_access()?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let ledger = service::get_profile_ledger(&state.pool, id, limit, query.before_id).await?;
+    Ok(Json(PayrollProfileLedgerResponse {
+        profile_id: ledger.profile_id,
+        accrued_total: format_money(ledger.accrued_total),
+        paid_total: format_money(ledger.paid_total),
+        allocated_total: format_money(ledger.allocated_total),
+        payable_balance: format_money(ledger.payable_balance),
+        advance_credit: format_money(ledger.advance_credit),
+        net_balance: format_money(ledger.net_balance),
+        entries: ledger
+            .entries
+            .into_iter()
+            .map(to_ledger_entry_response)
+            .collect(),
+        next_before_id: ledger.next_before_id,
+    }))
+}
+
 // --- Conversions --------------------------------------------------------
 
 fn to_profile_summary_response(profile: PayrollProfile) -> PayrollProfileSummaryResponse {
@@ -335,6 +433,25 @@ fn to_profile_response(profile: PayrollProfile) -> PayrollProfileResponse {
         net_balance: format_money(profile.net_balance),
         created_at: profile.created_at,
         updated_at: profile.updated_at,
+    }
+}
+
+fn to_ledger_entry_response(entry: PayrollLedgerEntry) -> PayrollLedgerEntryResponse {
+    PayrollLedgerEntryResponse {
+        journal_line_id: entry.journal_line_id,
+        journal_entry_id: entry.journal_entry_id,
+        created_at: entry.created_at,
+        entry_type: entry.entry_type,
+        line_kind: entry.line_kind,
+        debit: format_money(entry.debit),
+        credit: format_money(entry.credit),
+        note: entry.note,
+        payroll_settlement_id: entry.payroll_settlement_id,
+        payroll_settlement_doc_number: entry.payroll_settlement_doc_number,
+        payment_id: entry.payment_id,
+        payment_doc_number: entry.payment_doc_number,
+        is_reversed: entry.is_reversed,
+        reverses_entry_id: entry.reverses_entry_id,
     }
 }
 

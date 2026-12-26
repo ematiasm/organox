@@ -1,11 +1,11 @@
-//! Payroll use cases: profile CRUD.
+//! Payroll use cases: profile CRUD and the employee ledger read.
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::model::{PayFrequency, PayrollProfile};
+use super::model::{PayFrequency, PayrollProfile, PayrollProfileLedger};
 use super::repository::{self, NewPayrollProfile, PayrollProfileUpdate, RepoError};
 use super::validation::{self, ValidationError};
 
@@ -32,6 +32,7 @@ fn map_repo_error(err: RepoError) -> PayrollError {
         RepoError::NotFound => PayrollError::ProfileNotFound,
         RepoError::UserNotFound => PayrollError::UserNotFound,
         RepoError::ProfileAlreadyExists => PayrollError::ProfileAlreadyExists,
+        RepoError::UnknownCursor => PayrollError::Validation(ValidationError::UnknownCursor),
         RepoError::InvalidData(_) | RepoError::Database(_) => PayrollError::Internal(err),
     }
 }
@@ -134,4 +135,15 @@ pub async fn update_profile(
     )
     .await
     .map_err(map_repo_error)
+}
+
+pub async fn get_profile_ledger(
+    pool: &PgPool,
+    profile_id: Uuid,
+    limit: i64,
+    before_id: Option<Uuid>,
+) -> Result<PayrollProfileLedger, PayrollError> {
+    repository::get_profile_ledger(pool, profile_id, limit, before_id)
+        .await
+        .map_err(map_repo_error)
 }

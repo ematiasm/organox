@@ -744,6 +744,23 @@ export interface paths {
         patch: operations["payroll_update_profile"];
         trace?: never;
     };
+    "/api/v1/payroll/profiles/{id}/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Employee sub-ledger for one payroll profile (`owner`-only). */
+        get: operations["payroll_get_profile_ledger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/product-groups": {
         parameters: {
             query?: never;
@@ -3778,6 +3795,51 @@ export interface components {
              */
             wallet_is_active: boolean;
             wallet_name: string;
+        };
+        PayrollLedgerEntryResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** @example 100.00 */
+            credit: string;
+            /** @example 0.00 */
+            debit: string;
+            entry_type: components["schemas"]["JournalEntryType"];
+            is_reversed: boolean;
+            /** Format: uuid */
+            journal_entry_id: string;
+            /** Format: uuid */
+            journal_line_id: string;
+            line_kind: components["schemas"]["JournalLineKind"];
+            note?: string | null;
+            /** Format: int64 */
+            payment_doc_number?: number | null;
+            /** Format: uuid */
+            payment_id?: string | null;
+            /** Format: int64 */
+            payroll_settlement_doc_number?: number | null;
+            /** Format: uuid */
+            payroll_settlement_id?: string | null;
+            /** Format: uuid */
+            reverses_entry_id?: string | null;
+        };
+        PayrollProfileLedgerResponse: {
+            /** @example 0.00 */
+            accrued_total: string;
+            /** @example 0.00 */
+            advance_credit: string;
+            /** @example 0.00 */
+            allocated_total: string;
+            entries: components["schemas"]["PayrollLedgerEntryResponse"][];
+            /** @example 0.00 */
+            net_balance: string;
+            /** Format: uuid */
+            next_before_id?: string | null;
+            /** @example 0.00 */
+            paid_total: string;
+            /** @example 0.00 */
+            payable_balance: string;
+            /** Format: uuid */
+            profile_id: string;
         };
         PayrollProfileListResponse: {
             items: components["schemas"]["PayrollProfileSummaryResponse"][];
@@ -8400,6 +8462,73 @@ export interface operations {
                 };
             };
             /** @description Empty patch or invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_get_profile_ledger: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of entries to return (default 50, clamped to 1..=100). */
+                limit?: number;
+                /**
+                 * @description Last journal line id seen on the previous page (keyset cursor ordered
+                 *     by `posted_at DESC, entry_id DESC, line_no DESC`).
+                 */
+                before_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Payroll profile ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Employee ledger with derived balances */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollProfileLedgerResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll profile not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown before_id cursor */
             422: {
                 headers: {
                     [name: string]: unknown;

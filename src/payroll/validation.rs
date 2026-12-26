@@ -42,6 +42,9 @@ pub enum ValidationError {
     #[error("the base salary exceeds the allowed maximum")]
     BaseSalaryTooLarge,
 
+    #[error("the before_id cursor does not match any ledger entry")]
+    UnknownCursor,
+
     #[error(transparent)]
     Text(#[from] expense_validation::ValidationError),
 }
