@@ -82,11 +82,13 @@ stateDiagram-v2
     [*] --> partial: create with upfront tenders < total
     [*] --> paid: create with upfront tenders = total
     pending --> partial: pay part of outstanding_total
+    pending --> paid: pay full outstanding_total
+    partial --> partial: pay part of remaining balance or reverse one of several payments
     partial --> paid: pay remaining outstanding_total
+    partial --> pending: reverse last active payment (paid_total = 0)
+    paid --> partial: reverse one of several payments (0 < paid_total < total)
+    paid --> pending: reverse sole or last payment (paid_total = 0)
     pending --> voided: owner void (no active payments)
-    partial --> voided: owner void only after reversing all payments
-    partial --> pending: reverse a payment
-    paid --> partial: reverse a payment
 ```
 
 `paid_total` sums active (non-reversed) `ledger_allocations` targeting the

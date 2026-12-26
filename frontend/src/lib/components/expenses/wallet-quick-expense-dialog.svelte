@@ -56,6 +56,7 @@
 	let saving = $state(false);
 	let formError = $state<string | null>(null);
 	let categorySeq = 0;
+	let sessionSeq = 0;
 
 	function newIdempotencyKey(): string {
 		return crypto.randomUUID();
@@ -83,8 +84,10 @@
 	}
 
 	$effect(() => {
+		sessionSeq += 1;
 		if (!open) {
 			categorySeq += 1;
+			saving = false;
 			return;
 		}
 		const methods = untrack(() => activeMethods);
@@ -175,17 +178,26 @@
 			idempotency_key: idempotencyKey
 		};
 
+		const session = sessionSeq;
 		saving = true;
 		try {
 			const created = await api.createExpense(payload);
 			const docNumber = formatDocNumber('expense', created.doc_number) ?? '';
 			toast.success(t('payments.quickExpenseCreated', { docNumber }));
+			if (session === sessionSeq) {
+				sessionSeq += 1;
+				saving = false;
+				onClose();
+			}
 			await onCreated(created);
-			onClose();
 		} catch (error) {
-			formError = describeError(error);
+			if (session === sessionSeq) {
+				formError = describeError(error);
+			}
 		} finally {
-			saving = false;
+			if (session === sessionSeq) {
+				saving = false;
+			}
 		}
 	}
 </script>

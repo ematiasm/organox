@@ -13,9 +13,13 @@ function formatExpenseNumber(docNumber: number): string {
 	return `EXP-${String(docNumber).padStart(6, '0')}`;
 }
 
-function isoToday(): string {
-	return new Date().toISOString().slice(0, 10);
-}
+type CreatedExpensePayload = {
+	id: string;
+	doc_number: number;
+	status: string;
+	total: string;
+	expense_date: string;
+};
 
 function watchErrors(page: Page): { pageErrors: string[]; consoleErrors: string[] } {
 	const pageErrors: string[] = [];
@@ -44,6 +48,27 @@ async function postJson<T>(
 	const response = await page.request.post(path, { data });
 	expect(response.status(), `POST ${path}`).toBe(expectedStatus);
 	return (await response.json()) as T;
+}
+
+function waitForCategoryPatch(page: Page) {
+	return page.waitForResponse(
+		(res) =>
+			res.url().includes('/api/v1/expense-categories/') &&
+			res.request().method() === 'PATCH'
+	);
+}
+
+async function waitForExpenseCreate(
+	page: Page,
+	trigger: () => Promise<void>
+): Promise<CreatedExpensePayload> {
+	const responsePromise = page.waitForResponse(
+		(res) => res.url().endsWith('/api/v1/expenses') && res.request().method() === 'POST'
+	);
+	await trigger();
+	const response = await responsePromise;
+	expect(response.status()).toBe(201);
+	return (await response.json()) as CreatedExpensePayload;
 }
 
 type WalletSeed = {
@@ -87,7 +112,7 @@ async function chooseOption(page: Page, trigger: Locator, optionName: string): P
 	await page.getByRole('option', { name: optionName, exact: true }).click();
 }
 
-test('owner manages categories and a deferred expense lifecycle (S2, S3, S4, S6, S7)', async ({
+test('owner manages expense categories: create, rename, deactivate, and reactivate (S2, S7)', async ({
 	page
 }) => {
 	const username = requiredEnv('E2E_USERNAME');
@@ -96,24 +121,12 @@ test('owner manages categories and a deferred expense lifecycle (S2, S3, S4, S6,
 	const errors = watchErrors(page);
 
 	await login(page, username, password);
-
-	const supplierName = `E2E supplier ${stamp}`;
-	const supplier = await postJson<{ id: string }>(
-		page,
-		'/api/v1/suppliers',
-		{ name: supplierName, tax_id: `20-${stamp}` },
-		201
-	);
-	expect(supplier.id).toBeTruthy();
-	const wallet = await seedWalletAndMethod(page, stamp, '500.00');
-
 	await page.goto('/operations/expenses');
 	await expect(page.getByRole('heading', { name: 'Expenses', level: 1 })).toBeVisible();
 	await expect(page.getByRole('tab', { name: 'Expenses', exact: true })).toBeVisible();
 	await expect(page.getByRole('tab', { name: 'Categories', exact: true })).toBeVisible();
 	await expect(page.getByRole('tab', { name: 'Summary', exact: true })).toBeVisible();
 
-	// Categories: create, rename, deactivate and reactivate.
 	await page.getByRole('tab', { name: 'Categories', exact: true }).click();
 	await expect(page).toHaveURL(/\/operations\/expenses\?tab=categories$/);
 	const categoryName = `E2E category ${stamp}`;
@@ -133,11 +146,7 @@ test('owner manages categories and a deferred expense lifecycle (S2, S3, S4, S6,
 	const editNameInput = page.locator('tbody input[aria-label="Category name"]');
 	await expect(editNameInput).toBeVisible();
 	await editNameInput.fill(renamedCategoryName);
-	const renameRes = page.waitForResponse(
-		(res) =>
-			res.url().includes('/api/v1/expense-categories/') &&
-			res.request().method() === 'PATCH'
-	);
+	const renameRes = waitForCategoryPatch(page);
 	await page.getByRole('button', { name: 'Save name', exact: true }).click();
 	expect((await renameRes).status()).toBe(200);
 
@@ -146,11 +155,7 @@ test('owner manages categories and a deferred expense lifecycle (S2, S3, S4, S6,
 		.filter({ hasText: renamedCategoryName })
 		.first();
 	await expect(renamedRow).toBeVisible();
-	const deactivateRes = page.waitForResponse(
-		(res) =>
-			res.url().includes('/api/v1/expense-categories/') &&
-			res.request().method() === 'PATCH'
-	);
+	const deactivateRes = waitForCategoryPatch(page);
 	await renamedRow.getByRole('button', { name: 'Deactivate', exact: true }).click();
 	expect((await deactivateRes).status()).toBe(200);
 	await expect(
@@ -164,18 +169,44 @@ test('owner manages categories and a deferred expense lifecycle (S2, S3, S4, S6,
 		.first();
 	await expect(inactiveRow).toBeVisible();
 	await expect(inactiveRow).toContainText('Inactive');
-	const reactivateRes = page.waitForResponse(
-		(res) =>
-			res.url().includes('/api/v1/expense-categories/') &&
-			res.request().method() === 'PATCH'
-	);
+	const reactivateRes = waitForCategoryPatch(page);
 	await inactiveRow.getByRole('button', { name: 'Activate', exact: true }).click();
 	expect((await reactivateRes).status()).toBe(200);
 	await expect(inactiveRow).toContainText('Active');
 
-	// Deferred expense with category, supplier link and metadata.
-	await page.getByRole('tab', { name: 'Expenses', exact: true }).click();
-	await expect(page).toHaveURL(/\/operations\/expenses$/);
+	expect(errors.pageErrors).toEqual([]);
+	expect(errors.consoleErrors).toEqual([]);
+});
+
+test('owner manages a deferred expense lifecycle: create, edit metadata, pay, reverse, and void (S3, S4, S7)', async ({
+	page
+}) => {
+	const username = requiredEnv('E2E_USERNAME');
+	const password = requiredEnv('E2E_PASSWORD');
+	const stamp = randomUUID().slice(0, 8);
+	const errors = watchErrors(page);
+
+	await login(page, username, password);
+
+	const categoryName = `E2E lifecycle ${stamp}`;
+	await postJson<{ id: string }>(
+		page,
+		'/api/v1/expense-categories',
+		{ name: categoryName },
+		201
+	);
+	const supplierName = `E2E supplier ${stamp}`;
+	const supplier = await postJson<{ id: string }>(
+		page,
+		'/api/v1/suppliers',
+		{ name: supplierName, tax_id: `20-${stamp}` },
+		201
+	);
+	expect(supplier.id).toBeTruthy();
+	const wallet = await seedWalletAndMethod(page, stamp, '500.00');
+
+	await page.goto('/operations/expenses');
+	await expect(page.getByRole('heading', { name: 'Expenses', level: 1 })).toBeVisible();
 	await page.getByTestId('new-expense-btn').click();
 	const createDialog = page
 		.getByRole('dialog')
@@ -183,7 +214,7 @@ test('owner manages categories and a deferred expense lifecycle (S2, S3, S4, S6,
 		.first();
 	await expect(createDialog).toBeVisible();
 
-	await chooseOption(page, createDialog.locator('#expense-create-category'), renamedCategoryName);
+	await chooseOption(page, createDialog.locator('#expense-create-category'), categoryName);
 	const payeeName = `E2E payee ${stamp}`;
 	await createDialog.locator('#expense-create-payee').fill(payeeName);
 
@@ -202,18 +233,9 @@ test('owner manages categories and a deferred expense lifecycle (S2, S3, S4, S6,
 		createDialog.getByRole('button', { name: 'Pay later', exact: true })
 	).toHaveAttribute('aria-pressed', 'true');
 
-	const createExpenseRes = page.waitForResponse(
-		(res) => res.url().endsWith('/api/v1/expenses') && res.request().method() === 'POST'
+	const createdExpense = await waitForExpenseCreate(page, () =>
+		createDialog.getByRole('button', { name: 'Create expense', exact: true }).click()
 	);
-	await createDialog.getByRole('button', { name: 'Create expense', exact: true }).click();
-	const createExpenseResponse = await createExpenseRes;
-	expect(createExpenseResponse.status()).toBe(201);
-	const createdExpense = (await createExpenseResponse.json()) as {
-		id: string;
-		doc_number: number;
-		status: string;
-		total: string;
-	};
 	expect(createdExpense.status).toBe('pending');
 	expect(createdExpense.total).toBe('150.00');
 	const docNumber = formatExpenseNumber(createdExpense.doc_number);
@@ -391,23 +413,57 @@ test('owner records a quick expense in a wallet, drills into it and reviews the 
 	await quickDialog.locator('#quick-expense-payee').fill(payeeName);
 	await quickDialog.locator('#quick-expense-description').fill(`E2E quick expense ${stamp}`);
 	await quickDialog.locator('#quick-expense-amount').fill('45.00');
-	const quickRes = page.waitForResponse(
-		(res) => res.url().endsWith('/api/v1/expenses') && res.request().method() === 'POST'
+
+	// Hold the post-create movements refresh so we can verify reopening the dialog
+	// mid-refresh is never closed or corrupted by the prior submit continuation.
+	let markMovementsRequested!: () => void;
+	const movementsRequested = new Promise<void>((resolve) => {
+		markMovementsRequested = resolve;
+	});
+	let releaseMovements!: () => void;
+	const movementsPaused = new Promise<void>((resolve) => {
+		releaseMovements = resolve;
+	});
+	const movementsUrlPattern = `**/api/v1/wallets/${wallet.walletId}/movements*`;
+	await page.route(
+		movementsUrlPattern,
+		async (route) => {
+			if (route.request().method() === 'GET') {
+				markMovementsRequested();
+				await movementsPaused;
+			}
+			await route.continue();
+		},
+		{ times: 1 }
 	);
-	await quickDialog.getByTestId('submit-quick-expense').click();
-	const quickResponse = await quickRes;
-	expect(quickResponse.status()).toBe(201);
-	const quickExpense = (await quickResponse.json()) as {
-		id: string;
-		doc_number: number;
-		status: string;
-		total: string;
-	};
+
+	const quickExpense = await waitForExpenseCreate(page, () =>
+		quickDialog.getByTestId('submit-quick-expense').click()
+	);
 	expect(quickExpense.status).toBe('paid');
 	expect(quickExpense.total).toBe('45.00');
 	const docNumber = formatExpenseNumber(quickExpense.doc_number);
 	await expect(quickDialog).toBeHidden();
+	await movementsRequested;
+
+	await walletDrawer.getByTestId('wallet-quick-expense-btn').click();
+	await expect(quickDialog).toBeVisible();
+	const reopenDraft = `E2E reopen draft ${stamp}`;
+	await quickDialog.locator('#quick-expense-payee').fill(reopenDraft);
+	const movementsFinished = page.waitForResponse(
+		(res) =>
+			res.url().includes(`/api/v1/wallets/${wallet.walletId}/movements`) &&
+			res.request().method() === 'GET'
+	);
+	releaseMovements();
+	expect((await movementsFinished).status()).toBe(200);
+
 	await expect(walletDrawer).toContainText('55.00');
+	await expect(quickDialog).toBeVisible();
+	await expect(quickDialog.locator('#quick-expense-payee')).toHaveValue(reopenDraft);
+	await expect(quickDialog.locator('[role="alert"]')).toHaveCount(0);
+	await quickDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(quickDialog).toBeHidden();
 
 	const viewExpense = walletDrawer.getByRole('button', { name: 'View expense', exact: true });
 	await expect(viewExpense).toBeVisible();
@@ -421,7 +477,7 @@ test('owner records a quick expense in a wallet, drills into it and reviews the 
 	await expect(movementDetail).toContainText('45.00');
 	await expect(movementDetail).toContainText('Paid');
 
-	// Seed a voided expense in the same category so the summary proves exclusion.
+	// Seed a voided expense in the same category and store business date so the summary proves exclusion.
 	const voidedExpense = await postJson<{ id: string }>(
 		page,
 		'/api/v1/expenses',
@@ -430,7 +486,7 @@ test('owner records a quick expense in a wallet, drills into it and reviews the 
 			payee_name: `E2E voided payee ${stamp}`,
 			description: `E2E voided expense ${stamp}`,
 			document_type: 'invoice',
-			expense_date: isoToday(),
+			expense_date: quickExpense.expense_date,
 			total: '150.00',
 			idempotency_key: randomUUID()
 		},
@@ -460,8 +516,14 @@ test('owner records a quick expense in a wallet, drills into it and reviews the 
 		.filter({ hasText: summaryCategoryName })
 		.first();
 	await expect(summaryCategoryRow).toBeVisible();
-	await expect(summaryCategoryRow).toContainText('45.00');
-	await expect(summaryCategoryRow).not.toContainText('195.00');
+	await expect(summaryCategoryRow.locator('td')).toHaveText([
+		summaryCategoryName,
+		'1',
+		'45.00',
+		'45.00',
+		'0.00',
+		'0.00'
+	]);
 	await expect(
 		summaryTab.getByRole('heading', { name: 'Merchandise purchases', level: 3 })
 	).toBeVisible();
@@ -544,17 +606,9 @@ test('manager records and pays expenses without owner-only categories, summary o
 	await createDialog.locator('#expense-create-payee').fill(`E2E manager payee ${stamp}`);
 	await createDialog.locator('#expense-create-description').fill(`E2E manager expense ${stamp}`);
 	await createDialog.locator('#expense-create-total').fill('25.00');
-	const createRes = managerPage.waitForResponse(
-		(res) => res.url().endsWith('/api/v1/expenses') && res.request().method() === 'POST'
+	const created = await waitForExpenseCreate(managerPage, () =>
+		createDialog.getByRole('button', { name: 'Create expense', exact: true }).click()
 	);
-	await createDialog.getByRole('button', { name: 'Create expense', exact: true }).click();
-	const createResponse = await createRes;
-	expect(createResponse.status()).toBe(201);
-	const created = (await createResponse.json()) as {
-		id: string;
-		doc_number: number;
-		status: string;
-	};
 	expect(created.status).toBe('pending');
 	const docNumber = formatExpenseNumber(created.doc_number);
 	await expect(createDialog).toBeHidden();
