@@ -432,7 +432,6 @@
 
 	async function onQuickExpenseCreated(_expense: Expense) {
 		const walletId = openWallet?.id ?? null;
-		quickExpenseOpen = false;
 		try {
 			await invalidateAll();
 		} catch (error) {
