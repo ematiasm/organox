@@ -1171,6 +1171,7 @@ fn expenses_summary_path_and_schemas_are_documented() {
         "OperatingExpensesSummaryResponse",
         "ExpenseCategorySummaryResponse",
         "MerchandisePurchasesSummaryResponse",
+        "PayrollOutflowsSummaryResponse",
         "ConsolidatedOutflowsSummaryResponse",
     ] {
         assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
@@ -1182,6 +1183,7 @@ fn expenses_summary_path_and_schemas_are_documented() {
         "operating_expenses",
         "by_category",
         "merchandise_purchases",
+        "payroll",
         "consolidated",
     ] {
         assert!(
@@ -1230,8 +1232,23 @@ fn expenses_summary_path_and_schemas_are_documented() {
         );
     }
     for field in [
+        "settlement_count",
+        "accrued_total",
+        "paid_total",
+        "pending_total",
+        "overdue_total",
+        "overdue_count",
+        "unallocated_advances_total",
+    ] {
+        assert!(
+            !schemas["PayrollOutflowsSummaryResponse"]["properties"][field].is_null(),
+            "PayrollOutflowsSummaryResponse.{field} missing"
+        );
+    }
+    for field in [
         "operating_expenses_total",
         "merchandise_purchases_net_total",
+        "payroll_total",
         "total_outflows",
     ] {
         assert!(
@@ -1264,10 +1281,21 @@ fn expenses_summary_path_and_schemas_are_documented() {
             &["gross_total", "returns_total", "net_total"],
         ),
         (
+            "PayrollOutflowsSummaryResponse",
+            &[
+                "accrued_total",
+                "paid_total",
+                "pending_total",
+                "overdue_total",
+                "unallocated_advances_total",
+            ],
+        ),
+        (
             "ConsolidatedOutflowsSummaryResponse",
             &[
                 "operating_expenses_total",
                 "merchandise_purchases_net_total",
+                "payroll_total",
                 "total_outflows",
             ],
         ),

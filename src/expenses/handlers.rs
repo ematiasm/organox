@@ -17,7 +17,7 @@ use crate::error::AppError;
 use crate::expenses::model::{
     Expense, ExpenseCategory, ExpenseCategorySummary, ExpenseDocumentType, ExpensePayment,
     ExpensePaymentTender, ExpenseStatus, ExpensesSummary, MerchandisePurchasesSummary,
-    OperatingExpensesSummary,
+    OperatingExpensesSummary, PayrollOutflowsSummary,
 };
 use crate::expenses::service::{
     self, CreateExpenseInput, ExpenseError, ExpenseTenderInput, ListExpensesInput, PayExpenseInput,
@@ -229,13 +229,33 @@ pub struct MerchandisePurchasesSummaryResponse {
     pub net_total: String,
 }
 
+/// Non-voided payroll settlements in the window plus current unallocated
+/// advance credit across all employee accounts.
+#[derive(Serialize, ToSchema)]
+pub struct PayrollOutflowsSummaryResponse {
+    pub settlement_count: i64,
+    #[schema(value_type = String, example = "1500.00")]
+    pub accrued_total: String,
+    #[schema(value_type = String, example = "800.00")]
+    pub paid_total: String,
+    #[schema(value_type = String, example = "700.00")]
+    pub pending_total: String,
+    #[schema(value_type = String, example = "200.00")]
+    pub overdue_total: String,
+    pub overdue_count: i64,
+    #[schema(value_type = String, example = "100.00")]
+    pub unallocated_advances_total: String,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct ConsolidatedOutflowsSummaryResponse {
     #[schema(value_type = String, example = "1500.50")]
     pub operating_expenses_total: String,
     #[schema(value_type = String, example = "1750.00")]
     pub merchandise_purchases_net_total: String,
-    #[schema(value_type = String, example = "3250.50")]
+    #[schema(value_type = String, example = "1500.00")]
+    pub payroll_total: String,
+    #[schema(value_type = String, example = "4750.50")]
     pub total_outflows: String,
 }
 
@@ -248,6 +268,7 @@ pub struct ExpensesSummaryResponse {
     pub operating_expenses: OperatingExpensesSummaryResponse,
     pub by_category: Vec<ExpenseCategorySummaryResponse>,
     pub merchandise_purchases: MerchandisePurchasesSummaryResponse,
+    pub payroll: PayrollOutflowsSummaryResponse,
     pub consolidated: ConsolidatedOutflowsSummaryResponse,
 }
 
@@ -750,10 +771,11 @@ async fn void_expense(
 }
 
 /// Consolidated Outflows Summary (`owner`-only): operating expenses grouped
-/// by category (voided expenses excluded) plus completed merchandise purchases
-/// net of non-reversed purchase returns. Returns are attributed to the parent
-/// completed purchase's `purchase_date`, and draft purchases / reversed returns
-/// are excluded.
+/// by category (voided expenses excluded), completed merchandise purchases
+/// net of non-reversed purchase returns, and non-voided payroll settlements in
+/// the window plus current unallocated payroll advance credit. Returns are
+/// attributed to the parent completed purchase's `purchase_date`, and draft
+/// purchases / reversed returns are excluded.
 #[utoipa::path(
     get,
     operation_id = "expenses_get_summary",
@@ -932,6 +954,18 @@ fn to_merchandise_summary_response(
     }
 }
 
+fn to_payroll_summary_response(summary: &PayrollOutflowsSummary) -> PayrollOutflowsSummaryResponse {
+    PayrollOutflowsSummaryResponse {
+        settlement_count: summary.settlement_count,
+        accrued_total: format_money(summary.accrued_total),
+        paid_total: format_money(summary.paid_total),
+        pending_total: format_money(summary.pending_total),
+        overdue_total: format_money(summary.overdue_total),
+        overdue_count: summary.overdue_count,
+        unallocated_advances_total: format_money(summary.unallocated_advances_total),
+    }
+}
+
 fn to_summary_response(
     summary: ExpensesSummary,
     date_from: Option<NaiveDate>,
@@ -939,8 +973,10 @@ fn to_summary_response(
 ) -> ExpensesSummaryResponse {
     let operating_expenses = to_operating_summary_response(&summary.operating_expenses);
     let merchandise_purchases = to_merchandise_summary_response(&summary.merchandise_purchases);
+    let payroll = to_payroll_summary_response(&summary.payroll);
     let operating_expenses_total = summary.operating_expenses.accrued_total;
     let merchandise_purchases_net_total = summary.merchandise_purchases.net_total;
+    let payroll_total = summary.payroll.accrued_total;
     ExpensesSummaryResponse {
         date_from,
         date_to,
@@ -951,11 +987,13 @@ fn to_summary_response(
             .map(to_category_summary_response)
             .collect(),
         merchandise_purchases,
+        payroll,
         consolidated: ConsolidatedOutflowsSummaryResponse {
             operating_expenses_total: format_money(operating_expenses_total),
             merchandise_purchases_net_total: format_money(merchandise_purchases_net_total),
+            payroll_total: format_money(payroll_total),
             total_outflows: format_money(
-                operating_expenses_total + merchandise_purchases_net_total,
+                operating_expenses_total + merchandise_purchases_net_total + payroll_total,
             ),
         },
     }

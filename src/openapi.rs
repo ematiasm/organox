@@ -275,6 +275,7 @@ pub struct Problem {
         crate::expenses::handlers::OperatingExpensesSummaryResponse,
         crate::expenses::handlers::ExpenseCategorySummaryResponse,
         crate::expenses::handlers::MerchandisePurchasesSummaryResponse,
+        crate::expenses::handlers::PayrollOutflowsSummaryResponse,
         crate::expenses::handlers::ConsolidatedOutflowsSummaryResponse,
         crate::expenses::handlers::ExpensesSummaryResponse,
         crate::catalog::model::ProductUnitSummary,

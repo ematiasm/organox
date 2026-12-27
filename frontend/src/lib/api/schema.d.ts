@@ -521,10 +521,11 @@ export interface paths {
         };
         /**
          * Consolidated Outflows Summary (`owner`-only): operating expenses grouped
-         *     by category (voided expenses excluded) plus completed merchandise purchases
-         *     net of non-reversed purchase returns. Returns are attributed to the parent
-         *     completed purchase's `purchase_date`, and draft purchases / reversed returns
-         *     are excluded.
+         *     by category (voided expenses excluded), completed merchandise purchases
+         *     net of non-reversed purchase returns, and non-voided payroll settlements in
+         *     the window plus current unallocated payroll advance credit. Returns are
+         *     attributed to the parent completed purchase's `purchase_date`, and draft
+         *     purchases / reversed returns are excluded.
          */
         get: operations["expenses_get_summary"];
         put?: never;
@@ -2709,7 +2710,9 @@ export interface components {
             merchandise_purchases_net_total: string;
             /** @example 1500.50 */
             operating_expenses_total: string;
-            /** @example 3250.50 */
+            /** @example 1500.00 */
+            payroll_total: string;
+            /** @example 4750.50 */
             total_outflows: string;
         };
         /**
@@ -3438,6 +3441,7 @@ export interface components {
             date_to?: string | null;
             merchandise_purchases: components["schemas"]["MerchandisePurchasesSummaryResponse"];
             operating_expenses: components["schemas"]["OperatingExpensesSummaryResponse"];
+            payroll: components["schemas"]["PayrollOutflowsSummaryResponse"];
         };
         GenerationPreviewLineResponse: {
             /** @example 2 */
@@ -3951,6 +3955,26 @@ export interface components {
             payroll_settlement_id?: string | null;
             /** Format: uuid */
             reverses_entry_id?: string | null;
+        };
+        /**
+         * @description Non-voided payroll settlements in the window plus current unallocated
+         *     advance credit across all employee accounts.
+         */
+        PayrollOutflowsSummaryResponse: {
+            /** @example 1500.00 */
+            accrued_total: string;
+            /** Format: int64 */
+            overdue_count: number;
+            /** @example 200.00 */
+            overdue_total: string;
+            /** @example 800.00 */
+            paid_total: string;
+            /** @example 700.00 */
+            pending_total: string;
+            /** Format: int64 */
+            settlement_count: number;
+            /** @example 100.00 */
+            unallocated_advances_total: string;
         };
         PayrollProfileLedgerResponse: {
             /** @example 0.00 */

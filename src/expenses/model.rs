@@ -186,10 +186,23 @@ pub struct MerchandisePurchasesSummary {
     pub net_total: Decimal,
 }
 
+/// Payroll settlement outflows in the window plus current unallocated advance credit.
+#[derive(Debug, Clone)]
+pub struct PayrollOutflowsSummary {
+    pub settlement_count: i64,
+    pub accrued_total: Decimal,
+    pub paid_total: Decimal,
+    pub pending_total: Decimal,
+    pub overdue_total: Decimal,
+    pub overdue_count: i64,
+    pub unallocated_advances_total: Decimal,
+}
+
 /// Consolidated outflows summary for a date range.
 #[derive(Debug, Clone)]
 pub struct ExpensesSummary {
     pub operating_expenses: OperatingExpensesSummary,
     pub by_category: Vec<ExpenseCategorySummary>,
     pub merchandise_purchases: MerchandisePurchasesSummary,
+    pub payroll: PayrollOutflowsSummary,
 }

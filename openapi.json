@@ -2151,7 +2151,7 @@
         "tags": [
           "expenses"
         ],
-        "summary": "Consolidated Outflows Summary (`owner`-only): operating expenses grouped\nby category (voided expenses excluded) plus completed merchandise purchases\nnet of non-reversed purchase returns. Returns are attributed to the parent\ncompleted purchase's `purchase_date`, and draft purchases / reversed returns\nare excluded.",
+        "summary": "Consolidated Outflows Summary (`owner`-only): operating expenses grouped\nby category (voided expenses excluded), completed merchandise purchases\nnet of non-reversed purchase returns, and non-voided payroll settlements in\nthe window plus current unallocated payroll advance credit. Returns are\nattributed to the parent completed purchase's `purchase_date`, and draft\npurchases / reversed returns are excluded.",
         "operationId": "expenses_get_summary",
         "parameters": [
           {
@@ -10724,6 +10724,7 @@
         "required": [
           "operating_expenses_total",
           "merchandise_purchases_net_total",
+          "payroll_total",
           "total_outflows"
         ],
         "properties": {
@@ -10735,9 +10736,13 @@
             "type": "string",
             "example": "1500.50"
           },
+          "payroll_total": {
+            "type": "string",
+            "example": "1500.00"
+          },
           "total_outflows": {
             "type": "string",
-            "example": "3250.50"
+            "example": "4750.50"
           }
         }
       },
@@ -12517,6 +12522,7 @@
           "operating_expenses",
           "by_category",
           "merchandise_purchases",
+          "payroll",
           "consolidated"
         ],
         "properties": {
@@ -12550,6 +12556,9 @@
           },
           "operating_expenses": {
             "$ref": "#/components/schemas/OperatingExpensesSummaryResponse"
+          },
+          "payroll": {
+            "$ref": "#/components/schemas/PayrollOutflowsSummaryResponse"
           }
         }
       },
@@ -13950,6 +13959,49 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "PayrollOutflowsSummaryResponse": {
+        "type": "object",
+        "description": "Non-voided payroll settlements in the window plus current unallocated\nadvance credit across all employee accounts.",
+        "required": [
+          "settlement_count",
+          "accrued_total",
+          "paid_total",
+          "pending_total",
+          "overdue_total",
+          "overdue_count",
+          "unallocated_advances_total"
+        ],
+        "properties": {
+          "accrued_total": {
+            "type": "string",
+            "example": "1500.00"
+          },
+          "overdue_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "overdue_total": {
+            "type": "string",
+            "example": "200.00"
+          },
+          "paid_total": {
+            "type": "string",
+            "example": "800.00"
+          },
+          "pending_total": {
+            "type": "string",
+            "example": "700.00"
+          },
+          "settlement_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unallocated_advances_total": {
+            "type": "string",
+            "example": "100.00"
           }
         }
       },
