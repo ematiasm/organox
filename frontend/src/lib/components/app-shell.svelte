@@ -37,6 +37,7 @@
 	import BoxesIcon from '@lucide/svelte/icons/boxes';
 	import ClipboardListIcon from '@lucide/svelte/icons/clipboard-list';
 	import ReceiptTextIcon from '@lucide/svelte/icons/receipt-text';
+	import HandCoinsIcon from '@lucide/svelte/icons/hand-coins';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 	import LogOutIcon from '@lucide/svelte/icons/log-out';
@@ -98,6 +99,13 @@
 					labelKey: 'nav.items.expenses',
 					icon: ReceiptTextIcon,
 					current: (path) => path.startsWith('/operations/expenses')
+				},
+				{
+					href: '/operations/payroll',
+					labelKey: 'nav.items.payroll',
+					icon: HandCoinsIcon,
+					ownerOnly: true,
+					current: (path) => path.startsWith('/operations/payroll')
 				}
 			]
 		},

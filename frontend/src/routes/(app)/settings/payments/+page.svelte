@@ -50,6 +50,13 @@
 		tp
 	} from '$lib/i18n/index.svelte.ts';
 	import { normalizeDecimalInput } from '$lib/money';
+	import {
+		isPayrollWalletMovement,
+		isPayrollWalletMovementRedacted,
+		resolveWalletMovementDocument,
+		resolveWalletMovementPayrollSource,
+		walletMovementKindLabelKey
+	} from '$lib/operational-payments';
 	import { cn } from '$lib/utils';
 	import {
 		MOVEMENT_LIMIT,
@@ -59,6 +66,10 @@
 	import WalletIcon from '@lucide/svelte/icons/wallet';
 
 	let { data } = $props();
+
+	const role = $derived(data.user.role);
+
+	type InspectSource = { kind: 'expense'; id: string } | { kind: 'payroll_settlement'; id: string };
 
 	// `sale_payment`, `sale_refund`, and `expense` are deliberately absent:
 	// that money moves by charging a sale, returning one, or recording an
@@ -122,6 +133,12 @@
 		);
 	}
 
+	/** Exhaustive kind labels, swapping to the redacted payroll label for managers. */
+	function movementKindLabel(movement: WalletMovement, redacted: boolean): MessagesKey {
+		if (redacted) return walletMovementKindLabelKey(movement.kind, true);
+		return KIND_LABELS[movement.kind];
+	}
+
 	/** `signed_amount` comes from the server; the client only colors negatives. */
 	function isNegative(amount: string): boolean {
 		return amount.trim().startsWith('-');
@@ -160,7 +177,7 @@
 	let movementsError = $state<string | null>(null);
 	let movementOpen = $state(false);
 	let quickExpenseOpen = $state(false);
-	let inspectExpenseId = $state<string | null>(null);
+	let inspectSource = $state<InspectSource | null>(null);
 	let movementKind = $state<ManualKind>('adjustment_out');
 	let movementAmount = $state('');
 	let movementNote = $state('');
@@ -375,7 +392,7 @@
 		movementError = null;
 		movementOpen = false;
 		quickExpenseOpen = false;
-		inspectExpenseId = null;
+		inspectSource = null;
 		movementAmount = '';
 		movementNote = '';
 		movementKind = 'adjustment_out';
@@ -396,7 +413,7 @@
 		movementError = null;
 		movementOpen = false;
 		quickExpenseOpen = false;
-		inspectExpenseId = null;
+		inspectSource = null;
 		movementsError = null;
 	}
 
@@ -1038,10 +1055,12 @@
 									<TableBody>
 										{#each ledger.rows as row (row.movement.id)}
 											{@const movement = row.movement}
-											{@const paymentDocNumber = formatDocNumber(
-												'payment',
-												movement.payment_doc_number
-											)}
+											{@const payrollRedacted = isPayrollWalletMovementRedacted(movement, role)}
+											{@const movementDoc = resolveWalletMovementDocument(movement, role)}
+											{@const movementDocNumber = movementDoc
+												? formatDocNumber(movementDoc.kind, movementDoc.docNumber)
+												: null}
+											{@const payrollSource = resolveWalletMovementPayrollSource(movement, role)}
 											{@const expenseSource = walletMovementExpenseSource(movement)}
 											{@const negative = isNegative(movement.signed_amount)}
 											<TableRow>
@@ -1053,13 +1072,26 @@
 												</TableCell>
 												<TableCell class="min-w-[13rem] align-top whitespace-normal">
 													<div class="flex flex-wrap items-center gap-1.5">
-														{#if paymentDocNumber}
-															<Badge
-																variant="secondary"
-																class="font-mono text-[10px] tabular-nums"
-															>
-																{paymentDocNumber}
-															</Badge>
+														{#if movementDocNumber}
+															{#if payrollSource}
+																<button
+																	type="button"
+																	class="rounded-sm font-mono text-[10px] font-medium tabular-nums text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+																	onclick={() => (inspectSource = payrollSource)}
+																	aria-label={`${t('payroll.openDetail')}: ${movementDocNumber}`}
+																	title={t('payroll.openDetail')}
+																	data-testid="wallet-movement-payroll-doc"
+																>
+																	{movementDocNumber}
+																</button>
+															{:else}
+																<Badge
+																	variant="secondary"
+																	class="font-mono text-[10px] tabular-nums"
+																>
+																	{movementDocNumber}
+																</Badge>
+															{/if}
 														{/if}
 														{#if movement.reference_number}
 															<span class="font-mono text-[11px] text-muted-foreground">
@@ -1072,13 +1104,19 @@
 																class="rounded-sm text-[11px] font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
 																title={t('payments.viewExpense')}
 																aria-label={t('payments.viewExpense')}
-																onclick={() => (inspectExpenseId = expenseSource.id)}
+																onclick={() => (inspectSource = expenseSource)}
 															>
 																{t('payments.viewExpense')}
 															</button>
 														{/if}
 													</div>
 													<p class="mt-0.5 text-xs text-muted-foreground">
+														{#if role === 'owner' && isPayrollWalletMovement(movement) && movement.employee_name}
+															<span class="font-medium text-foreground">
+																{movement.employee_name}
+															</span>
+															<span> · </span>
+														{/if}
 														{movement.note ?? t('common.none')}
 													</p>
 												</TableCell>
@@ -1092,7 +1130,7 @@
 																: 'border-primary/40 bg-primary/10 text-primary'
 														)}
 													>
-														{t(KIND_LABELS[movement.kind])}
+														{t(movementKindLabel(movement, payrollRedacted))}
 													</Badge>
 												</TableCell>
 												<TableCell
@@ -1131,19 +1169,27 @@
 </Sheet>
 
 <Dialog
-	open={inspectExpenseId !== null}
-	onOpenChange={(next) => !next && (inspectExpenseId = null)}
+	open={inspectSource !== null}
+	onOpenChange={(next) => !next && (inspectSource = null)}
 >
 	<DialogContent
 		class="max-h-[90vh] overflow-y-auto gap-0 p-0 sm:max-w-[640px]"
 		data-slot="wallet-expense-detail-dialog"
 	>
 		<DialogHeader class="sr-only">
-			<DialogTitle>{t('expenses.detail.title')}</DialogTitle>
-			<DialogDescription>{t('payments.viewExpense')}</DialogDescription>
+			<DialogTitle>
+				{inspectSource?.kind === 'payroll_settlement'
+					? t('payroll.detail.title')
+					: t('expenses.detail.title')}
+			</DialogTitle>
+			<DialogDescription>
+				{inspectSource?.kind === 'payroll_settlement'
+					? t('payroll.openDetail')
+					: t('payments.viewExpense')}
+			</DialogDescription>
 		</DialogHeader>
-		{#if inspectExpenseId}
-			<MovementDocumentDetail source={{ kind: 'expense', id: inspectExpenseId }} />
+		{#if inspectSource}
+			<MovementDocumentDetail source={inspectSource} role={role} />
 		{/if}
 	</DialogContent>
 </Dialog>

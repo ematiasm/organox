@@ -79,10 +79,11 @@ async function login(page) {
 			// next to the point of sale in the rail; purchases, suppliers and
 			// payables complete the trading pair next to their sale-side twins.
 			// "Sales and stock" is the settings screen the owner opens to decide
-			// whether a sale may complete without enough stock. The owner-only
-			// "Business" item closes the System group (business profile tab).
+			// whether a sale may complete without enough stock. Payroll is owner-only,
+			// like the "Business" item that closes the System group (business profile
+			// tab).
 			const expected =
-				'Sale, Sales, Purchases, Purchase orders, Payments, Expenses, Products, Customers, Suppliers, Receivables, Payables, Movements, Wallets, Sales and stock, Orders, System, Business';
+				'Sale, Sales, Purchases, Purchase orders, Payments, Expenses, Payroll, Products, Customers, Suppliers, Receivables, Payables, Movements, Wallets, Sales and stock, Orders, System, Business';
 			check('R1', `${path}: canonical navigation`, links === expected, `"${links}" != "${expected}"`);
 		}
 	}

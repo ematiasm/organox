@@ -2,8 +2,18 @@ import type {
 	AccountEntryKind,
 	OperationalPaymentKind,
 	PaymentDirection,
-	SupplierAccountEntryKind
+	Role,
+	SupplierAccountEntryKind,
+	WalletMovementKind
 } from './api/client.ts';
+import type { MessagesKey } from './i18n/en.ts';
+import {
+	OPERATIONAL_PAYMENT_KIND_LABEL,
+	OPERATIONAL_PAYMENT_KIND_REDACTED_LABEL,
+	WALLET_MOVEMENT_KIND_LABEL,
+	WALLET_MOVEMENT_KIND_REDACTED_LABEL,
+	labelKey
+} from './i18n/enums.ts';
 import type { DocNumberKind } from './i18n/core.ts';
 
 /** Max length accepted by the backend for optional tender reference numbers. */
@@ -70,7 +80,8 @@ export const REVERSIBLE_OPERATIONAL_PAYMENT_KINDS = [
 	'customer_credit_refund',
 	'supplier_payment',
 	'supplier_credit_refund',
-	'expense_payment'
+	'expense_payment',
+	'employee_payment'
 ] as const satisfies readonly OperationalPaymentKind[];
 
 /** Whether an operational payment kind may be reversed by contra-entry. */
@@ -78,12 +89,21 @@ export function isReversibleOperationalPaymentKind(kind: OperationalPaymentKind)
 	return (REVERSIBLE_OPERATIONAL_PAYMENT_KINDS as readonly string[]).includes(kind);
 }
 
-/** A payment can be reversed only while active and only for standalone account kinds. */
-export function canReverseOperationalPayment(payment: {
-	kind: OperationalPaymentKind;
-	is_reversed: boolean;
-}): boolean {
-	return !payment.is_reversed && isReversibleOperationalPaymentKind(payment.kind);
+/**
+ * A payment can be reversed only while active and only for standalone account
+ * kinds. `employee_payment` is owner-only; every other reversible kind keeps
+ * its existing owner-and-manager eligibility.
+ */
+export function canReverseOperationalPayment(
+	payment: {
+		kind: OperationalPaymentKind;
+		is_reversed: boolean;
+	},
+	role?: Role
+): boolean {
+	if (payment.is_reversed || !isReversibleOperationalPaymentKind(payment.kind)) return false;
+	if (payment.kind === 'employee_payment') return role === 'owner';
+	return true;
 }
 
 /** Backend bound for a reversal reason (trimmed, 1..=500 characters). */
@@ -143,6 +163,36 @@ export function buildOperationalPaymentsQuery(params: {
 	return qs ? `?${qs}` : '';
 }
 
+export type LinkedDocument = { kind: DocNumberKind; docNumber: number };
+
+export type OperationalPaymentDocumentLike = {
+	kind?: OperationalPaymentKind;
+	sale_doc_number?: number | null;
+	purchase_doc_number?: number | null;
+	credit_note_doc_number?: number | null;
+	purchase_return_doc_number?: number | null;
+	expense_doc_number?: number | null;
+	payroll_settlement_doc_number?: number | null;
+	employee_name?: string | null;
+	payroll_profile_id?: string | null;
+	payroll_settlement_id?: string | null;
+};
+
+export type WalletMovementDocumentLike = {
+	kind: WalletMovementKind;
+	payment_doc_number?: number | null;
+	payroll_settlement_doc_number?: number | null;
+	payroll_profile_id?: string | null;
+	payroll_settlement_id?: string | null;
+	employee_name?: string | null;
+};
+
+export type PayrollSettlementSource = { kind: 'payroll_settlement'; id: string };
+
+function positiveSafeDocNumber(value: number | null | undefined): value is number {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 /** Extract the single linked operational document (if any) from a payment summary or detail. */
 export function linkedDocumentFromPayment(payment: {
 	sale_doc_number?: number | null;
@@ -150,7 +200,8 @@ export function linkedDocumentFromPayment(payment: {
 	credit_note_doc_number?: number | null;
 	purchase_return_doc_number?: number | null;
 	expense_doc_number?: number | null;
-}): { kind: DocNumberKind; docNumber: number } | null {
+	payroll_settlement_doc_number?: number | null;
+}): LinkedDocument | null {
 	if (typeof payment.sale_doc_number === 'number' && payment.sale_doc_number > 0) {
 		return { kind: 'sale', docNumber: payment.sale_doc_number };
 	}
@@ -169,14 +220,191 @@ export function linkedDocumentFromPayment(payment: {
 	if (typeof payment.expense_doc_number === 'number' && payment.expense_doc_number > 0) {
 		return { kind: 'expense', docNumber: payment.expense_doc_number };
 	}
+	if (positiveSafeDocNumber(payment.payroll_settlement_doc_number)) {
+		return { kind: 'payroll_settlement', docNumber: payment.payroll_settlement_doc_number };
+	}
 	return null;
 }
 
+/**
+ * Whether an `employee_payment` payload is redacted. Owners see employee
+ * identity and payroll linkage; managers never do, even if a server bug leaks
+ * a value. A non-redacted owner payload always carries at least one payroll
+ * identity field.
+ */
+export function isPayrollPaymentRedacted(
+	payment: {
+		kind?: OperationalPaymentKind;
+		employee_name?: string | null;
+		payroll_profile_id?: string | null;
+		payroll_settlement_id?: string | null;
+		payroll_settlement_doc_number?: number | null;
+	},
+	role?: Role
+): boolean {
+	if (payment.kind !== 'employee_payment') return false;
+	if (role !== 'owner') return true;
+	const hasEmployee = optionalTrimmed(payment.employee_name) !== undefined;
+	const hasProfile = optionalTrimmed(payment.payroll_profile_id) !== undefined;
+	const hasSettlement = optionalTrimmed(payment.payroll_settlement_id) !== undefined;
+	const hasDoc = positiveSafeDocNumber(payment.payroll_settlement_doc_number);
+	return !hasEmployee && !hasProfile && !hasSettlement && !hasDoc;
+}
+
+/**
+ * Resolve the single document badge for an operational payment, honoring
+ * owner-only payroll visibility and S6 manager redaction.
+ */
+export function resolvePaymentDocument(
+	payment: OperationalPaymentDocumentLike & { kind: OperationalPaymentKind },
+	role?: Role
+): LinkedDocument | null {
+	if (payment.kind === 'employee_payment') {
+		if (role !== 'owner' || isPayrollPaymentRedacted(payment, role)) return null;
+		return linkedDocumentFromPayment(payment);
+	}
+	return linkedDocumentFromPayment(payment);
+}
+
+/** The DocNumberKind of the resolved payment document, or `null` when unlinked/redacted. */
+export function docKind(
+	payment: OperationalPaymentDocumentLike & { kind: OperationalPaymentKind },
+	role?: Role
+): DocNumberKind | null {
+	return resolvePaymentDocument(payment, role)?.kind ?? null;
+}
+
+/** Map a document source kind to its `formatDocNumber` prefix kind. */
+export function sourceDocKind(source: {
+	kind: 'sale' | 'purchase' | 'credit_note' | 'purchase_return' | 'expense' | 'payroll_settlement';
+}): DocNumberKind {
+	return source.kind;
+}
+
+/** Deep link to a payroll settlement drawer. */
+export function payrollSettlementHref(settlementId: string | null | undefined): string | null {
+	const id = optionalTrimmed(settlementId);
+	return id ? `/operations/payroll?settlement=${encodeURIComponent(id)}` : null;
+}
+
+/**
+ * Deep link for an `employee_payment` row: the linked settlement when present,
+ * otherwise the Employees tab. Managers get no link and no payroll fetch.
+ */
+export function payrollPaymentHref(
+	payment: { kind?: OperationalPaymentKind; payroll_settlement_id?: string | null },
+	role?: Role
+): string | null {
+	if (payment.kind !== 'employee_payment' || role !== 'owner') return null;
+	return payrollSettlementHref(payment.payroll_settlement_id) ?? '/operations/payroll?tab=employees';
+}
+
+/** Label key for an operational payment kind, swapping to redacted copy for managers. */
+export function operationalPaymentKindLabelKey(
+	kind: OperationalPaymentKind,
+	redacted = false
+): MessagesKey {
+	if (redacted) {
+		const redactedKey = labelKey(OPERATIONAL_PAYMENT_KIND_REDACTED_LABEL, kind);
+		if (redactedKey) return redactedKey;
+	}
+	return (
+		labelKey(OPERATIONAL_PAYMENT_KIND_LABEL, kind) ?? 'enums.operationalPaymentKind.employeePayment'
+	);
+}
+
+/** Label key for a wallet movement kind, swapping to redacted copy for managers. */
+export function walletMovementKindLabelKey(
+	kind: WalletMovementKind,
+	redacted = false
+): MessagesKey {
+	if (redacted) {
+		const redactedKey = labelKey(WALLET_MOVEMENT_KIND_REDACTED_LABEL, kind);
+		if (redactedKey) return redactedKey;
+	}
+	return labelKey(WALLET_MOVEMENT_KIND_LABEL, kind) ?? 'enums.walletMovementKind.adjustmentOut';
+}
+
+/** Payroll linkage fields carried by a payroll payment or its reversal movement. */
+type PayrollWalletMovementLinkage = {
+	kind?: WalletMovementKind;
+	employee_name?: string | null;
+	payroll_profile_id?: string | null;
+	payroll_settlement_id?: string | null;
+	payroll_settlement_doc_number?: number | null;
+};
+
+function hasPayrollWalletLinkage(movement: PayrollWalletMovementLinkage): boolean {
+	return (
+		optionalTrimmed(movement.employee_name) !== undefined ||
+		optionalTrimmed(movement.payroll_profile_id) !== undefined ||
+		optionalTrimmed(movement.payroll_settlement_id) !== undefined ||
+		positiveSafeDocNumber(movement.payroll_settlement_doc_number)
+	);
+}
+
+/** Whether a wallet movement is a payroll payment or a reversal of one. */
+export function isPayrollWalletMovement(movement: PayrollWalletMovementLinkage): boolean {
+	if (movement.kind === 'payroll_payment') return true;
+	if (movement.kind === 'reversal_in' || movement.kind === 'reversal_out') {
+		return hasPayrollWalletLinkage(movement);
+	}
+	return false;
+}
+
+/** Whether a wallet payroll payment or payroll reversal movement is redacted from the viewer. */
+export function isPayrollWalletMovementRedacted(
+	movement: PayrollWalletMovementLinkage,
+	role?: Role
+): boolean {
+	if (!isPayrollWalletMovement(movement)) return false;
+	if (role !== 'owner') return true;
+	return !hasPayrollWalletLinkage(movement);
+}
+
+/** Document badge for a wallet movement, preserving existing payment docs and hiding payroll for managers. */
+export function resolveWalletMovementDocument(
+	movement: WalletMovementDocumentLike,
+	role?: Role
+): LinkedDocument | null {
+	if (isPayrollWalletMovement(movement)) {
+		if (isPayrollWalletMovementRedacted(movement, role)) return null;
+		if (positiveSafeDocNumber(movement.payroll_settlement_doc_number)) {
+			return { kind: 'payroll_settlement', docNumber: movement.payroll_settlement_doc_number };
+		}
+	}
+	if (positiveSafeDocNumber(movement.payment_doc_number)) {
+		return { kind: 'payment', docNumber: movement.payment_doc_number };
+	}
+	return null;
+}
+
+/** Owner-only drill-down source for a payroll wallet movement; never returned for managers. */
+export function resolveWalletMovementPayrollSource(
+	movement: PayrollWalletMovementLinkage,
+	role?: Role
+): PayrollSettlementSource | null {
+	if (!isPayrollWalletMovement(movement)) return null;
+	if (role !== 'owner' || isPayrollWalletMovementRedacted(movement, role)) return null;
+	const id = optionalTrimmed(movement.payroll_settlement_id);
+	return id ? { kind: 'payroll_settlement', id } : null;
+}
+
 /** Extract the counterparty label (if any) from a payment summary or detail. */
-export function counterpartyFromPayment(payment: {
-	customer_name?: string | null;
-	supplier_name?: string | null;
-}): { role: 'customer' | 'supplier'; name: string } | null {
+export function counterpartyFromPayment(
+	payment: {
+		kind?: OperationalPaymentKind;
+		customer_name?: string | null;
+		supplier_name?: string | null;
+		employee_name?: string | null;
+	},
+	role?: Role
+): { role: 'customer' | 'supplier' | 'employee'; name: string } | null {
+	if (payment.kind === 'employee_payment') {
+		if (role !== 'owner') return null;
+		const employee = optionalTrimmed(payment.employee_name);
+		return employee ? { role: 'employee', name: employee } : null;
+	}
 	const customer = optionalTrimmed(payment.customer_name);
 	if (customer) return { role: 'customer', name: customer };
 	const supplier = optionalTrimmed(payment.supplier_name);

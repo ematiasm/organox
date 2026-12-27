@@ -175,6 +175,46 @@ export type ExpenseCategorySummary = components['schemas']['ExpenseCategorySumma
 export type MerchandisePurchasesSummary =
 	components['schemas']['MerchandisePurchasesSummaryResponse'];
 export type ConsolidatedOutflowsSummary = components['schemas']['ConsolidatedOutflowsSummaryResponse'];
+export type JournalEntryType = components['schemas']['JournalEntryType'];
+export type JournalLineKind = components['schemas']['JournalLineKind'];
+export type PayFrequency = components['schemas']['PayFrequency'];
+export type PayrollProfile = components['schemas']['PayrollProfileResponse'];
+export type PayrollProfileSummary = components['schemas']['PayrollProfileSummaryResponse'];
+export type PayrollProfileList = components['schemas']['PayrollProfileListResponse'];
+export type PayrollLedgerEntry = components['schemas']['PayrollLedgerEntryResponse'];
+export type PayrollProfileLedger = components['schemas']['PayrollProfileLedgerResponse'];
+export type PayrollProfilePaymentAllocation =
+	components['schemas']['PayrollProfilePaymentAllocationResponse'];
+export type PayrollProfilePayment = components['schemas']['PayrollProfilePaymentResponse'];
+export type PayrollSettlementItemKind = components['schemas']['PayrollSettlementItemKind'];
+export type PayrollSettlementItem = components['schemas']['PayrollSettlementItemResponse'];
+export type PayrollSettlementStatus = components['schemas']['PayrollSettlementStatus'];
+export type PayrollSettlementTender = components['schemas']['PayrollSettlementTenderResponse'];
+export type PayrollTenderInput = components['schemas']['PayrollSettlementTenderRequest'];
+export type PayrollSettlementPayment = components['schemas']['PayrollSettlementPaymentResponse'];
+export type PayrollSettlementAllocation =
+	components['schemas']['PayrollSettlementAllocationResponse'];
+export type PayrollSettlement = components['schemas']['PayrollSettlementResponse'];
+export type PayrollSettlementListItem =
+	components['schemas']['PayrollSettlementListItemResponse'];
+export type PayrollSettlementList = components['schemas']['PayrollSettlementListResponse'];
+export type PayrollOutflowsSummary = components['schemas']['PayrollOutflowsSummaryResponse'];
+export type CreatePayrollProfileRequest =
+	components['schemas']['CreatePayrollProfileRequest'];
+export type UpdatePayrollProfileRequest =
+	components['schemas']['UpdatePayrollProfileRequest'];
+export type CreatePayrollSettlementItemRequest =
+	components['schemas']['CreatePayrollSettlementItemRequest'];
+export type CreatePayrollSettlementRequest =
+	components['schemas']['CreatePayrollSettlementRequest'];
+export type UpdatePayrollSettlementRequest =
+	components['schemas']['UpdatePayrollSettlementRequest'];
+export type RecordPayrollProfilePaymentRequest =
+	components['schemas']['RecordPayrollProfilePaymentRequest'];
+export type RecordPayrollSettlementPaymentRequest =
+	components['schemas']['RecordPayrollSettlementPaymentRequest'];
+export type VoidPayrollSettlementRequest =
+	components['schemas']['VoidPayrollSettlementRequest'];
 
 /** Filters accepted by `GET /api/v1/expenses` (keyset cursor pagination). */
 export type ExpenseListParams = {
@@ -185,6 +225,30 @@ export type ExpenseListParams = {
 	overdue?: boolean | null;
 	date_from?: string | null;
 	date_to?: string | null;
+	limit?: number | null;
+	before_id?: string | null;
+};
+
+/** Filters accepted by `GET /api/v1/payroll/profiles`. */
+export type PayrollProfileListParams = {
+	include_inactive?: boolean | null;
+	q?: string | null;
+};
+
+/** Pagination accepted by `GET /api/v1/payroll/profiles/{id}/ledger`. */
+export type PayrollLedgerParams = {
+	limit?: number | null;
+	before_id?: string | null;
+};
+
+/** Filters accepted by `GET /api/v1/payroll/settlements` (keyset cursor pagination). */
+export type PayrollSettlementListParams = {
+	payroll_profile_id?: string | null;
+	status?: PayrollSettlementStatus | null;
+	date_from?: string | null;
+	date_to?: string | null;
+	overdue_only?: boolean | null;
+	q?: string | null;
 	limit?: number | null;
 	before_id?: string | null;
 };
@@ -1137,6 +1201,99 @@ export const api = {
 				date_from: params.date_from?.trim() || undefined,
 				date_to: params.date_to?.trim() || undefined
 			}
+		}),
+
+	// --- Payroll ---
+	//
+	// Owner-only employee profiles, settlements, advances, payments and voids.
+	// Decimals travel as canonical two-decimal strings.
+
+	listPayrollProfiles: (params: PayrollProfileListParams = {}) =>
+		request<PayrollProfileList>('/api/v1/payroll/profiles', {
+			query: {
+				q: params.q?.trim() || undefined,
+				include_inactive: params.include_inactive || undefined
+			}
+		}),
+
+	createPayrollProfile: (body: CreatePayrollProfileRequest) =>
+		request<PayrollProfile>('/api/v1/payroll/profiles', { method: 'POST', body }),
+
+	getPayrollProfile: (id: string) =>
+		request<PayrollProfile>(`/api/v1/payroll/profiles/${encodeURIComponent(id)}`),
+
+	updatePayrollProfile: (id: string, body: UpdatePayrollProfileRequest) =>
+		request<PayrollProfile>(`/api/v1/payroll/profiles/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	getPayrollProfileLedger: (id: string, params: PayrollLedgerParams = {}) =>
+		request<PayrollProfileLedger>(`/api/v1/payroll/profiles/${encodeURIComponent(id)}/ledger`, {
+			query: {
+				limit:
+					typeof params.limit === 'number' &&
+					Number.isSafeInteger(params.limit) &&
+					params.limit > 0
+						? params.limit
+						: undefined,
+				before_id: params.before_id?.trim() || undefined
+			}
+		}),
+
+	recordPayrollProfilePayment: (id: string, body: RecordPayrollProfilePaymentRequest) =>
+		request<PayrollProfilePayment>(
+			`/api/v1/payroll/profiles/${encodeURIComponent(id)}/payments`,
+			{
+				method: 'POST',
+				body
+			}
+		),
+
+	listPayrollSettlements: (params: PayrollSettlementListParams = {}) =>
+		request<PayrollSettlementList>('/api/v1/payroll/settlements', {
+			query: {
+				q: params.q?.trim() || undefined,
+				payroll_profile_id: params.payroll_profile_id?.trim() || undefined,
+				status: params.status ?? undefined,
+				overdue_only: params.overdue_only ?? undefined,
+				date_from: params.date_from?.trim() || undefined,
+				date_to: params.date_to?.trim() || undefined,
+				limit:
+					typeof params.limit === 'number' &&
+					Number.isSafeInteger(params.limit) &&
+					params.limit > 0
+						? params.limit
+						: undefined,
+				before_id: params.before_id?.trim() || undefined
+			}
+		}),
+
+	createPayrollSettlement: (body: CreatePayrollSettlementRequest) =>
+		request<PayrollSettlement>('/api/v1/payroll/settlements', { method: 'POST', body }),
+
+	getPayrollSettlement: (id: string) =>
+		request<PayrollSettlement>(`/api/v1/payroll/settlements/${encodeURIComponent(id)}`),
+
+	updatePayrollSettlement: (id: string, body: UpdatePayrollSettlementRequest) =>
+		request<PayrollSettlement>(`/api/v1/payroll/settlements/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			body
+		}),
+
+	recordPayrollSettlementPayment: (id: string, body: RecordPayrollSettlementPaymentRequest) =>
+		request<PayrollSettlement>(
+			`/api/v1/payroll/settlements/${encodeURIComponent(id)}/payments`,
+			{
+				method: 'POST',
+				body
+			}
+		),
+
+	voidPayrollSettlement: (id: string, body: VoidPayrollSettlementRequest) =>
+		request<PayrollSettlement>(`/api/v1/payroll/settlements/${encodeURIComponent(id)}/void`, {
+			method: 'POST',
+			body
 		}),
 
 	// --- Sales ---

@@ -9,7 +9,9 @@ sources:
   - src/auth/extract.rs
   - migrations/0005_expenses_enum.sql
   - migrations/0006_expenses.sql
-verified: ca767d5
+  - migrations/0007_payroll_enum.sql
+  - migrations/0008_payroll.sql
+verified: a8318dd
 status: current
 ---
 
@@ -25,9 +27,9 @@ liability that can be paid immediately, partially, or later.
 - **Separate from merchandise Purchases.** `purchases` stays exclusively for
   merchandise (inventory, supplier costs, purchase orders, `purchases_cost`);
   `expenses` has its own `EXP-` sequence and ledger lifecycle.
-- **Decoupled from future Payroll.** Payroll will be its own module over
-  `users` (`payroll_profiles` / `payroll_expenses`), never a special case of
-  `expenses`.
+- **Decoupled from Payroll.** Payroll is its own module over `users`
+  (`payroll_profiles` / `payroll_expenses`; see [payroll.md](payroll.md)),
+  never a special case of `expenses`.
 - **Traceable, not note-only.** Unlike the retired unlinked manual wallet
   movement, every operational expense has a document number, category, and
   ledger accrual. See [data-model.md](data-model.md) for columns and
@@ -174,9 +176,19 @@ ONLY` transaction so every aggregate reads the same snapshot:
   draft purchases and reversed returns are excluded, so multiple active returns
   subtract from `net_total` without inflating `gross_total` or
   `purchase_count`.
-- **Consolidated totals** add operating expenses (accrued total) and
-  merchandise purchases net total into `total_outflows`, leaving room for a
-  future payroll block without touching `purchases`.
+- **Payroll** reads non-voided `payroll_settlements` in the same date window on
+  `settlement_date` plus the current `unallocated_advances_total` from
+  `ledger_employee_balances`. The `payroll` block carries `settlement_count`,
+  `accrued_total` (`net_total`), `paid_total`, `pending_total`
+  (`outstanding_total`), and `overdue_total`/`overdue_count` (open with
+  `due_date < business_today`, using the same store business date), while
+  `unallocated_advances_total` is the current sum of employee `advance_credit`
+  across all profiles and is not narrowed by the date range. See
+  [payroll.md](payroll.md#consolidated-outflows-summary).
+- **Consolidated totals** add operating expenses (accrued total), merchandise
+  purchases net total, and payroll (`payroll.accrued_total`) into
+  `consolidated.payroll_total` and `consolidated.total_outflows` without
+  modifying `purchases` or `operating_expenses`.
 - An inverted range (`date_from > date_to`) returns `422`.
 
 ## RBAC
@@ -232,8 +244,9 @@ Create and pay accept up to 20 tenders; optional `idempotency_key` is trimmed,
   - **Categories** tab (owner-only): rename, create, deactivate/reactivate, and
     a show-inactive toggle.
   - **Summary** tab (owner-only, `expense-summary-tab.svelte`): date range,
-    consolidated outflows cards, operating expenses by category, and
-    merchandise purchases net block.
+    consolidated outflows cards (including `payroll_total`), operating expenses
+    by category, merchandise purchases net block, and the Payroll card with a
+    link to `/operations/payroll`.
 - **`/settings/payments`**: wallet sheet exposes **Quick Expense** for active
   wallets with active methods, plus `EXP-` drill-down on wallet movements.
 - **`/operations/payments`**: linked-document column and detail drawer render

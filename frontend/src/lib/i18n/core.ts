@@ -230,7 +230,8 @@ export type DocNumberKind =
 	| 'credit_note'
 	| 'purchase_return'
 	| 'payment'
-	| 'expense';
+	| 'expense'
+	| 'payroll_settlement';
 
 /** Localized display prefix per operational document type. */
 export const DOC_NUMBER_PREFIX = {
@@ -240,7 +241,8 @@ export const DOC_NUMBER_PREFIX = {
 		credit_note: 'CN-',
 		purchase_return: 'PR-',
 		payment: 'PAY-',
-		expense: 'EXP-'
+		expense: 'EXP-',
+		payroll_settlement: 'PAY-'
 	},
 	es: {
 		sale: 'V-',
@@ -248,13 +250,15 @@ export const DOC_NUMBER_PREFIX = {
 		credit_note: 'NC-',
 		purchase_return: 'DP-',
 		payment: 'PAG-',
-		expense: 'EXP-'
+		expense: 'EXP-',
+		payroll_settlement: 'PAY-'
 	}
 } as const satisfies Record<Locale, Record<DocNumberKind, string>>;
 
 /** Minimum zero-padded width per document kind; omitted kinds stay unpadded. */
 const DOC_NUMBER_WIDTH: Partial<Record<DocNumberKind, number>> = {
-	expense: 6
+	expense: 6,
+	payroll_settlement: 6
 };
 
 /**
