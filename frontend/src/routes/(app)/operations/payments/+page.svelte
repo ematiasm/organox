@@ -16,7 +16,6 @@
 		TableRow
 	} from '$lib/components/ui/table';
 	import {
-		OPERATIONAL_PAYMENT_KIND_LABEL,
 		PAYMENT_DIRECTION_LABEL,
 		labelKey
 	} from '$lib/i18n/enums.ts';
@@ -32,11 +31,16 @@
 		PAYMENT_DIRECTIONS,
 		buildOperationalPaymentsQuery,
 		counterpartyFromPayment,
-		linkedDocumentFromPayment
+		isPayrollPaymentRedacted,
+		operationalPaymentKindLabelKey,
+		payrollPaymentHref,
+		resolvePaymentDocument
 	} from '$lib/operational-payments';
 	import { cn } from '$lib/utils';
 
 	let { data } = $props();
+
+	const role = $derived(data.user.role);
 
 	let searchInput = $state(untrack(() => data.q));
 	let selectedId = $state<string | null>(null);
@@ -99,9 +103,8 @@
 		void goto('/operations/payments');
 	}
 
-	function kindLabel(kind: OperationalPaymentKind): string {
-		const key = labelKey(OPERATIONAL_PAYMENT_KIND_LABEL, kind);
-		return key ? t(key) : kind;
+	function kindLabel(kind: OperationalPaymentKind, redacted = false): string {
+		return t(operationalPaymentKindLabelKey(kind, redacted));
 	}
 
 	function directionLabel(direction: PaymentDirection): string {
@@ -114,7 +117,9 @@
 	}
 
 	const selectedKindLabel = $derived(
-		data.kind ? kindLabel(data.kind) : t('operationalPayments.allKinds')
+		data.kind
+			? kindLabel(data.kind, data.kind === 'employee_payment' && role !== 'owner')
+			: t('operationalPayments.allKinds')
 	);
 
 	const selectedDirectionLabel = $derived(
@@ -173,7 +178,10 @@
 		<Select.Content>
 			<Select.Item value="all" label={t('operationalPayments.allKinds')} />
 			{#each OPERATIONAL_PAYMENT_KINDS as kind (kind)}
-				<Select.Item value={kind} label={kindLabel(kind)} />
+				<Select.Item
+					value={kind}
+					label={kindLabel(kind, kind === 'employee_payment' && role !== 'owner')}
+				/>
 			{/each}
 		</Select.Content>
 	</Select.Root>
@@ -266,11 +274,14 @@
 				{#each data.items as payment (payment.id)}
 					{@const docNumber = formatDocNumber('payment', payment.doc_number)}
 					{@const when = formatDateTime(payment.created_at)}
-					{@const linkedDoc = linkedDocumentFromPayment(payment)}
+					{@const isPayrollPayment = payment.kind === 'employee_payment'}
+					{@const payrollRedacted = isPayrollPaymentRedacted(payment, role)}
+					{@const linkedDoc = resolvePaymentDocument(payment, role)}
 					{@const linkedDocNumber = linkedDoc
 						? formatDocNumber(linkedDoc.kind, linkedDoc.docNumber)
 						: null}
-					{@const party = counterpartyFromPayment(payment)}
+					{@const payrollHref = payrollPaymentHref(payment, role)}
+					{@const party = counterpartyFromPayment(payment, role)}
 					{@const isSelected = selectedId === payment.id}
 					<TableRow
 						class={cn('cursor-pointer', isSelected && 'bg-muted/55')}
@@ -290,7 +301,7 @@
 						<TableCell>
 							<div class="flex flex-wrap items-center gap-1.5">
 								<Badge variant="outline" class="text-xs">
-									{kindLabel(payment.kind)}
+									{kindLabel(payment.kind, payrollRedacted)}
 								</Badge>
 								{#if payment.is_reversed}
 									<Badge
@@ -317,17 +328,49 @@
 							</Badge>
 						</TableCell>
 						<TableCell>
-							{#if party}
+							{#if payrollRedacted}
+								<span class="text-muted-foreground">
+									{t('operationalPayments.redactedEmployee')}
+								</span>
+							{:else if party}
 								{party.name}
+							{:else if isPayrollPayment}
+								<span class="text-muted-foreground">{t('common.none')}</span>
 							{:else}
 								<span class="text-muted-foreground">{t('operationalPayments.walkIn')}</span>
 							{/if}
 						</TableCell>
 						<TableCell class="whitespace-nowrap">
 							{#if linkedDocNumber}
-								<Badge variant="secondary" class="font-mono text-xs tabular-nums">
-									{linkedDocNumber}
-								</Badge>
+								{#if isPayrollPayment && payrollHref}
+									<a
+										href={payrollHref}
+										class="rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+										data-testid="payments-payroll-doc-link"
+									>
+										<Badge
+											variant="secondary"
+											class="font-mono text-xs tabular-nums hover:underline"
+										>
+											{linkedDocNumber}
+										</Badge>
+									</a>
+								{:else}
+									<Badge
+										variant="secondary"
+										class="font-mono text-xs tabular-nums"
+									>
+										{linkedDocNumber}
+									</Badge>
+								{/if}
+							{:else if isPayrollPayment && !payrollRedacted && payrollHref}
+								<a
+									href={payrollHref}
+									class="rounded-sm text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+									data-testid="payments-payroll-advance-link"
+								>
+									{t('operationalPayments.payrollAdvance')}
+								</a>
 							{:else}
 								<span class="text-muted-foreground">{t('common.none')}</span>
 							{/if}
@@ -393,6 +436,7 @@
 
 <OperationalPaymentDrawer
 	paymentId={selectedId}
+	role={role}
 	onClose={() => (selectedId = null)}
 	onReversed={() => invalidateAll()}
 />

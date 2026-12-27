@@ -796,6 +796,7 @@ export const es = {
 		referenceNumber: 'Referencia',
 		amount: 'Monto',
 		redactedEmployee: 'Empleado (reservado)',
+		payrollAdvance: 'Adelanto / a cuenta',
 		drawerHelper: 'La lista queda donde estaba, detrás de este panel.',
 		done: 'Listo'
 	},
@@ -1815,7 +1816,8 @@ export const es = {
 			payrollSettlementCount_other: '{count} liquidaciones',
 			payrollOverdueCount_one: '{count} liquidación vencida',
 			payrollOverdueCount_other: '{count} liquidaciones vencidas',
-			unallocatedAdvances: 'Adelantos sin aplicar'
+			unallocatedAdvances: 'Adelantos sin aplicar',
+			openPayroll: 'Abrir salarios'
 		}
 	},
 	payroll: {

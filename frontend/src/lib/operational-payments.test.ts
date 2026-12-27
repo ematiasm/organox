@@ -11,13 +11,24 @@ import {
 	counterpartyFromPayment,
 	customerStatementDocKind,
 	canReverseOperationalPayment,
+	docKind,
+	isPayrollPaymentRedacted,
+	isPayrollWalletMovementRedacted,
 	isReversibleOperationalPaymentKind,
 	linkedDocumentFromPayment,
 	normalizeReversalReason,
+	operationalPaymentKindLabelKey,
 	optionalTrimmed,
 	parseOperationalPaymentKind,
 	parsePaymentDirection,
-	supplierStatementDocKind
+	payrollPaymentHref,
+	payrollSettlementHref,
+	resolvePaymentDocument,
+	resolveWalletMovementDocument,
+	resolveWalletMovementPayrollSource,
+	sourceDocKind,
+	supplierStatementDocKind,
+	walletMovementKindLabelKey
 } from './operational-payments.ts';
 
 test('optionalTrimmed trims text and drops blank values', () => {
@@ -206,6 +217,278 @@ test('account statement entry kinds map to the right localized document prefixes
 	assert.equal(formatDocNumber(supplierStatementDocKind('credit_refund'), 31, 'es'), 'PAG-31');
 });
 
+test('linkedDocumentFromPayment resolves payroll settlement documents with the PAY prefix', () => {
+	const payrollDoc = linkedDocumentFromPayment({ payroll_settlement_doc_number: 12 });
+	assert.deepEqual(payrollDoc, { kind: 'payroll_settlement', docNumber: 12 });
+	assert.equal(formatDocNumber(payrollDoc.kind, payrollDoc.docNumber, 'en'), 'PAY-000012');
+	assert.equal(formatDocNumber(payrollDoc.kind, payrollDoc.docNumber, 'es'), 'PAY-000012');
+
+	for (const value of [
+		null,
+		undefined,
+		0,
+		-3,
+		Number.NaN,
+		Number.POSITIVE_INFINITY,
+		'12' as unknown as number
+	]) {
+		assert.equal(linkedDocumentFromPayment({ payroll_settlement_doc_number: value }), null);
+	}
+
+	// Existing document precedence is preserved when a payroll number is also present.
+	assert.deepEqual(
+		linkedDocumentFromPayment({ sale_doc_number: 12, payroll_settlement_doc_number: 5 }),
+		{ kind: 'sale', docNumber: 12 }
+	);
+	assert.deepEqual(
+		linkedDocumentFromPayment({ expense_doc_number: 7, payroll_settlement_doc_number: 5 }),
+		{ kind: 'expense', docNumber: 7 }
+	);
+});
+
+test('resolvePaymentDocument and docKind resolve employee payments for owners and hide them for managers', () => {
+	const linked = {
+		kind: 'employee_payment' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: 'settlement-1',
+		payroll_settlement_doc_number: 4
+	};
+	assert.deepEqual(resolvePaymentDocument(linked, 'owner'), {
+		kind: 'payroll_settlement',
+		docNumber: 4
+	});
+	assert.equal(docKind(linked, 'owner'), 'payroll_settlement');
+	assert.equal(
+		formatDocNumber(docKind(linked, 'owner')!, 4, 'en'),
+		'PAY-000004'
+	);
+
+	// Owner advance: employee identity is visible, but there is no settlement document yet.
+	const advance = {
+		kind: 'employee_payment' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: null,
+		payroll_settlement_doc_number: null
+	};
+	assert.equal(resolvePaymentDocument(advance, 'owner'), null);
+	assert.equal(docKind(advance, 'owner'), null);
+
+	// Manager redaction refuses payroll documents even if a stray doc number is present.
+	assert.equal(resolvePaymentDocument(linked, 'manager'), null);
+	assert.equal(docKind(linked, 'manager'), null);
+	assert.equal(resolvePaymentDocument({ kind: 'employee_payment' }, 'manager'), null);
+
+	// Existing payment kinds keep resolving through their original document fields.
+	assert.deepEqual(
+		resolvePaymentDocument({ kind: 'sale_payment', sale_doc_number: 9 }, 'manager'),
+		{ kind: 'sale', docNumber: 9 }
+	);
+	assert.deepEqual(
+		resolvePaymentDocument({ kind: 'expense_payment', expense_doc_number: 3 }, 'manager'),
+		{ kind: 'expense', docNumber: 3 }
+	);
+});
+
+test('isPayrollPaymentRedacted detects redacted shapes and manager viewers but not owner advances', () => {
+	assert.equal(
+		isPayrollPaymentRedacted(
+			{ kind: 'employee_payment', employee_name: 'Ana Núñez' },
+			'owner'
+		),
+		false
+	);
+	assert.equal(
+		isPayrollPaymentRedacted(
+			{
+				kind: 'employee_payment',
+				employee_name: null,
+				payroll_profile_id: 'profile-1'
+			},
+			'owner'
+		),
+		false
+	);
+	assert.equal(
+		isPayrollPaymentRedacted(
+			{
+				kind: 'employee_payment',
+				employee_name: null,
+				payroll_profile_id: null,
+				payroll_settlement_id: null,
+				payroll_settlement_doc_number: null
+			},
+			'owner'
+		),
+		true
+	);
+	assert.equal(
+		isPayrollPaymentRedacted(
+			{
+				kind: 'employee_payment',
+				employee_name: 'Ana Núñez',
+				payroll_settlement_id: 'settlement-1',
+				payroll_settlement_doc_number: 4
+			},
+			'manager'
+		),
+		true
+	);
+	assert.equal(
+		isPayrollPaymentRedacted({ kind: 'expense_payment', employee_name: null }, 'manager'),
+		false
+	);
+});
+
+test('counterpartyFromPayment shows employees to owners and redacts them for managers', () => {
+	assert.deepEqual(
+		counterpartyFromPayment({ kind: 'employee_payment', employee_name: 'Ana Núñez' }, 'owner'),
+		{ role: 'employee', name: 'Ana Núñez' }
+	);
+	assert.equal(
+		counterpartyFromPayment({ kind: 'employee_payment', employee_name: 'Ana Núñez' }, 'manager'),
+		null
+	);
+	assert.equal(
+		counterpartyFromPayment({ kind: 'employee_payment', employee_name: null }, 'owner'),
+		null
+	);
+	assert.deepEqual(counterpartyFromPayment({ customer_name: 'Alice' }, 'manager'), {
+		role: 'customer',
+		name: 'Alice'
+	});
+});
+
+test('payroll payment hrefs deep-link to settlements for owners and never for managers', () => {
+	assert.equal(payrollSettlementHref('settlement-1'), '/operations/payroll?settlement=settlement-1');
+	assert.equal(payrollSettlementHref(' a/b '), '/operations/payroll?settlement=a%2Fb');
+	assert.equal(payrollSettlementHref('  '), null);
+	assert.equal(
+		payrollPaymentHref(
+			{ kind: 'employee_payment', payroll_settlement_id: 'settlement-1' },
+			'owner'
+		),
+		'/operations/payroll?settlement=settlement-1'
+	);
+	assert.equal(
+		payrollPaymentHref({ kind: 'employee_payment', payroll_settlement_id: null }, 'owner'),
+		'/operations/payroll?tab=employees'
+	);
+	assert.equal(
+		payrollPaymentHref(
+			{ kind: 'employee_payment', payroll_settlement_id: 'settlement-1' },
+			'manager'
+		),
+		null
+	);
+	assert.equal(
+		payrollPaymentHref({ kind: 'expense_payment', payroll_settlement_id: null }, 'owner'),
+		null
+	);
+});
+
+test('operational payment and wallet kind label keys swap to redacted copy only for redacted payroll rows', () => {
+	assert.equal(
+		operationalPaymentKindLabelKey('employee_payment', false),
+		'enums.operationalPaymentKind.employeePayment'
+	);
+	assert.equal(
+		operationalPaymentKindLabelKey('employee_payment', true),
+		'enums.operationalPaymentKind.employeePaymentRedacted'
+	);
+	assert.equal(
+		operationalPaymentKindLabelKey('sale_payment', true),
+		'enums.operationalPaymentKind.salePayment'
+	);
+	assert.equal(
+		walletMovementKindLabelKey('payroll_payment', false),
+		'enums.walletMovementKind.payrollPayment'
+	);
+	assert.equal(
+		walletMovementKindLabelKey('payroll_payment', true),
+		'enums.walletMovementKind.payrollPaymentRedacted'
+	);
+	assert.equal(
+		walletMovementKindLabelKey('adjustment_in', true),
+		'enums.walletMovementKind.adjustmentIn'
+	);
+});
+
+test('wallet movement helpers resolve payroll settlements for owners and redact them for managers', () => {
+	const ownerPayroll = {
+		kind: 'payroll_payment' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: 'settlement-1',
+		payroll_settlement_doc_number: 12,
+		payment_doc_number: 7
+	};
+	assert.equal(isPayrollWalletMovementRedacted(ownerPayroll, 'owner'), false);
+	assert.deepEqual(resolveWalletMovementDocument(ownerPayroll, 'owner'), {
+		kind: 'payroll_settlement',
+		docNumber: 12
+	});
+	assert.deepEqual(resolveWalletMovementPayrollSource(ownerPayroll, 'owner'), {
+		kind: 'payroll_settlement',
+		id: 'settlement-1'
+	});
+	assert.equal(sourceDocKind({ kind: 'payroll_settlement' }), 'payroll_settlement');
+
+	const ownerAdvance = {
+		kind: 'payroll_payment' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: null,
+		payroll_settlement_doc_number: null,
+		payment_doc_number: 7
+	};
+	assert.equal(isPayrollWalletMovementRedacted(ownerAdvance, 'owner'), false);
+	assert.deepEqual(resolveWalletMovementDocument(ownerAdvance, 'owner'), {
+		kind: 'payment',
+		docNumber: 7
+	});
+	assert.equal(resolveWalletMovementPayrollSource(ownerAdvance, 'owner'), null);
+
+	// Manager rows are redacted even when payroll fields are present in the payload.
+	assert.equal(isPayrollWalletMovementRedacted(ownerPayroll, 'manager'), true);
+	assert.equal(resolveWalletMovementDocument(ownerPayroll, 'manager'), null);
+	assert.equal(resolveWalletMovementPayrollSource(ownerPayroll, 'manager'), null);
+	assert.equal(
+		isPayrollWalletMovementRedacted(
+			{
+				kind: 'payroll_payment',
+				employee_name: null,
+				payroll_profile_id: null,
+				payroll_settlement_id: null,
+				payroll_settlement_doc_number: null
+			},
+			'owner'
+		),
+		true
+	);
+
+	// Existing wallet movement kinds keep the payment document badge.
+	for (const kind of [
+		'sale_payment',
+		'account_payment',
+		'purchase_payment',
+		'supplier_account_payment',
+		'expense',
+		'reversal_in',
+		'adjustment_in'
+	] as const) {
+		assert.equal(isPayrollWalletMovementRedacted({ kind }, 'manager'), false, kind);
+		assert.deepEqual(
+			resolveWalletMovementDocument({ kind, payment_doc_number: 8 }, 'manager'),
+			{ kind: 'payment', docNumber: 8 },
+			kind
+		);
+		assert.equal(resolveWalletMovementPayrollSource({ kind }, 'owner'), null, kind);
+	}
+	assert.equal(resolveWalletMovementDocument({ kind: 'adjustment_in' }, 'owner'), null);
+});
+
 test('only standalone account and expense payment kinds are reversible once active', () => {
 	for (const kind of [
 		'customer_receipt',
@@ -222,11 +505,50 @@ test('only standalone account and expense payment kinds are reversible once acti
 		'sale_payment',
 		'purchase_payment',
 		'credit_note_refund',
-		'purchase_return_refund',
-		'employee_payment'
+		'purchase_return_refund'
 	] as const) {
 		assert.equal(isReversibleOperationalPaymentKind(kind), false, kind);
-		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }), false, kind);
+		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }, 'owner'), false, kind);
+		assert.equal(canReverseOperationalPayment({ kind, is_reversed: false }, 'manager'), false, kind);
+	}
+});
+
+test('employee_payment is reversible only for owners and preserves manager reversal on other kinds', () => {
+	assert.equal(isReversibleOperationalPaymentKind('employee_payment'), true);
+	assert.equal(
+		canReverseOperationalPayment({ kind: 'employee_payment', is_reversed: false }, 'owner'),
+		true
+	);
+	assert.equal(
+		canReverseOperationalPayment({ kind: 'employee_payment', is_reversed: false }, 'manager'),
+		false
+	);
+	assert.equal(
+		canReverseOperationalPayment({ kind: 'employee_payment', is_reversed: false }),
+		false
+	);
+	assert.equal(
+		canReverseOperationalPayment({ kind: 'employee_payment', is_reversed: true }, 'owner'),
+		false
+	);
+
+	for (const kind of [
+		'customer_receipt',
+		'customer_credit_refund',
+		'supplier_payment',
+		'supplier_credit_refund',
+		'expense_payment'
+	] as const) {
+		assert.equal(
+			canReverseOperationalPayment({ kind, is_reversed: false }, 'manager'),
+			true,
+			kind
+		);
+		assert.equal(
+			canReverseOperationalPayment({ kind, is_reversed: false }, 'owner'),
+			true,
+			kind
+		);
 	}
 });
 
@@ -269,4 +591,195 @@ test('statement doc kind maps reversal entries to the reversed document prefix',
 		'P-5'
 	);
 	assert.equal(formatDocNumber(supplierStatementDocKind('reversal'), 6, 'es'), 'PAG-6');
+});
+
+test('wallet movement helpers expose payroll settlement on owner payroll reversals', () => {
+	const ownerReversalIn = {
+		kind: 'reversal_in' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: 'settlement-1',
+		payroll_settlement_doc_number: 12,
+		payment_doc_number: 7
+	};
+	assert.equal(isPayrollWalletMovementRedacted(ownerReversalIn, 'owner'), false);
+	assert.deepEqual(resolveWalletMovementDocument(ownerReversalIn, 'owner'), {
+		kind: 'payroll_settlement',
+		docNumber: 12
+	});
+	assert.deepEqual(resolveWalletMovementPayrollSource(ownerReversalIn, 'owner'), {
+		kind: 'payroll_settlement',
+		id: 'settlement-1'
+	});
+	assert.equal(formatDocNumber('payroll_settlement', 12, 'en'), 'PAY-000012');
+
+	const managerReversalOut = {
+		kind: 'reversal_out' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: 'settlement-1',
+		payroll_settlement_doc_number: 12,
+		payment_doc_number: 7
+	};
+	assert.equal(isPayrollWalletMovementRedacted(managerReversalOut, 'manager'), true);
+	assert.equal(resolveWalletMovementDocument(managerReversalOut, 'manager'), null);
+	assert.equal(resolveWalletMovementPayrollSource(managerReversalOut, 'manager'), null);
+
+	const redactedManagerReversal = {
+		kind: 'reversal_out' as const,
+		employee_name: null,
+		payroll_profile_id: null,
+		payroll_settlement_id: null,
+		payroll_settlement_doc_number: null,
+		payment_doc_number: 7
+	};
+	assert.equal(isPayrollWalletMovementRedacted(redactedManagerReversal, 'manager'), false);
+	assert.deepEqual(resolveWalletMovementDocument(redactedManagerReversal, 'manager'), {
+		kind: 'payment',
+		docNumber: 7
+	});
+	assert.equal(resolveWalletMovementPayrollSource(redactedManagerReversal, 'manager'), null);
+
+	const plainReversalOut = { kind: 'reversal_out' as const, payment_doc_number: 9 };
+	assert.equal(isPayrollWalletMovementRedacted(plainReversalOut, 'owner'), false);
+	assert.deepEqual(resolveWalletMovementDocument(plainReversalOut, 'owner'), {
+		kind: 'payment',
+		docNumber: 9
+	});
+	assert.equal(resolveWalletMovementPayrollSource(plainReversalOut, 'owner'), null);
+});
+
+test('missing role defaults to manager redaction for payroll payments and movements', () => {
+	const payment = {
+		kind: 'employee_payment' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: 'settlement-1',
+		payroll_settlement_doc_number: 4,
+		is_reversed: false
+	};
+	assert.equal(isPayrollPaymentRedacted(payment), true);
+	assert.equal(resolvePaymentDocument(payment), null);
+	assert.equal(docKind(payment), null);
+	assert.equal(counterpartyFromPayment(payment), null);
+	assert.equal(payrollPaymentHref(payment), null);
+	assert.equal(canReverseOperationalPayment(payment), false);
+
+	const movement = {
+		kind: 'payroll_payment' as const,
+		employee_name: 'Ana Núñez',
+		payroll_profile_id: 'profile-1',
+		payroll_settlement_id: 'settlement-1',
+		payroll_settlement_doc_number: 12,
+		payment_doc_number: 7
+	};
+	assert.equal(isPayrollWalletMovementRedacted(movement), true);
+	assert.equal(resolveWalletMovementDocument(movement), null);
+	assert.equal(resolveWalletMovementPayrollSource(movement), null);
+
+	const reversal = {
+		kind: 'reversal_in' as const,
+		employee_name: 'Ana Núñez',
+		payroll_settlement_id: 'settlement-1',
+		payroll_settlement_doc_number: 12
+	};
+	assert.equal(isPayrollWalletMovementRedacted(reversal), true);
+	assert.equal(resolveWalletMovementDocument(reversal), null);
+	assert.equal(resolveWalletMovementPayrollSource(reversal), null);
+
+	assert.deepEqual(
+		resolvePaymentDocument({ kind: 'sale_payment', sale_doc_number: 9 }),
+		{ kind: 'sale', docNumber: 9 }
+	);
+	assert.equal(canReverseOperationalPayment({ kind: 'customer_receipt', is_reversed: false }), true);
+	assert.deepEqual(
+		resolveWalletMovementDocument({ kind: 'adjustment_in', payment_doc_number: 8 }),
+		{ kind: 'payment', docNumber: 8 }
+	);
+});
+
+test('owner payroll redaction accepts partial identity and rejects blank or malformed fields', () => {
+	for (const partial of [
+		{ employee_name: 'Ana Núñez' },
+		{ payroll_profile_id: 'profile-1' },
+		{ payroll_settlement_id: 'settlement-1' },
+		{ payroll_settlement_doc_number: 3 }
+	]) {
+		assert.equal(isPayrollPaymentRedacted({ kind: 'employee_payment', ...partial }, 'owner'), false);
+		assert.equal(
+			isPayrollWalletMovementRedacted({ kind: 'payroll_payment', ...partial }, 'owner'),
+			false
+		);
+		assert.equal(
+			isPayrollWalletMovementRedacted({ kind: 'reversal_in', ...partial }, 'owner'),
+			false
+		);
+	}
+
+	const blanks = {
+		employee_name: '   ',
+		payroll_profile_id: '\t',
+		payroll_settlement_id: '  ',
+		payroll_settlement_doc_number: 0
+	};
+	assert.equal(isPayrollPaymentRedacted({ kind: 'employee_payment', ...blanks }, 'owner'), true);
+	assert.equal(
+		isPayrollWalletMovementRedacted({ kind: 'payroll_payment', ...blanks }, 'owner'),
+		true
+	);
+	assert.equal(
+		isPayrollWalletMovementRedacted({ kind: 'reversal_out', ...blanks }, 'owner'),
+		false
+	);
+
+	for (const malformedDoc of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3' as unknown as number]) {
+		assert.equal(
+			isPayrollPaymentRedacted(
+				{
+					kind: 'employee_payment',
+					employee_name: null,
+					payroll_profile_id: '',
+					payroll_settlement_id: ' ',
+					payroll_settlement_doc_number: malformedDoc
+				},
+				'owner'
+			),
+			true
+		);
+		assert.equal(
+			resolveWalletMovementDocument(
+				{
+					kind: 'reversal_in',
+					employee_name: '  ',
+					payroll_settlement_doc_number: malformedDoc,
+					payment_doc_number: null
+				},
+				'owner'
+			),
+			null
+		);
+	}
+
+	assert.equal(
+		resolveWalletMovementDocument(
+			{
+				kind: 'reversal_in',
+				employee_name: 'Ana Núñez',
+				payroll_settlement_doc_number: 0
+			},
+			'owner'
+		),
+		null
+	);
+	assert.equal(
+		resolveWalletMovementPayrollSource(
+			{
+				kind: 'reversal_in',
+				employee_name: 'Ana Núñez',
+				payroll_settlement_id: '  '
+			},
+			'owner'
+		),
+		null
+	);
 });

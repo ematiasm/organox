@@ -16,7 +16,7 @@
 	import { describeError } from '$lib/api/errors';
 	import { formatIsoDate, todayInTimezone } from '$lib/dates';
 	import { isInvertedDateRange } from '$lib/expenses';
-	import { currentLocale, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { currentLocale, formatMoney, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import { cn } from '$lib/utils';
 
@@ -148,7 +148,7 @@
 			<h3 id="summary-consolidated-heading" class="text-sm font-semibold">
 				{t('expenses.summary.consolidatedOutflows')}
 			</h3>
-			<div class="grid gap-3 sm:grid-cols-3">
+			<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 				<Card size="sm">
 					<CardContent class="gap-1">
 						<span class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -172,6 +172,19 @@
 							data-testid="summary-purchases-net-total"
 						>
 							{formatMoney(summary.consolidated.merchandise_purchases_net_total)}
+						</span>
+					</CardContent>
+				</Card>
+				<Card size="sm">
+					<CardContent class="gap-1">
+						<span class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+							{t('expenses.summary.payrollTotal')}
+						</span>
+						<span
+							class="text-lg font-semibold tabular-nums"
+							data-testid="summary-payroll-total"
+						>
+							{formatMoney(summary.consolidated.payroll_total)}
 						</span>
 					</CardContent>
 				</Card>
@@ -350,6 +363,103 @@
 					</dt>
 					<dd class="text-lg font-semibold tabular-nums" data-testid="summary-purchases-net">
 						{formatMoney(summary.merchandise_purchases.net_total)}
+					</dd>
+				</div>
+			</dl>
+		</section>
+
+		<section aria-labelledby="summary-payroll-heading" class="grid gap-3">
+			<div class="flex flex-wrap items-baseline justify-between gap-2">
+				<h3 id="summary-payroll-heading" class="text-sm font-semibold">
+					{t('expenses.summary.payroll')}
+				</h3>
+				<div class="flex flex-wrap items-baseline gap-3">
+					<span class="text-xs text-muted-foreground tabular-nums">
+						{tp('expenses.summary.payrollSettlementCount', summary.payroll.settlement_count)}
+					</span>
+					<a
+						href="/operations/payroll"
+						class="text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+						data-testid="summary-open-payroll"
+					>
+						{t('expenses.summary.openPayroll')}
+					</a>
+				</div>
+			</div>
+			<p class="text-xs text-muted-foreground">{t('expenses.summary.payrollNote')}</p>
+			<dl
+				class="grid gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xs sm:grid-cols-2 lg:grid-cols-3"
+			>
+				<div class="grid gap-1">
+					<dt class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						{t('payroll.tabs.settlements')}
+					</dt>
+					<dd
+						class="text-lg font-semibold tabular-nums"
+						data-testid="summary-payroll-settlement-count"
+					>
+						{formatNumber(summary.payroll.settlement_count)}
+					</dd>
+				</div>
+				<div class="grid gap-1">
+					<dt class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						{t('expenses.summary.accrued')}
+					</dt>
+					<dd
+						class="text-lg font-semibold tabular-nums"
+						data-testid="summary-payroll-accrued"
+					>
+						{formatMoney(summary.payroll.accrued_total)}
+					</dd>
+				</div>
+				<div class="grid gap-1">
+					<dt class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						{t('expenses.summary.paid')}
+					</dt>
+					<dd
+						class="text-lg font-semibold tabular-nums"
+						data-testid="summary-payroll-paid"
+					>
+						{formatMoney(summary.payroll.paid_total)}
+					</dd>
+				</div>
+				<div class="grid gap-1">
+					<dt class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						{t('expenses.summary.pending')}
+					</dt>
+					<dd
+						class="text-lg font-semibold tabular-nums"
+						data-testid="summary-payroll-pending"
+					>
+						{formatMoney(summary.payroll.pending_total)}
+					</dd>
+				</div>
+				<div class="grid gap-1">
+					<dt class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						{t('expenses.summary.overdue')}
+					</dt>
+					<dd
+						class={cn(
+							'text-lg font-semibold tabular-nums',
+							summary.payroll.overdue_count > 0 && 'text-destructive'
+						)}
+						data-testid="summary-payroll-overdue"
+					>
+						{formatMoney(summary.payroll.overdue_total)}
+					</dd>
+					<span class="text-xs text-muted-foreground tabular-nums">
+						{tp('expenses.summary.payrollOverdueCount', summary.payroll.overdue_count)}
+					</span>
+				</div>
+				<div class="grid gap-1">
+					<dt class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						{t('expenses.summary.unallocatedAdvances')}
+					</dt>
+					<dd
+						class="text-lg font-semibold tabular-nums"
+						data-testid="summary-payroll-unallocated-advances"
+					>
+						{formatMoney(summary.payroll.unallocated_advances_total)}
 					</dd>
 				</div>
 			</dl>

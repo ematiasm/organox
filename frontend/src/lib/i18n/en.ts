@@ -793,6 +793,7 @@ export const en = {
 		referenceNumber: 'Reference',
 		amount: 'Amount',
 		redactedEmployee: 'Employee (redacted)',
+		payrollAdvance: 'Advance / on account',
 		drawerHelper: 'The list stays where it was behind this panel.',
 		done: 'Done'
 	},
@@ -1804,7 +1805,8 @@ export const en = {
 			payrollSettlementCount_other: '{count} settlements',
 			payrollOverdueCount_one: '{count} overdue settlement',
 			payrollOverdueCount_other: '{count} overdue settlements',
-			unallocatedAdvances: 'Unallocated advances'
+			unallocatedAdvances: 'Unallocated advances',
+			openPayroll: 'Open payroll'
 		}
 	},
 	payroll: {

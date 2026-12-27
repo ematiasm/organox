@@ -4,7 +4,8 @@
 		ApiError,
 		type OperationalPaymentDetail,
 		type OperationalPaymentKind,
-		type PaymentDirection
+		type PaymentDirection,
+		type Role
 	} from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -24,7 +25,6 @@
 		TableRow
 	} from '$lib/components/ui/table';
 	import {
-		OPERATIONAL_PAYMENT_KIND_LABEL,
 		PAYMENT_DIRECTION_LABEL,
 		labelKey
 	} from '$lib/i18n/enums.ts';
@@ -38,17 +38,22 @@
 	import {
 		canReverseOperationalPayment,
 		counterpartyFromPayment,
-		linkedDocumentFromPayment
+		isPayrollPaymentRedacted,
+		operationalPaymentKindLabelKey,
+		payrollPaymentHref,
+		resolvePaymentDocument
 	} from '$lib/operational-payments';
 	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { cn } from '$lib/utils';
 
 	let {
 		paymentId,
+		role,
 		onClose,
 		onReversed
 	}: {
 		paymentId: string | null;
+		role: Role;
 		onClose: () => void;
 		onReversed?: () => void | Promise<void>;
 	} = $props();
@@ -59,9 +64,8 @@
 	let reverseOpen = $state(false);
 	let loadSeq = 0;
 
-	function kindLabel(kind: OperationalPaymentKind): string {
-		const key = labelKey(OPERATIONAL_PAYMENT_KIND_LABEL, kind);
-		return key ? t(key) : kind;
+	function kindLabel(kind: OperationalPaymentKind, redacted = false): string {
+		return t(operationalPaymentKindLabelKey(kind, redacted));
 	}
 
 	function directionLabel(direction: PaymentDirection): string {
@@ -173,9 +177,12 @@
 			</div>
 		{:else if detail}
 			{@const payDocNumber = formatDocNumber('payment', detail.doc_number)}
-			{@const linkedDoc = linkedDocumentFromPayment(detail)}
+			{@const isPayrollPayment = detail.kind === 'employee_payment'}
+			{@const payrollRedacted = isPayrollPaymentRedacted(detail, role)}
+			{@const payrollHref = payrollPaymentHref(detail, role)}
+			{@const linkedDoc = resolvePaymentDocument(detail, role)}
 			{@const linkedDocNumber = linkedDoc ? formatDocNumber(linkedDoc.kind, linkedDoc.docNumber) : null}
-			{@const party = counterpartyFromPayment(detail)}
+			{@const party = counterpartyFromPayment(detail, role)}
 			<SheetHeader class="border-b border-border px-5 py-4 pr-12">
 				<div class="flex items-start justify-between gap-4">
 					<div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -188,8 +195,34 @@
 							</Badge>
 						{/if}
 						<Badge variant="outline" class="text-xs">
-							{kindLabel(detail.kind)}
+							{kindLabel(detail.kind, payrollRedacted)}
 						</Badge>
+						{#if isPayrollPayment && !payrollRedacted && payrollHref}
+							{#if linkedDocNumber && linkedDoc?.kind === 'payroll_settlement'}
+								<a
+									href={payrollHref}
+									class="rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+									data-testid="payment-payroll-doc-link"
+								>
+									<Badge
+										variant="secondary"
+										class="font-mono text-xs tabular-nums hover:underline"
+									>
+										{linkedDocNumber}
+									</Badge>
+								</a>
+							{:else}
+								<a
+									href={payrollHref}
+									class="rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+									data-testid="payment-payroll-advance-link"
+								>
+									<Badge variant="outline" class="text-xs hover:underline">
+										{t('operationalPayments.payrollAdvance')}
+									</Badge>
+								</a>
+							{/if}
+						{/if}
 						{#if detail.is_reversed}
 							<Badge variant="destructive" class="text-xs">{t('reversal.reversed')}</Badge>
 						{/if}
@@ -219,7 +252,13 @@
 					{@render metaPair(t('common.when'), formatDateTime(detail.created_at))}
 					{@render metaPair(
 						t('operationalPayments.counterparty'),
-						party ? party.name : t('operationalPayments.walkIn')
+						payrollRedacted
+							? t('operationalPayments.redactedEmployee')
+							: party
+								? party.name
+								: isPayrollPayment
+									? t('common.none')
+									: t('operationalPayments.walkIn')
 					)}
 					{@render metaPair(
 						t('common.operator'),
@@ -227,7 +266,10 @@
 					)}
 					{@render metaPair(
 						t('operationalPayments.linkedDocument'),
-						linkedDocNumber ?? t('common.none'),
+						linkedDocNumber ??
+							(isPayrollPayment && !payrollRedacted
+								? t('operationalPayments.payrollAdvance')
+								: t('common.none')),
 						Boolean(linkedDocNumber)
 					)}
 					{#if detail.is_reversed}
@@ -325,7 +367,7 @@
 			>
 				<span class="text-xs text-muted-foreground">{t('operationalPayments.drawerHelper')}</span>
 				<div class="flex items-center gap-2">
-					{#if canReverseOperationalPayment(detail)}
+					{#if canReverseOperationalPayment(detail, role)}
 						<Button
 							type="button"
 							variant="destructive"

@@ -1,7 +1,10 @@
 <script module lang="ts">
 	import type { MovementSource } from '$lib/api/client';
 
-	export type MovementDocumentSource = MovementSource | { kind: 'expense'; id: string };
+	export type MovementDocumentSource =
+		| MovementSource
+		| { kind: 'expense'; id: string }
+		| { kind: 'payroll_settlement'; id: string };
 </script>
 
 <script lang="ts">
@@ -9,8 +12,10 @@
 		api,
 		type CreditNote,
 		type Expense,
+		type PayrollSettlement,
 		type Purchase,
 		type PurchaseReturn,
+		type Role,
 		type Sale
 	} from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
@@ -27,7 +32,9 @@
 	import {
 		EXPENSE_DOCUMENT_TYPE_LABEL,
 		EXPENSE_STATUS_LABEL,
-		labelKey
+		labelKey,
+		payrollSettlementItemKindLabel,
+		payrollSettlementStatusLabel
 	} from '$lib/i18n/enums.ts';
 	import {
 		currentLocale,
@@ -39,27 +46,41 @@
 		tp
 	} from '$lib/i18n/index.svelte.ts';
 
-	let { source }: { source: MovementDocumentSource } = $props();
+	import { payrollSettlementHref } from '$lib/operational-payments';
+
+	let { source, role }: { source: MovementDocumentSource; role?: Role } = $props();
 
 	type Loaded =
 		| { kind: 'sale'; sale: Sale }
 		| { kind: 'purchase'; purchase: Purchase }
 		| { kind: 'credit_note'; note: CreditNote | null; saleDocNumber: number | null }
 		| { kind: 'purchase_return'; ret: PurchaseReturn | null; purchaseDocNumber: number | null }
-		| { kind: 'expense'; expense: Expense };
+		| { kind: 'expense'; expense: Expense }
+		| { kind: 'payroll_settlement'; settlement: PayrollSettlement };
 
 	let loaded = $state<Loaded | null>(null);
 	let loading = $state(true);
 	let loadFailed = $state(false);
+	let restricted = $state(false);
 	let seq = 0;
 
-	async function load(src: MovementDocumentSource) {
+	async function load(src: MovementDocumentSource, viewerRole: Role | undefined) {
 		const current = ++seq;
 		loading = true;
 		loadFailed = false;
+		restricted = false;
 		loaded = null;
 		try {
-			if (src.kind === 'sale') {
+			if (src.kind === 'payroll_settlement') {
+				if (viewerRole !== 'owner') {
+					if (current !== seq) return;
+					restricted = true;
+					return;
+				}
+				const settlement = await api.getPayrollSettlement(src.id);
+				if (current !== seq) return;
+				loaded = { kind: 'payroll_settlement', settlement };
+			} else if (src.kind === 'sale') {
 				const sale = await api.getSale(src.id);
 				if (current !== seq) return;
 				loaded = { kind: 'sale', sale };
@@ -95,7 +116,7 @@
 	}
 
 	$effect(() => {
-		void load(source);
+		void load(source, role);
 	});
 
 	/** A quantity keeps up to three decimals and is never padded like money. */
@@ -116,6 +137,10 @@
 	{#if loading}
 		<p class="px-5 py-8 text-center text-sm text-muted-foreground">
 			{t('account.document.loading')}
+		</p>
+	{:else if restricted}
+		<p class="px-5 py-8 text-center text-sm text-muted-foreground" role="status">
+			{t('payroll.ownerOnly')}
 		</p>
 	{:else if loadFailed}
 		<p class="px-5 py-8 text-center text-sm text-destructive" role="alert">
@@ -845,6 +870,158 @@
 					</div>
 				{/if}
 			</section>
+		</div>
+	{:else if loaded?.kind === 'payroll_settlement'}
+		{@const settlement = loaded.settlement}
+		{@const docNumber = formatDocNumber('payroll_settlement', settlement.doc_number)}
+		{@const payrollHref = payrollSettlementHref(settlement.id)}
+		<header class="border-b border-border px-5 py-4 pr-12">
+			<div class="flex flex-wrap items-center gap-2">
+				<h2 class="text-base font-semibold">{t('payroll.detail.title')}</h2>
+				{#if docNumber}
+					<Badge variant="secondary" class="font-mono text-xs tabular-nums">{docNumber}</Badge>
+				{/if}
+				<Badge
+					variant={settlement.status === 'paid'
+						? 'secondary'
+						: settlement.status === 'voided'
+							? 'destructive'
+							: 'outline'}
+				>
+					{t(payrollSettlementStatusLabel(settlement.status))}
+				</Badge>
+			</div>
+			<dl class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+				{@render meta(t('payroll.table.employee'), settlement.display_name)}
+				{@render meta(
+					t('payroll.detail.period'),
+					t('payroll.detail.periodRange', {
+						start: formatIsoDate(settlement.period_start, currentLocale()),
+						end: formatIsoDate(settlement.period_end, currentLocale())
+					})
+				)}
+				{@render meta(
+					t('payroll.table.settlementDate'),
+					formatIsoDate(settlement.settlement_date, currentLocale())
+				)}
+				{@render meta(
+					t('common.dueDate'),
+					settlement.due_date
+						? formatIsoDate(settlement.due_date, currentLocale())
+						: t('common.none')
+				)}
+				{@render meta(
+					t('common.operator'),
+					settlement.operator?.display_name ?? t('common.none')
+				)}
+				{@render meta(t('common.note'), settlement.note ?? t('common.none'))}
+			</dl>
+		</header>
+		<div class="grid gap-4 px-5 py-4">
+			<dl
+				class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3"
+			>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('payroll.detail.netTotal')}</dt>
+					<dd class="font-semibold tabular-nums">{formatMoney(settlement.net_total)}</dd>
+				</div>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">{t('payroll.table.paid')}</dt>
+					<dd class="font-medium text-primary tabular-nums">
+						{formatMoney(settlement.paid_total)}
+					</dd>
+				</div>
+				<div>
+					<dt class="text-[11px] text-muted-foreground">
+						{t('payroll.table.outstanding')}
+					</dt>
+					<dd class="font-semibold tabular-nums">
+						{formatMoney(settlement.outstanding_total)}
+					</dd>
+				</div>
+			</dl>
+			<section>
+				<h3 class="mb-2 text-sm font-semibold">{t('payroll.detail.breakdown')}</h3>
+				<dl
+					class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border p-3 text-xs sm:grid-cols-3"
+				>
+					<div>
+						<dt class="text-[11px] text-muted-foreground">
+							{t('payroll.detail.baseAmount')}
+						</dt>
+						<dd class="font-medium tabular-nums">
+							{formatMoney(settlement.base_amount)}
+						</dd>
+					</div>
+					<div>
+						<dt class="text-[11px] text-muted-foreground">
+							{t('payroll.detail.additions')}
+						</dt>
+						<dd class="font-medium tabular-nums">
+							{formatMoney(settlement.additions_total)}
+						</dd>
+					</div>
+					<div>
+						<dt class="text-[11px] text-muted-foreground">
+							{t('payroll.detail.deductions')}
+						</dt>
+						<dd class="font-medium tabular-nums">
+							{formatMoney(settlement.deductions_total)}
+						</dd>
+					</div>
+				</dl>
+			</section>
+			{#if settlement.items.length > 0}
+				<section>
+					<div class="mb-2 flex items-baseline justify-between gap-2">
+						<h3 class="text-sm font-semibold">{t('payroll.detail.items')}</h3>
+						<span class="text-xs text-muted-foreground tabular-nums">
+							{tp('common.itemCount', settlement.items.length)}
+						</span>
+					</div>
+					<div class="overflow-x-auto rounded-lg border border-border">
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>{t('payroll.create.adjustmentKind')}</TableHead>
+									<TableHead>{t('payroll.create.adjustmentLabel')}</TableHead>
+									<TableHead class="text-right">
+										{t('payroll.create.adjustmentAmount')}
+									</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{#each settlement.items as item (item.position)}
+									<TableRow>
+										<TableCell>
+											<Badge variant="outline" class="text-[11px]">
+												{t(payrollSettlementItemKindLabel(item.kind))}
+											</Badge>
+										</TableCell>
+										<TableCell class="text-xs">{item.label}</TableCell>
+										<TableCell
+											class="text-right text-xs font-medium tabular-nums"
+										>
+											{formatMoney(item.amount)}
+										</TableCell>
+									</TableRow>
+								{/each}
+							</TableBody>
+						</Table>
+					</div>
+				</section>
+			{:else}
+				<p class="text-sm text-muted-foreground">{t('payroll.detail.itemsEmpty')}</p>
+			{/if}
+			{#if payrollHref}
+				<a
+					href={payrollHref}
+					class="w-fit rounded-sm text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+					data-testid="movement-payroll-settlement-link"
+				>
+					{t('payroll.openDetail')}
+				</a>
+			{/if}
 		</div>
 	{/if}
 </div>
