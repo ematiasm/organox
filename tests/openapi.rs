@@ -315,6 +315,17 @@ fn business_profile_path_tag_and_setup_fields_are_documented() {
         );
     }
 
+    // The configurable document footer reaches both the read contract and the
+    // partial update.
+    assert!(
+        !schemas["BusinessProfileResponse"]["properties"]["document_footer"].is_null(),
+        "BusinessProfileResponse.document_footer missing from OpenAPI schemas"
+    );
+    assert!(
+        !schemas["UpdateBusinessProfileRequest"]["properties"]["document_footer"].is_null(),
+        "UpdateBusinessProfileRequest.document_footer missing from OpenAPI schemas"
+    );
+
     // The setup contract carries the optional business fields, with the
     // contact email under its own name (SetupRequest.email is the owner user).
     let setup_props = &schemas["SetupRequest"]["properties"];
@@ -325,6 +336,7 @@ fn business_profile_path_tag_and_setup_fields_are_documented() {
         "phone",
         "business_email",
         "tax_id",
+        "document_footer",
         "bank_name",
         "bank_account",
         "bank_account_holder",

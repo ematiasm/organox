@@ -10211,6 +10211,14 @@
             ],
             "description": "Optional free-text note about the bank data. Owner-only."
           },
+          "document_footer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional footer printed on generated business documents.",
+            "example": "Gracias por su compra"
+          },
           "email": {
             "type": [
               "string",
@@ -17638,6 +17646,13 @@
             "type": "string",
             "example": "Store Owner"
           },
+          "document_footer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Gracias por su compra"
+          },
           "email": {
             "type": [
               "string",
@@ -18501,6 +18516,13 @@
               "string",
               "null"
             ]
+          },
+          "document_footer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Gracias por su compra"
           },
           "email": {
             "type": [

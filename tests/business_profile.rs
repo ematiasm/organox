@@ -6,10 +6,10 @@ use crate::common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use organox::auth::model::Role;
-use organox::business_profile::model::BusinessProfileData;
+use organox::business_profile::model::{BusinessProfileData, PublicLetterhead};
 use organox::business_profile::repository;
 use organox::business_profile::service::{
-    BusinessProfileError, BusinessProfilePatch, update_business_profile,
+    BusinessProfileError, BusinessProfilePatch, load_public_letterhead, update_business_profile,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -76,13 +76,14 @@ async fn login_cookie(pool: &PgPool, username: &str, password: &str) -> String {
     raw.split(';').next().unwrap().to_string()
 }
 
-const PROFILE_FIELDS: [&str; 10] = [
+const PROFILE_FIELDS: [&str; 11] = [
     "trade_name",
     "legal_name",
     "address",
     "phone",
     "email",
     "tax_id",
+    "document_footer",
     "bank_name",
     "bank_account",
     "bank_account_holder",
@@ -172,6 +173,7 @@ async fn owner_reads_and_updates_tri_state_manager_is_forbidden(pool: PgPool) {
             "phone": "+54 11 5555 0100",
             "email": "Contacto@Ejemplo.COM",
             "tax_id": "30-70999888-1",
+            "document_footer": "  Gracias por su compra  ",
             "bank_name": "Banco Ejemplo",
             "bank_account": "0170099820000001234567",
             "bank_account_holder": "Don Jose SRL",
@@ -294,6 +296,296 @@ async fn patch_rejects_invalid_email_and_overlong_fields_leaving_row_unchanged(p
 }
 
 #[sqlx::test]
+async fn document_footer_roundtrip_trim_blank_and_length_bounds(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
+
+    // Managers still cannot write the footer (owner-only PATCH).
+    let (status, content_type, _) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&manager_cookie),
+        Some(json!({ "document_footer": "Manager footer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    // Values are trimmed and survive a GET roundtrip.
+    let (status, _, saved) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "document_footer": "  Gracias por su compra  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "saved: {saved}");
+    assert_eq!(saved["document_footer"], "Gracias por su compra");
+
+    let (status, _, readback) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(readback["document_footer"], "Gracias por su compra");
+
+    // Exactly 300 characters is accepted; one more is rejected with 422 and
+    // leaves the stored value and updated_at untouched.
+    let max_footer = "x".repeat(300);
+    let (status, _, saved_max) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "document_footer": max_footer })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "300 chars: {saved_max}");
+    assert_eq!(saved_max["document_footer"], max_footer);
+
+    let overlong = "x".repeat(301);
+    let (status, content_type, body) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "document_footer": overlong })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "301 chars: {body}"
+    );
+    assert!(content_type.starts_with("application/problem+json"));
+    assert_eq!(
+        body["detail"],
+        "the document footer must be at most 300 characters"
+    );
+
+    let (_, _, after_rejection) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(after_rejection["document_footer"], max_footer);
+    assert_eq!(after_rejection["updated_at"], saved_max["updated_at"]);
+
+    // Blank clears to null; explicit null also clears.
+    let (status, _, cleared) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "document_footer": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cleared["document_footer"].is_null());
+
+    let (status, _, refilled) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "document_footer": "Footer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refilled["document_footer"], "Footer");
+
+    let (status, _, cleared_null) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "document_footer": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cleared_null["document_footer"].is_null());
+}
+
+#[sqlx::test]
+async fn document_footer_unicode_omission_and_control_rejection(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    // A 300-character multibyte footer surrounded by spaces is trimmed and
+    // roundtrips through the API unchanged.
+    let footer = "ñ".repeat(300);
+    let padded = format!("  {footer}  ");
+    let (status, _, saved) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({
+            "trade_name": "Almacen Don Jose",
+            "document_footer": padded,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "saved: {saved}");
+    assert_eq!(saved["document_footer"], footer);
+
+    let (status, _, readback) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(readback["document_footer"], footer);
+
+    // Patching a different field leaves the omitted footer untouched.
+    let (status, _, patched) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({ "legal_name": "Don Jose SRL" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patched: {patched}");
+    assert_eq!(patched["legal_name"], "Don Jose SRL");
+    assert_eq!(patched["document_footer"], footer);
+
+    // Capture the raw row as JSON so every rejection must leave it exactly as
+    // it was, including `updated_at`.
+    let row_before: String = sqlx::query_scalar(
+        "SELECT row_to_json(bp)::text FROM business_profile bp WHERE bp.id = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("snapshot business_profile row");
+
+    for (bad, expected_detail) in [
+        (
+            json!({ "document_footer": "ñ".repeat(301) }),
+            "the document footer must be at most 300 characters",
+        ),
+        (
+            json!({ "document_footer": "a\nb" }),
+            "the document footer must not contain control characters",
+        ),
+    ] {
+        let (status, content_type, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/business-profile",
+            Some(&owner_cookie),
+            Some(bad.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid footer patch {bad} must return 422, got {body}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+        assert_eq!(body["detail"], expected_detail);
+
+        let row_after: String = sqlx::query_scalar(
+            "SELECT row_to_json(bp)::text FROM business_profile bp WHERE bp.id = true",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("snapshot business_profile row after rejection");
+        assert_eq!(
+            row_after, row_before,
+            "rejected patch {bad} must leave the DB row byte-identical"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn load_public_letterhead_projects_only_public_fields_and_logo(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    let (status, _, _) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        Some(json!({
+            "trade_name": "Almacen Don Jose",
+            "legal_name": "Don Jose SRL",
+            "address": "Av. Siempre Viva 742",
+            "phone": "+54 11 5555 0100",
+            "email": "contacto@ejemplo.com",
+            "tax_id": "30-70999888-1",
+            "document_footer": "Gracias por su compra",
+            "bank_name": "Banco Secreto",
+            "bank_account": "CBU-SECRETO-123",
+            "bank_account_holder": "Titular Secreto",
+            "bank_note": "Nota bancaria privada"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Before any upload: no logo in the projection. The struct literal also
+    // pins the exact public field set (no bank fields can be present).
+    let without_logo = load_public_letterhead(&pool).await.expect("letterhead");
+    assert_eq!(
+        without_logo,
+        PublicLetterhead {
+            trade_name: Some("Almacen Don Jose".to_string()),
+            legal_name: Some("Don Jose SRL".to_string()),
+            address: Some("Av. Siempre Viva 742".to_string()),
+            phone: Some("+54 11 5555 0100".to_string()),
+            email: Some("contacto@ejemplo.com".to_string()),
+            tax_id: Some("30-70999888-1".to_string()),
+            document_footer: Some("Gracias por su compra".to_string()),
+            logo: None,
+        }
+    );
+
+    let png = png_bytes(128);
+    let (status, _, _) = upload(pool.clone(), Some(&owner_cookie), "image/png", &png).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let letterhead = load_public_letterhead(&pool)
+        .await
+        .expect("letterhead with logo");
+    let logo = letterhead
+        .logo
+        .as_ref()
+        .expect("stored logo must be projected");
+    assert_eq!(logo.data, png);
+    assert_eq!(logo.content_type, "image/png");
+
+    // None of the owner-only bank values may leak through the projection.
+    let rendered = format!("{letterhead:?}");
+    for secret in [
+        "Banco Secreto",
+        "CBU-SECRETO-123",
+        "Titular Secreto",
+        "Nota bancaria privada",
+    ] {
+        assert!(
+            !rendered.contains(secret),
+            "public letterhead leaked {secret}: {rendered}"
+        );
+    }
+}
+
+#[sqlx::test]
 async fn setup_persists_business_fields_atomically(pool: PgPool) {
     let password = test_password();
 
@@ -324,6 +616,33 @@ async fn setup_persists_business_fields_atomically(pool: PgPool) {
     assert_eq!(empty.trade_name, None);
     assert_eq!(empty.email, None);
 
+    // An overlong document footer rejects setup with 422 and creates no owner.
+    let (status, content_type, _) = send(
+        app(pool.clone()),
+        "POST",
+        "/api/v1/setup",
+        None,
+        Some(json!({
+            "username": "owner",
+            "display_name": "Store Owner",
+            "password": password,
+            "trade_name": "Almacen Don Jose",
+            "document_footer": "x".repeat(301)
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(content_type.starts_with("application/problem+json"));
+    let (status, _, setup_status) =
+        send(app(pool.clone()), "GET", "/api/v1/setup/status", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(setup_status["needs_setup"], true);
+    let (user_count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .expect("count users");
+    assert_eq!(user_count, 0, "rejected setup must not create an owner");
+
     // Valid setup persists owner and business profile atomically.
     let (status, _, body) = send(
         app(pool.clone()),
@@ -340,6 +659,7 @@ async fn setup_persists_business_fields_atomically(pool: PgPool) {
             "phone": "+54 11 5555 0100",
             "business_email": "Contacto@Ejemplo.COM",
             "tax_id": "30-70999888-1",
+            "document_footer": "  Gracias por su compra  ",
             "bank_name": "Banco Ejemplo",
             "bank_account": "0170099820000001234567",
             "bank_account_holder": "Don Jose SRL",
@@ -359,6 +679,10 @@ async fn setup_persists_business_fields_atomically(pool: PgPool) {
     assert_eq!(saved.phone.as_deref(), Some("+54 11 5555 0100"));
     assert_eq!(saved.email.as_deref(), Some("contacto@ejemplo.com"));
     assert_eq!(saved.tax_id.as_deref(), Some("30-70999888-1"));
+    assert_eq!(
+        saved.document_footer.as_deref(),
+        Some("Gracias por su compra")
+    );
     assert_eq!(saved.bank_name.as_deref(), Some("Banco Ejemplo"));
     assert_eq!(
         saved.bank_account.as_deref(),
@@ -366,6 +690,19 @@ async fn setup_persists_business_fields_atomically(pool: PgPool) {
     );
     assert_eq!(saved.bank_account_holder.as_deref(), Some("Don Jose SRL"));
     assert_eq!(saved.bank_note.as_deref(), Some("Cuenta operativa"));
+
+    // The persisted footer is served back by the business profile endpoint.
+    let owner_cookie = login_cookie(&pool, "owner", &password).await;
+    let (status, _, profile) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/business-profile",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(profile["document_footer"], "Gracias por su compra");
 }
 
 #[sqlx::test]
@@ -400,6 +737,7 @@ async fn setup_without_business_fields_keeps_empty_profile_and_settings(pool: Pg
             "phone" => &empty.phone,
             "email" => &empty.email,
             "tax_id" => &empty.tax_id,
+            "document_footer" => &empty.document_footer,
             "bank_name" => &empty.bank_name,
             "bank_account" => &empty.bank_account,
             "bank_account_holder" => &empty.bank_account_holder,

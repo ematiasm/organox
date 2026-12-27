@@ -2414,6 +2414,11 @@ export interface components {
             /** @description Optional free-text note about the bank data. Owner-only. */
             bank_note?: string | null;
             /**
+             * @description Optional footer printed on generated business documents.
+             * @example Gracias por su compra
+             */
+            document_footer?: string | null;
+            /**
              * @description Store contact email, normalized to lowercase.
              * @example contacto@ejemplo.com
              */
@@ -5538,6 +5543,8 @@ export interface components {
             business_email?: string | null;
             /** @example Store Owner */
             display_name: string;
+            /** @example Gracias por su compra */
+            document_footer?: string | null;
             /** @example owner@example.com */
             email?: string | null;
             /** @example Don Jose SRL */
@@ -5965,6 +5972,8 @@ export interface components {
             /** @example Banco Ejemplo */
             bank_name?: string | null;
             bank_note?: string | null;
+            /** @example Gracias por su compra */
+            document_footer?: string | null;
             /** @example contacto@ejemplo.com */
             email?: string | null;
             /** @example Don Jose SRL */

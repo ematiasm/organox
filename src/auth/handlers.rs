@@ -103,6 +103,9 @@ pub struct SetupRequest {
     #[schema(example = "30-70999888-1")]
     pub tax_id: Option<String>,
     #[serde(default)]
+    #[schema(example = "Gracias por su compra")]
+    pub document_footer: Option<String>,
+    #[serde(default)]
     #[schema(example = "Banco Ejemplo")]
     pub bank_name: Option<String>,
     #[serde(default)]
@@ -252,6 +255,7 @@ async fn setup(
             phone: body.phone.as_deref(),
             email: body.business_email.as_deref(),
             tax_id: body.tax_id.as_deref(),
+            document_footer: body.document_footer.as_deref(),
             bank_name: body.bank_name.as_deref(),
             bank_account: body.bank_account.as_deref(),
             bank_account_holder: body.bank_account_holder.as_deref(),

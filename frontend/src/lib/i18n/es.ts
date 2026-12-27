@@ -214,10 +214,11 @@ export const es = {
 		business: {
 			title: 'Perfil del negocio',
 			description:
-				'Datos de identidad, contacto y bancarios de la tienda. Solo el propietario puede ver o editar este perfil; los datos bancarios nunca se muestran a los encargados.',
+				'Datos de identidad, contacto, bancarios y de documentos de la tienda. Solo el propietario puede ver o editar este perfil; los datos bancarios nunca se muestran a los encargados.',
 			identity: 'Identidad',
 			contact: 'Contacto',
 			bank: 'Datos bancarios',
+			documents: 'Documentos',
 			tradeName: 'Nombre comercial',
 			legalName: 'Razón social',
 			address: 'Dirección',
@@ -228,6 +229,9 @@ export const es = {
 			bankAccount: 'CBU o alias',
 			bankAccountHolder: 'Titular de la cuenta',
 			bankNote: 'Nota bancaria',
+			documentFooter: 'Pie de página de documentos',
+			documentFooterHint:
+				'Texto opcional que se imprime al final de los documentos PDF generados (hasta 300 caracteres). El aviso estándar de comprobante interno siempre se incluye por separado.',
 			save: 'Guardar cambios',
 			saving: 'Guardando…',
 			saved: 'Perfil del negocio guardado.',

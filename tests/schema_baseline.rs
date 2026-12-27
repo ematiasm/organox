@@ -2227,3 +2227,143 @@ async fn baseline_schema_enforces_payroll_ledger_objects(pool: PgPool) {
         );
     }
 }
+
+/// S2: `business_profile.document_footer` is a nullable text column bounded
+/// at 300 characters by a named CHECK constraint, so the database remains the
+/// backstop for oversize PDF footers even if an API path is bypassed.
+#[sqlx::test]
+async fn baseline_schema_enforces_business_profile_document_footer(pool: PgPool) {
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_attribute a \
+         JOIN pg_class tbl ON tbl.oid = a.attrelid \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'business_profile' \
+           AND tbl.relkind = 'r' \
+           AND a.attname = 'document_footer' \
+           AND NOT a.attisdropped \
+           AND NOT a.attnotnull \
+           AND t.typname = 'text' \
+           AND t.typnamespace = 'pg_catalog'::regnamespace",
+        "the nullable text column business_profile.document_footer",
+        "generated PDF footers have nowhere to be stored",
+    )
+    .await;
+    expect_present(
+        &pool,
+        "SELECT count(*) \
+         FROM pg_constraint c \
+         JOIN pg_class tbl ON tbl.oid = c.conrelid \
+         WHERE tbl.relnamespace = 'public'::regnamespace \
+           AND tbl.relname = 'business_profile' \
+           AND c.contype = 'c' \
+           AND c.conname = 'business_profile_document_footer_length_check'",
+        "the business_profile document_footer length CHECK constraint",
+        "an oversized footer can be stored and break the 300-character contract",
+    )
+    .await;
+
+    let max = "x".repeat(300);
+    let over = "x".repeat(301);
+    sqlx::query("UPDATE business_profile SET document_footer = $1 WHERE id = true")
+        .bind(&max)
+        .execute(&pool)
+        .await
+        .expect("300-character footer must be accepted");
+    let rejected = sqlx::query("UPDATE business_profile SET document_footer = $1 WHERE id = true")
+        .bind(&over)
+        .execute(&pool)
+        .await;
+    assert!(
+        rejected.is_err(),
+        "301-character footer must violate the CHECK constraint"
+    );
+}
+
+/// S2: migration 0009 is additive over an already populated 0008 database:
+/// existing profile data survives with a NULL `document_footer`, and the new
+/// CHECK bound counts characters rather than UTF-8 bytes.
+#[sqlx::test(migrations = false)]
+async fn migration_0009_is_additive_over_populated_0008(pool: PgPool) {
+    let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut conn = pool.acquire().await.expect("acquire connection");
+
+    for file in [
+        "0001_init.sql",
+        "0002_unaccent_search.sql",
+        "0003_purchase_orders.sql",
+        "0004_purchase_order_conversion.sql",
+        "0005_expenses_enum.sql",
+        "0006_expenses.sql",
+        "0007_payroll_enum.sql",
+        "0008_payroll.sql",
+    ] {
+        let sql = std::fs::read_to_string(migrations.join(file))
+            .unwrap_or_else(|err| panic!("read {file}: {err}"));
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *conn)
+            .await
+            .unwrap_or_else(|err| panic!("apply {file}: {err}"));
+    }
+
+    // Seed a populated 0008 profile row before applying the additive migration.
+    sqlx::query(
+        "UPDATE business_profile
+         SET trade_name = $1, bank_name = $2
+         WHERE id = true",
+    )
+    .bind("Almacen Don Jose")
+    .bind("Banco Ejemplo")
+    .execute(&mut *conn)
+    .await
+    .expect("populate business_profile at 0008");
+
+    let footer_migration =
+        std::fs::read_to_string(migrations.join("0009_business_profile_document_footer.sql"))
+            .expect("read 0009_business_profile_document_footer.sql");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(footer_migration))
+        .execute(&mut *conn)
+        .await
+        .expect("apply 0009_business_profile_document_footer.sql");
+
+    let (trade_name, bank_name, document_footer): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT trade_name, bank_name, document_footer
+             FROM business_profile
+             WHERE id = true",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .expect("read migrated business_profile");
+    assert_eq!(trade_name.as_deref(), Some("Almacen Don Jose"));
+    assert_eq!(bank_name.as_deref(), Some("Banco Ejemplo"));
+    assert_eq!(document_footer, None);
+
+    // `char_length` counts characters: 300 multibyte characters (600 bytes)
+    // fit, while 301 characters are rejected by the named CHECK constraint.
+    let max = "é".repeat(300);
+    sqlx::query("UPDATE business_profile SET document_footer = $1 WHERE id = true")
+        .bind(&max)
+        .execute(&mut *conn)
+        .await
+        .expect("300 multibyte characters must be accepted");
+
+    let over = "é".repeat(301);
+    let rejected = sqlx::query("UPDATE business_profile SET document_footer = $1 WHERE id = true")
+        .bind(&over)
+        .execute(&mut *conn)
+        .await
+        .expect_err("301 multibyte characters must be rejected");
+    match rejected {
+        sqlx::Error::Database(db_err) => {
+            assert_eq!(db_err.code().as_deref(), Some("23514"));
+            assert_eq!(
+                db_err.constraint(),
+                Some("business_profile_document_footer_length_check")
+            );
+        }
+        other => panic!("expected a CHECK violation, got {other:?}"),
+    }
+}

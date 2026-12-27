@@ -216,10 +216,11 @@ export const en = {
 		business: {
 			title: 'Business profile',
 			description:
-				'Store identity, contact and bank details. Only the owner can see or edit this profile; bank data is never shown to managers.',
+				'Store identity, contact, bank and document details. Only the owner can see or edit this profile; bank data is never shown to managers.',
 			identity: 'Identity',
 			contact: 'Contact',
 			bank: 'Bank',
+			documents: 'Documents',
 			tradeName: 'Trade name',
 			legalName: 'Legal name',
 			address: 'Address',
@@ -230,6 +231,9 @@ export const en = {
 			bankAccount: 'Bank account',
 			bankAccountHolder: 'Bank account holder',
 			bankNote: 'Bank note',
+			documentFooter: 'Document footer',
+			documentFooterHint:
+				'Optional text printed at the bottom of generated PDF documents (up to 300 characters). The standard internal-document notice is always included separately.',
 			save: 'Save changes',
 			saving: 'Saving…',
 			saved: 'Business profile saved.',
