@@ -89,6 +89,10 @@ fn supplier_accounts_suppliers_purchases_and_wallet_schemas_are_complete() {
         kinds.iter().any(|v| v == "supplier_account_refund"),
         "missing supplier_account_refund in WalletMovementKind"
     );
+    assert!(
+        kinds.iter().any(|v| v == "payroll_payment"),
+        "missing payroll_payment in WalletMovementKind"
+    );
 
     // All supplier account DTO decimal fields are documented as strings.
     const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
@@ -940,6 +944,7 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "expense_id",
         "expense_doc_number",
         "payroll_profile_id",
+        "employee_name",
         "payroll_settlement_id",
         "payroll_settlement_doc_number",
         "tenders_count",
@@ -971,6 +976,7 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
         "expense_id",
         "expense_doc_number",
         "payroll_profile_id",
+        "employee_name",
         "payroll_settlement_id",
         "payroll_settlement_doc_number",
         "tenders",
@@ -1007,6 +1013,10 @@ fn operational_payments_read_api_and_wallet_movements_are_documented() {
     for field in [
         "payment_id",
         "payment_doc_number",
+        "payroll_profile_id",
+        "employee_name",
+        "payroll_settlement_id",
+        "payroll_settlement_doc_number",
         "expense_id",
         "reference_number",
     ] {
@@ -1161,6 +1171,7 @@ fn expenses_summary_path_and_schemas_are_documented() {
         "OperatingExpensesSummaryResponse",
         "ExpenseCategorySummaryResponse",
         "MerchandisePurchasesSummaryResponse",
+        "PayrollOutflowsSummaryResponse",
         "ConsolidatedOutflowsSummaryResponse",
     ] {
         assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
@@ -1172,6 +1183,7 @@ fn expenses_summary_path_and_schemas_are_documented() {
         "operating_expenses",
         "by_category",
         "merchandise_purchases",
+        "payroll",
         "consolidated",
     ] {
         assert!(
@@ -1220,8 +1232,23 @@ fn expenses_summary_path_and_schemas_are_documented() {
         );
     }
     for field in [
+        "settlement_count",
+        "accrued_total",
+        "paid_total",
+        "pending_total",
+        "overdue_total",
+        "overdue_count",
+        "unallocated_advances_total",
+    ] {
+        assert!(
+            !schemas["PayrollOutflowsSummaryResponse"]["properties"][field].is_null(),
+            "PayrollOutflowsSummaryResponse.{field} missing"
+        );
+    }
+    for field in [
         "operating_expenses_total",
         "merchandise_purchases_net_total",
+        "payroll_total",
         "total_outflows",
     ] {
         assert!(
@@ -1254,10 +1281,21 @@ fn expenses_summary_path_and_schemas_are_documented() {
             &["gross_total", "returns_total", "net_total"],
         ),
         (
+            "PayrollOutflowsSummaryResponse",
+            &[
+                "accrued_total",
+                "paid_total",
+                "pending_total",
+                "overdue_total",
+                "unallocated_advances_total",
+            ],
+        ),
+        (
             "ConsolidatedOutflowsSummaryResponse",
             &[
                 "operating_expenses_total",
                 "merchandise_purchases_net_total",
+                "payroll_total",
                 "total_outflows",
             ],
         ),
@@ -1283,6 +1321,11 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("/api/v1/payroll/profiles", &["get", "post"][..]),
         ("/api/v1/payroll/profiles/{id}", &["get", "patch"][..]),
         ("/api/v1/payroll/profiles/{id}/ledger", &["get"][..]),
+        ("/api/v1/payroll/profiles/{id}/payments", &["post"][..]),
+        ("/api/v1/payroll/settlements", &["get", "post"][..]),
+        ("/api/v1/payroll/settlements/{id}", &["get", "patch"][..]),
+        ("/api/v1/payroll/settlements/{id}/payments", &["post"][..]),
+        ("/api/v1/payroll/settlements/{id}/void", &["post"][..]),
     ] {
         let entry = paths
             .get(path)
@@ -1306,6 +1349,61 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         schemas["PayFrequency"]["enum"],
         json!(["monthly", "biweekly", "weekly", "daily"])
     );
+    assert_eq!(
+        schemas["PayrollSettlementStatus"]["enum"],
+        json!(["pending", "partial", "paid", "voided"])
+    );
+    for schema_name in [
+        "PayrollSettlementListResponse",
+        "PayrollSettlementListItemResponse",
+        "UpdatePayrollSettlementRequest",
+        "RecordPayrollProfilePaymentRequest",
+        "PayrollProfilePaymentAllocationResponse",
+        "PayrollProfilePaymentResponse",
+        "RecordPayrollSettlementPaymentRequest",
+        "VoidPayrollSettlementRequest",
+    ] {
+        assert!(
+            !schemas[schema_name].is_null(),
+            "missing OpenAPI schema {schema_name}"
+        );
+    }
+    for field in ["items", "has_more", "next_before_id"] {
+        assert!(
+            !schemas["PayrollSettlementListResponse"]["properties"][field].is_null(),
+            "PayrollSettlementListResponse.{field} missing"
+        );
+    }
+    for field in [
+        "id",
+        "doc_number",
+        "payroll_profile_id",
+        "user_id",
+        "username",
+        "display_name",
+        "period_start",
+        "period_end",
+        "settlement_date",
+        "due_date",
+        "base_amount",
+        "additions_total",
+        "deductions_total",
+        "net_total",
+        "paid_total",
+        "outstanding_total",
+        "is_voided",
+        "status",
+        "is_overdue",
+        "note",
+        "operator",
+        "created_at",
+        "updated_at",
+    ] {
+        assert!(
+            !schemas["PayrollSettlementListItemResponse"]["properties"][field].is_null(),
+            "PayrollSettlementListItemResponse.{field} missing"
+        );
+    }
 
     const DECIMAL_FIELDS: &[(&str, &[&str])] = &[
         (
@@ -1346,6 +1444,46 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
         ("PayrollLedgerEntryResponse", &["debit", "credit"]),
         ("CreatePayrollProfileRequest", &["base_salary"]),
         ("UpdatePayrollProfileRequest", &["base_salary"]),
+        ("CreatePayrollSettlementRequest", &["base_amount"]),
+        ("CreatePayrollSettlementItemRequest", &["amount"]),
+        ("PayrollSettlementTenderRequest", &["amount"]),
+        ("PayrollProfilePaymentAllocationResponse", &["amount"]),
+        (
+            "PayrollProfilePaymentResponse",
+            &[
+                "applied_total",
+                "unallocated_total",
+                "payable_balance",
+                "advance_credit",
+                "net_balance",
+            ],
+        ),
+        ("PayrollSettlementItemResponse", &["amount"]),
+        ("PayrollSettlementTenderResponse", &["amount"]),
+        ("PayrollSettlementPaymentResponse", &["total"]),
+        ("PayrollSettlementAllocationResponse", &["amount"]),
+        (
+            "PayrollSettlementResponse",
+            &[
+                "base_amount",
+                "additions_total",
+                "deductions_total",
+                "net_total",
+                "paid_total",
+                "outstanding_total",
+            ],
+        ),
+        (
+            "PayrollSettlementListItemResponse",
+            &[
+                "base_amount",
+                "additions_total",
+                "deductions_total",
+                "net_total",
+                "paid_total",
+                "outstanding_total",
+            ],
+        ),
     ];
 
     for (schema_name, fields) in DECIMAL_FIELDS {

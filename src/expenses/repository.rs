@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::model::{
     Expense, ExpenseCategory, ExpenseCategorySummary, ExpenseDocumentType, ExpensePayment,
     ExpensePaymentTender, ExpenseStatus, ExpensesSummary, MerchandisePurchasesSummary,
-    OperatingExpensesSummary,
+    OperatingExpensesSummary, PayrollOutflowsSummary,
 };
 use crate::auth::ActorRef;
 use crate::db::violated_constraint;
@@ -1508,9 +1508,20 @@ struct MerchandisePurchaseTotals {
     returns_total: Decimal,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct PayrollOutflowTotals {
+    settlement_count: i64,
+    accrued_total: Decimal,
+    paid_total: Decimal,
+    pending_total: Decimal,
+    overdue_total: Decimal,
+    overdue_count: i64,
+}
+
 /// Read the consolidated outflows summary from one repeatable-read snapshot:
-/// operating expenses by category (voided excluded) plus completed merchandise
-/// purchases net of non-reversed returns.
+/// operating expenses by category (voided excluded), completed merchandise
+/// purchases net of non-reversed returns, and non-voided payroll settlements
+/// in the requested window plus current unallocated payroll advance credit.
 pub async fn get_expenses_summary(
     pool: &PgPool,
     date_from: Option<NaiveDate>,
@@ -1594,6 +1605,47 @@ pub async fn get_expenses_summary(
     .fetch_one(&mut *tx)
     .await?;
 
+    let payroll_totals = sqlx::query_as!(
+        PayrollOutflowTotals,
+        r#"
+        SELECT COUNT(*) AS "settlement_count!: i64",
+               COALESCE(SUM(ps.net_total), 0) AS "accrued_total!: Decimal",
+               COALESCE(SUM(b.paid_total), 0) AS "paid_total!: Decimal",
+               COALESCE(SUM(b.outstanding_total), 0) AS "pending_total!: Decimal",
+               COALESCE(SUM(CASE
+                   WHEN ps.due_date IS NOT NULL
+                    AND ps.due_date < $3::date
+                    AND b.outstanding_total > 0
+                   THEN b.outstanding_total
+                   ELSE 0
+               END), 0) AS "overdue_total!: Decimal",
+               COUNT(*) FILTER (
+                   WHERE ps.due_date IS NOT NULL
+                     AND ps.due_date < $3::date
+                     AND b.outstanding_total > 0
+               ) AS "overdue_count!: i64"
+        FROM payroll_settlements ps
+        JOIN ledger_payroll_settlement_balances b ON b.settlement_id = ps.id
+        WHERE NOT b.is_voided
+          AND ($1::date IS NULL OR ps.settlement_date >= $1::date)
+          AND ($2::date IS NULL OR ps.settlement_date <= $2::date)
+        "#,
+        date_from,
+        date_to,
+        business_today
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let unallocated_advances_total = sqlx::query_scalar!(
+        r#"
+        SELECT COALESCE(SUM(advance_credit), 0) AS "unallocated_advances_total!: Decimal"
+        FROM ledger_employee_balances
+        "#
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
     tx.commit().await?;
 
     let mut operating_expenses = OperatingExpensesSummary {
@@ -1621,6 +1673,15 @@ pub async fn get_expenses_summary(
             gross_total: totals.gross_total,
             returns_total: totals.returns_total,
             net_total: totals.gross_total - totals.returns_total,
+        },
+        payroll: PayrollOutflowsSummary {
+            settlement_count: payroll_totals.settlement_count,
+            accrued_total: payroll_totals.accrued_total,
+            paid_total: payroll_totals.paid_total,
+            pending_total: payroll_totals.pending_total,
+            overdue_total: payroll_totals.overdue_total,
+            overdue_count: payroll_totals.overdue_count,
+            unallocated_advances_total,
         },
     })
 }

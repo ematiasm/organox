@@ -292,6 +292,7 @@ export const es = {
 			purchaseRefund: 'Devolución de compra',
 			supplierAccountPayment: 'Pago de cuenta de proveedor',
 			supplierCreditRefund: 'Devolución de crédito de proveedor',
+			payrollPayment: 'Pago a empleado',
 			expense: 'Gasto',
 			adjustmentIn: 'Ajuste de entrada',
 			adjustmentOut: 'Ajuste de salida',

@@ -74,6 +74,7 @@
 		| 'purchase_refund'
 		| 'supplier_account_payment'
 		| 'supplier_account_refund'
+		| 'payroll_payment'
 		| 'expense'
 		| 'reversal_in'
 		| 'reversal_out'
@@ -93,6 +94,7 @@
 		purchase_refund: 'enums.walletMovementKind.purchaseRefund',
 		supplier_account_payment: 'enums.walletMovementKind.supplierAccountPayment',
 		supplier_account_refund: 'enums.walletMovementKind.supplierCreditRefund',
+		payroll_payment: 'enums.walletMovementKind.payrollPayment',
 		expense: 'enums.walletMovementKind.expense',
 		adjustment_in: 'enums.walletMovementKind.adjustmentIn',
 		adjustment_out: 'enums.walletMovementKind.adjustmentOut',

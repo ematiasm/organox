@@ -42,6 +42,9 @@ pub enum PaymentsError {
     #[error("the counterparty account is busy, retry")]
     AccountBusy,
 
+    #[error("only owners can reverse employee payments")]
+    PayrollAccessRequired,
+
     #[error("{0}")]
     PaymentNotReversible(&'static str),
 
@@ -92,6 +95,7 @@ impl From<PaymentReversalError> for PaymentsError {
                 PaymentsError::PaymentNotReversible(msg)
             }
             PaymentReversalError::AccountBusy => PaymentsError::AccountBusy,
+            PaymentReversalError::PayrollAccessRequired => PaymentsError::PayrollAccessRequired,
             PaymentReversalError::AlreadyReversed => PaymentsError::AlreadyReversed,
             PaymentReversalError::IdempotencyConflict => PaymentsError::IdempotencyConflict,
             PaymentReversalError::DownstreamCreditRefundActive => {
@@ -136,6 +140,7 @@ pub struct ReversePaymentInput {
     pub reason: String,
     pub idempotency_key: Option<String>,
     pub actor_id: Uuid,
+    pub can_manage_payroll: bool,
 }
 
 fn clean_name(raw: &str) -> Result<String, PaymentsError> {
@@ -237,6 +242,18 @@ pub async fn list_movements(
     limit: i64,
     before_id: Option<Uuid>,
 ) -> Result<Vec<WalletMovement>, PaymentsError> {
+    list_movements_for_viewer(pool, wallet_id, limit, before_id, false).await
+}
+
+/// List wallet movements for a viewer with payroll visibility derived from
+/// `can_manage_payroll`.
+pub async fn list_movements_for_viewer(
+    pool: &sqlx::PgPool,
+    wallet_id: Uuid,
+    limit: i64,
+    before_id: Option<Uuid>,
+    can_manage_payroll: bool,
+) -> Result<Vec<WalletMovement>, PaymentsError> {
     // Proving the wallet exists first turns a typo in the id into a 404 instead
     // of an empty list that looks like "no movements yet". A primary-key probe
     // costs one index lookup instead of summing the whole ledger via get_wallet.
@@ -244,21 +261,23 @@ pub async fn list_movements(
     if !repository::wallet_exists(pool, wallet_id).await? {
         return Err(PaymentsError::WalletNotFound);
     }
-    Ok(repository::list_movements(pool, wallet_id, limit, before_id).await?)
+    Ok(repository::list_movements(pool, wallet_id, limit, before_id, can_manage_payroll).await?)
 }
 
 pub async fn list_operational_payments(
     pool: &sqlx::PgPool,
     filter: &OperationalPaymentsFilter,
+    can_manage_payroll: bool,
 ) -> Result<OperationalPaymentsPage, PaymentsError> {
-    Ok(operational_reads::list_operational_payments(pool, filter).await?)
+    Ok(operational_reads::list_operational_payments(pool, filter, can_manage_payroll).await?)
 }
 
 pub async fn get_operational_payment(
     pool: &sqlx::PgPool,
     id: Uuid,
+    can_manage_payroll: bool,
 ) -> Result<OperationalPaymentDetail, PaymentsError> {
-    operational_reads::get_operational_payment(pool, id)
+    operational_reads::get_operational_payment(pool, id, can_manage_payroll)
         .await?
         .ok_or(PaymentsError::PaymentNotFound)
 }
@@ -271,6 +290,7 @@ pub async fn reverse_operational_payment(
     id: Uuid,
     input: ReversePaymentInput,
 ) -> Result<OperationalPaymentDetail, PaymentsError> {
+    reversals::ensure_payment_reversal_allowed(pool, id, input.can_manage_payroll).await?;
     let reason = normalize_reversal_reason(&input.reason)
         .map_err(|err| PaymentsError::Validation(err.to_string()))?;
     let idempotency_key =
@@ -283,10 +303,15 @@ pub async fn reverse_operational_payment(
             )),
         })?;
 
-    Ok(
-        reversals::reverse_operational_payment(pool, id, &reason, idempotency_key, input.actor_id)
-            .await?,
+    Ok(reversals::reverse_operational_payment(
+        pool,
+        id,
+        &reason,
+        idempotency_key,
+        input.actor_id,
+        input.can_manage_payroll,
     )
+    .await?)
 }
 
 /// Record money moving by hand as an adjustment for a mistake.

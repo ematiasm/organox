@@ -338,6 +338,72 @@ fn find_category_row<'a>(summary: &'a Value, category_name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing category row {category_name}: {summary}"))
 }
 
+async fn seed_payroll_profile(pool: &PgPool, cookie: &str, username: &str) -> Uuid {
+    let (user_id, _) = seed_user_with_password(pool, username, Role::Manager).await;
+    create_resource(
+        pool,
+        cookie,
+        "/api/v1/payroll/profiles",
+        json!({
+            "user_id": user_id,
+            "pay_frequency": "monthly",
+            "base_salary": "1000.00",
+        }),
+    )
+    .await
+}
+
+async fn post_payroll_settlement(pool: &PgPool, cookie: &str, body: Value) -> Value {
+    let (status, _, created) = send(
+        pool,
+        "POST",
+        "/api/v1/payroll/settlements",
+        Some(cookie),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create settlement: {created}");
+    created
+}
+
+fn payroll_settlement_body(
+    profile_id: Uuid,
+    settlement_date: &str,
+    due_date: Option<&str>,
+    base_amount: &str,
+) -> Value {
+    json!({
+        "payroll_profile_id": profile_id,
+        "period_start": settlement_date,
+        "period_end": settlement_date,
+        "settlement_date": settlement_date,
+        "due_date": due_date,
+        "base_amount": base_amount,
+        "apply_advances": false,
+    })
+}
+
+async fn post_payroll_advance(
+    pool: &PgPool,
+    cookie: &str,
+    profile_id: Uuid,
+    method_id: Uuid,
+    amount: &str,
+) -> Value {
+    let (status, _, created) = send(
+        pool,
+        "POST",
+        &format!("/api/v1/payroll/profiles/{profile_id}/payments"),
+        Some(cookie),
+        Some(json!({
+            "tenders": [{ "payment_method_id": method_id, "amount": amount }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "advance: {created}");
+    created
+}
+
 #[sqlx::test]
 async fn existing_customer_receipt_payment_still_roundtrips_with_null_expense_link(pool: PgPool) {
     let (owner, _) = owner_and_manager(&pool).await;
@@ -2474,10 +2540,23 @@ async fn expenses_summary_empty_database_and_empty_range_return_zeroes(pool: PgP
             })
         );
         assert_eq!(
+            summary["payroll"],
+            json!({
+                "settlement_count": 0,
+                "accrued_total": "0.00",
+                "paid_total": "0.00",
+                "pending_total": "0.00",
+                "overdue_total": "0.00",
+                "overdue_count": 0,
+                "unallocated_advances_total": "0.00",
+            })
+        );
+        assert_eq!(
             summary["consolidated"],
             json!({
                 "operating_expenses_total": "0.00",
                 "merchandise_purchases_net_total": "0.00",
+                "payroll_total": "0.00",
                 "total_outflows": "0.00",
             })
         );
@@ -2755,6 +2834,7 @@ async fn expenses_summary_aggregates_operating_expenses_by_category(pool: PgPool
         json!({
             "operating_expenses_total": "560.00",
             "merchandise_purchases_net_total": "0.00",
+            "payroll_total": "0.00",
             "total_outflows": "560.00",
         })
     );
@@ -2836,6 +2916,7 @@ async fn expenses_summary_aggregates_net_merchandise_purchases_and_returns(pool:
         json!({
             "operating_expenses_total": "0.00",
             "merchandise_purchases_net_total": "125.00",
+            "payroll_total": "0.00",
             "total_outflows": "125.00",
         })
     );
@@ -2980,6 +3061,7 @@ async fn expenses_summary_consolidates_operating_expenses_and_merchandise_purcha
         json!({
             "operating_expenses_total": "100.00",
             "merchandise_purchases_net_total": "50.00",
+            "payroll_total": "0.00",
             "total_outflows": "150.00",
         })
     );
@@ -3101,6 +3183,7 @@ async fn summary_single_day_window_is_inclusive_on_both_ends(pool: PgPool) {
         json!({
             "operating_expenses_total": "40.00",
             "merchandise_purchases_net_total": "60.00",
+            "payroll_total": "0.00",
             "total_outflows": "100.00",
         })
     );
@@ -3289,4 +3372,657 @@ async fn summary_manager_forbidden_before_date_validation(pool: PgPool) {
     let (status, content_type, _) = send(&pool, "GET", uri, Some(&owner), None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(content_type.starts_with("application/problem+json"));
+}
+
+// --- T5: Payroll in Consolidated Outflows Summary (S5, S6) --------------
+
+#[sqlx::test]
+async fn expenses_summary_payroll_filters_by_settlement_date_and_keeps_current_advances(
+    pool: PgPool,
+) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.dates").await;
+    let wallet = create_wallet(&pool, &owner, "Payroll Dates Cashbox").await;
+    let method = create_method(&pool, &owner, "Payroll Dates Cash", wallet).await;
+
+    for (date, total) in [
+        ("2026-03-31", "40.00"),
+        ("2026-04-01", "10.00"),
+        ("2026-04-30", "20.00"),
+        ("2026-05-01", "80.00"),
+    ] {
+        post_payroll_settlement(
+            &pool,
+            &owner,
+            payroll_settlement_body(profile_id, date, None, total),
+        )
+        .await;
+    }
+    post_payroll_advance(&pool, &owner, profile_id, method, "55.50").await;
+
+    let (status, _, april) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-04-01&date_to=2026-04-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "April summary: {april}");
+    assert_eq!(
+        april["payroll"],
+        json!({
+            "settlement_count": 2,
+            "accrued_total": "30.00",
+            "paid_total": "0.00",
+            "pending_total": "30.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+            "unallocated_advances_total": "55.50",
+        })
+    );
+    assert_eq!(april["consolidated"]["payroll_total"], "30.00");
+
+    let (status, _, open_start) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-04-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "open start: {open_start}");
+    assert_eq!(
+        open_start["payroll"],
+        json!({
+            "settlement_count": 3,
+            "accrued_total": "110.00",
+            "paid_total": "0.00",
+            "pending_total": "110.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+            "unallocated_advances_total": "55.50",
+        })
+    );
+
+    let (status, _, open_end) =
+        get_json(&pool, &owner, "/api/v1/expenses/summary?date_to=2026-04-30").await;
+    assert_eq!(status, StatusCode::OK, "open end: {open_end}");
+    assert_eq!(
+        open_end["payroll"],
+        json!({
+            "settlement_count": 3,
+            "accrued_total": "70.00",
+            "paid_total": "0.00",
+            "pending_total": "70.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+            "unallocated_advances_total": "55.50",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn expenses_summary_payroll_excludes_voided_and_releases_cash_to_advance_credit(
+    pool: PgPool,
+) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.voided").await;
+    let wallet = create_wallet(&pool, &owner, "Payroll Void Cashbox").await;
+    let method = create_method(&pool, &owner, "Payroll Void Cash", wallet).await;
+    let today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let fmt = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
+    let settlement_date = fmt(today - Duration::days(30));
+    let active_due = fmt(today + Duration::days(5));
+    let past_due = fmt(today - Duration::days(10));
+
+    post_payroll_advance(&pool, &owner, profile_id, method, "100.00").await;
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, &settlement_date, Some(&active_due), "75.00"),
+    )
+    .await;
+
+    let mut void_payload =
+        payroll_settlement_body(profile_id, &settlement_date, Some(&past_due), "250.00");
+    void_payload["apply_advances"] = json!(true);
+    void_payload["tenders"] = json!([{ "payment_method_id": method, "amount": "150.00" }]);
+    let voided = post_payroll_settlement(&pool, &owner, void_payload).await;
+    assert_eq!(voided["status"], "paid");
+    let voided_id = voided["id"].as_str().unwrap();
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payroll/settlements/{voided_id}/void"),
+        Some(&owner),
+        Some(json!({ "reason": "Duplicate payroll period" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "void settlement");
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["payroll"],
+        json!({
+            "settlement_count": 1,
+            "accrued_total": "75.00",
+            "paid_total": "0.00",
+            "pending_total": "75.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+            "unallocated_advances_total": "250.00",
+        })
+    );
+    assert_eq!(summary["consolidated"]["payroll_total"], "75.00");
+}
+
+#[sqlx::test]
+async fn expenses_summary_payroll_overdue_uses_business_today_and_excludes_paid_or_undated(
+    pool: PgPool,
+) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.overdue").await;
+    let wallet = create_wallet(&pool, &owner, "Payroll Overdue Cashbox").await;
+    let method = create_method(&pool, &owner, "Payroll Overdue Cash", wallet).await;
+    let today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let fmt = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
+    let settlement_date = fmt(today - Duration::days(30));
+    let yesterday = fmt(today - Duration::days(1));
+    let today_str = fmt(today);
+
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, &settlement_date, Some(&yesterday), "100.00"),
+    )
+    .await;
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, &settlement_date, Some(&today_str), "50.00"),
+    )
+    .await;
+    let mut paid_payload =
+        payroll_settlement_body(profile_id, &settlement_date, Some(&yesterday), "80.00");
+    paid_payload["tenders"] = json!([{ "payment_method_id": method, "amount": "80.00" }]);
+    let paid = post_payroll_settlement(&pool, &owner, paid_payload).await;
+    assert_eq!(paid["status"], "paid");
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, &settlement_date, None, "30.00"),
+    )
+    .await;
+
+    let (status, _, summary) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["payroll"],
+        json!({
+            "settlement_count": 4,
+            "accrued_total": "260.00",
+            "paid_total": "80.00",
+            "pending_total": "180.00",
+            "overdue_total": "100.00",
+            "overdue_count": 1,
+            "unallocated_advances_total": "0.00",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn expenses_summary_payroll_tracks_unallocated_advances_across_apply_and_reversal(
+    pool: PgPool,
+) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.advances").await;
+    let wallet = create_wallet(&pool, &owner, "Payroll Advance Cashbox").await;
+    let method = create_method(&pool, &owner, "Payroll Advance Cash", wallet).await;
+    let settlement = post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, "2026-06-15", None, "200.00"),
+    )
+    .await;
+    let settlement_id = settlement["id"].as_str().unwrap();
+
+    let advance = post_payroll_advance(&pool, &owner, profile_id, method, "150.00").await;
+    let advance_id = advance["payment"]["id"].as_str().unwrap().to_string();
+    let (status, _, after_advance) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "after advance: {after_advance}");
+    assert_eq!(
+        after_advance["payroll"]["unallocated_advances_total"],
+        "150.00"
+    );
+    assert_eq!(after_advance["payroll"]["paid_total"], "0.00");
+    assert_eq!(after_advance["payroll"]["pending_total"], "200.00");
+
+    let (status, _, applied) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payroll/settlements/{settlement_id}/payments"),
+        Some(&owner),
+        Some(json!({ "apply_advances": true })),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "apply advances: {applied}"
+    );
+    let (status, _, after_apply) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "after apply: {after_apply}");
+    assert_eq!(after_apply["payroll"]["unallocated_advances_total"], "0.00");
+    assert_eq!(after_apply["payroll"]["paid_total"], "150.00");
+    assert_eq!(after_apply["payroll"]["pending_total"], "50.00");
+
+    let (status, _, reversed) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payments/{advance_id}/reverse"),
+        Some(&owner),
+        Some(json!({ "reason": "Duplicate advance" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse advance: {reversed}");
+    let (status, _, after_reversal) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "after reversal: {after_reversal}");
+    assert_eq!(
+        after_reversal["payroll"]["unallocated_advances_total"],
+        "0.00"
+    );
+    assert_eq!(after_reversal["payroll"]["paid_total"], "0.00");
+    assert_eq!(after_reversal["payroll"]["pending_total"], "200.00");
+
+    let second_advance = post_payroll_advance(&pool, &owner, profile_id, method, "80.00").await;
+    let second_id = second_advance["payment"]["id"].as_str().unwrap();
+    let (status, _, second_open) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "second advance: {second_open}");
+    assert_eq!(
+        second_open["payroll"]["unallocated_advances_total"],
+        "80.00"
+    );
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payments/{second_id}/reverse"),
+        Some(&owner),
+        Some(json!({ "reason": "Wrong advance" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse second advance");
+    let (status, _, second_reversed) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "second reversed: {second_reversed}");
+    assert_eq!(
+        second_reversed["payroll"]["unallocated_advances_total"],
+        "0.00"
+    );
+}
+
+#[sqlx::test]
+async fn expenses_summary_consolidates_payroll_into_total_outflows(pool: PgPool) {
+    let (owner_id, owner, _) = owner_identity_and_manager(&pool).await;
+    let supplier = seed_purchase_supplier(&pool, "Payroll Consolidated Supplier").await;
+    let product = seed_product(&pool, "Payroll Consolidated Product").await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.consolidated").await;
+
+    post_expense_created(
+        &pool,
+        &owner,
+        summary_expense_body(UTILITIES, "100.00", "2026-06-10", None, vec![]),
+    )
+    .await;
+    let purchase = complete_purchase_on(
+        &pool,
+        owner_id,
+        supplier,
+        product,
+        dec!(8),
+        dec!(10.00),
+        NaiveDate::from_ymd_opt(2026, 6, 10).unwrap(),
+    )
+    .await;
+    create_purchase_return(&pool, owner_id, purchase, product, dec!(3)).await;
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, "2026-06-10", None, "220.50"),
+    )
+    .await;
+
+    let (status, _, summary) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-06-01&date_to=2026-06-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "summary: {summary}");
+    assert_eq!(
+        summary["payroll"],
+        json!({
+            "settlement_count": 1,
+            "accrued_total": "220.50",
+            "paid_total": "0.00",
+            "pending_total": "220.50",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+            "unallocated_advances_total": "0.00",
+        })
+    );
+    assert_eq!(
+        summary["consolidated"]["payroll_total"],
+        summary["payroll"]["accrued_total"]
+    );
+    assert_eq!(
+        summary["consolidated"],
+        json!({
+            "operating_expenses_total": "100.00",
+            "merchandise_purchases_net_total": "50.00",
+            "payroll_total": "220.50",
+            "total_outflows": "370.50",
+        })
+    );
+}
+
+#[sqlx::test]
+async fn summary_manager_forbidden_with_payroll_data_present(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.rbac").await;
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, "2026-06-20", None, "120.00"),
+    )
+    .await;
+
+    let uri = "/api/v1/expenses/summary";
+    let (status, content_type, _) = send(&pool, "GET", uri, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, content_type, _) = send(&pool, "GET", uri, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, _, summary) = get_json(&pool, &owner, uri).await;
+    assert_eq!(status, StatusCode::OK, "owner summary: {summary}");
+    assert_eq!(summary["payroll"]["accrued_total"], "120.00");
+}
+
+// --- Independent verifier T5 probes (S5, S6) ----------------------------
+
+async fn verifier_t5_data_fingerprint(pool: &PgPool) -> String {
+    sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(md5(string_agg(t, '|' ORDER BY t)), 'empty')
+        FROM (
+            SELECT 'ps:' || id::text || ':' || net_total::text || ':' || COALESCE(note, '') AS t
+            FROM payroll_settlements
+            UNION ALL
+            SELECT 'je:' || id::text || ':' || entry_type::text || ':' || COALESCE(reverses_entry_id::text, '')
+            FROM journal_entries
+            UNION ALL
+            SELECT 'jl:' || id::text || ':' || debit::text || ':' || credit::text
+            FROM journal_lines
+            UNION ALL
+            SELECT 'pay:' || id::text || ':' || total::text || ':' || kind::text
+            FROM payments
+            UNION ALL
+            SELECT 'alloc:' || id::text || ':' || amount::text
+            FROM ledger_allocations
+        ) rows
+        "#,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn verifier_t5_partial_overdue_contributes_outstanding_and_reversal_reopens(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.probe.partial").await;
+    let wallet = create_wallet(&pool, &owner, "Probe Partial Cashbox").await;
+    let method = create_method(&pool, &owner, "Probe Partial Cash", wallet).await;
+    let today = organox::settings::repository::business_today(&pool)
+        .await
+        .unwrap();
+    let fmt = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
+    let settlement_date = fmt(today - Duration::days(20));
+    let due_date = fmt(today - Duration::days(1));
+
+    let settlement = post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, &settlement_date, Some(&due_date), "100.00"),
+    )
+    .await;
+    let settlement_id = settlement["id"].as_str().unwrap();
+    let (status, _, paid) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payroll/settlements/{settlement_id}/payments"),
+        Some(&owner),
+        Some(json!({
+            "tenders": [{ "payment_method_id": method, "amount": "40.00" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "probe partial payment: {paid}");
+    let payment_id = paid["payments"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, _, partial) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "partial summary: {partial}");
+    assert_eq!(
+        partial["payroll"],
+        json!({
+            "settlement_count": 1,
+            "accrued_total": "100.00",
+            "paid_total": "40.00",
+            "pending_total": "60.00",
+            "overdue_total": "60.00",
+            "overdue_count": 1,
+            "unallocated_advances_total": "0.00",
+        }),
+        "partially paid overdue settlement contributes only outstanding_total"
+    );
+    assert_eq!(partial["consolidated"]["payroll_total"], "100.00");
+    assert_eq!(partial["consolidated"]["total_outflows"], "100.00");
+
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payments/{payment_id}/reverse"),
+        Some(&owner),
+        Some(json!({ "reason": "Probe settlement payment reversal" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse probe payment");
+
+    let (status, _, reopened) = get_json(&pool, &owner, "/api/v1/expenses/summary").await;
+    assert_eq!(status, StatusCode::OK, "reopened summary: {reopened}");
+    assert_eq!(
+        reopened["payroll"],
+        json!({
+            "settlement_count": 1,
+            "accrued_total": "100.00",
+            "paid_total": "0.00",
+            "pending_total": "100.00",
+            "overdue_total": "100.00",
+            "overdue_count": 1,
+            "unallocated_advances_total": "0.00",
+        }),
+        "reversing the settlement payment reopens pending and overdue"
+    );
+    assert_eq!(reopened["consolidated"]["payroll_total"], "100.00");
+    assert_eq!(reopened["consolidated"]["total_outflows"], "100.00");
+}
+
+#[sqlx::test]
+async fn verifier_t5_empty_window_keeps_advances_and_excludes_voided_overdue(pool: PgPool) {
+    let (owner, _) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.probe.window").await;
+    let wallet = create_wallet(&pool, &owner, "Probe Window Cashbox").await;
+    let method = create_method(&pool, &owner, "Probe Window Cash", wallet).await;
+
+    post_payroll_advance(&pool, &owner, profile_id, method, "75.25").await;
+
+    let mut void_payload =
+        payroll_settlement_body(profile_id, "2020-01-01", Some("2020-01-02"), "10.00");
+    void_payload["tenders"] = json!([{ "payment_method_id": method, "amount": "10.00" }]);
+    let voided = post_payroll_settlement(&pool, &owner, void_payload).await;
+    assert_eq!(voided["status"], "paid");
+    let voided_id = voided["id"].as_str().unwrap();
+    let (status, _, _) = send(
+        &pool,
+        "POST",
+        &format!("/api/v1/payroll/settlements/{voided_id}/void"),
+        Some(&owner),
+        Some(json!({ "reason": "Probe void excluded from overdue" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "void probe settlement");
+
+    let (status, _, only_voided) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2020-01-01&date_to=2020-01-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "empty window: {only_voided}");
+    assert_eq!(
+        only_voided["payroll"],
+        json!({
+            "settlement_count": 0,
+            "accrued_total": "0.00",
+            "paid_total": "0.00",
+            "pending_total": "0.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+            "unallocated_advances_total": "85.25",
+        }),
+        "voided settlement excluded while released cash stays in current advances"
+    );
+    assert_eq!(
+        only_voided["consolidated"],
+        json!({
+            "operating_expenses_total": "0.00",
+            "merchandise_purchases_net_total": "0.00",
+            "payroll_total": "0.00",
+            "total_outflows": "0.00",
+        })
+    );
+
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, "2020-01-01", Some("2020-01-02"), "20.00"),
+    )
+    .await;
+
+    let (status, _, boundary) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2020-01-01&date_to=2020-01-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "boundary window: {boundary}");
+    assert_eq!(
+        boundary["payroll"],
+        json!({
+            "settlement_count": 1,
+            "accrued_total": "20.00",
+            "paid_total": "0.00",
+            "pending_total": "20.00",
+            "overdue_total": "20.00",
+            "overdue_count": 1,
+            "unallocated_advances_total": "85.25",
+        }),
+        "single-day window is inclusive and past-due settlement is overdue"
+    );
+    assert_eq!(boundary["consolidated"]["payroll_total"], "20.00");
+    assert_eq!(boundary["consolidated"]["total_outflows"], "20.00");
+
+    let (status, _, outside) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2019-12-31&date_to=2019-12-31",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "outside window: {outside}");
+    assert_eq!(
+        outside["payroll"],
+        json!({
+            "settlement_count": 0,
+            "accrued_total": "0.00",
+            "paid_total": "0.00",
+            "pending_total": "0.00",
+            "overdue_total": "0.00",
+            "overdue_count": 0,
+            "unallocated_advances_total": "85.25",
+        })
+    );
+    assert_eq!(outside["consolidated"]["total_outflows"], "0.00");
+}
+
+#[sqlx::test]
+async fn verifier_t5_rbac_and_rejected_requests_leave_payroll_data_untouched(pool: PgPool) {
+    let (owner, manager) = owner_and_manager(&pool).await;
+    let profile_id = seed_payroll_profile(&pool, &owner, "payroll.secret.employee").await;
+    post_payroll_settlement(
+        &pool,
+        &owner,
+        payroll_settlement_body(profile_id, "2026-06-20", Some("2026-06-21"), "123.45"),
+    )
+    .await;
+
+    let before = verifier_t5_data_fingerprint(&pool).await;
+    let uri = "/api/v1/expenses/summary";
+
+    let (status, ct, unauth) = send(&pool, "GET", uri, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(ct.starts_with("application/problem+json"));
+    let unauth_text = unauth.to_string();
+    assert!(
+        !unauth_text.contains("123.45"),
+        "401 leaks payroll amount: {unauth_text}"
+    );
+    assert!(
+        !unauth_text.contains("payroll.secret.employee"),
+        "401 leaks employee: {unauth_text}"
+    );
+
+    let (status, ct, forbidden) = send(&pool, "GET", uri, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(ct.starts_with("application/problem+json"));
+    let forbidden_text = forbidden.to_string();
+    assert!(
+        !forbidden_text.contains("123.45"),
+        "403 leaks payroll amount: {forbidden_text}"
+    );
+    assert!(
+        !forbidden_text.contains("payroll.secret.employee"),
+        "403 leaks employee: {forbidden_text}"
+    );
+
+    let (status, ct, invalid) = get_json(
+        &pool,
+        &owner,
+        "/api/v1/expenses/summary?date_from=2026-06-30&date_to=2026-06-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(ct.starts_with("application/problem+json"));
+    assert_eq!(invalid["detail"], "date_from cannot be after date_to");
+
+    let after = verifier_t5_data_fingerprint(&pool).await;
+    assert_eq!(
+        before, after,
+        "rejected summary requests must not mutate data"
+    );
+
+    let (status, _, summary) = get_json(&pool, &owner, uri).await;
+    assert_eq!(status, StatusCode::OK, "owner summary: {summary}");
+    assert_eq!(summary["payroll"]["accrued_total"], "123.45");
 }
