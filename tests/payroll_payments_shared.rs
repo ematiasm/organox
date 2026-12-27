@@ -396,7 +396,7 @@ async fn trial_balance_is_balanced(pool: &PgPool, owner_cookie: &str) {
 
 async fn get_ok(pool: &PgPool, cookie: &str, uri: &str) -> Value {
     let (status, body) = send(pool, Method::GET, uri, Some(cookie), None).await;
-    assert_eq!(status, StatusCode::OK, "GET {uri}: {body}");
+    assert_eq!(status, StatusCode::OK, "GET request failed: {body}");
     body
 }
 

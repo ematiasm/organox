@@ -70,7 +70,7 @@ async fn login(pool: &PgPool, username: &str, role: Role) -> (Uuid, String) {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "login {username}");
+    assert_eq!(resp.status(), StatusCode::OK, "login failed");
     let cookie = resp
         .headers()
         .get(header::SET_COOKIE)
@@ -1075,7 +1075,11 @@ async fn advisory_lock_contention_returns_409_without_partial_writes(pool: PgPoo
         )
         .await
         .expect("settlement lock wait must be bounded by lock_timeout");
-        assert_eq!(status, StatusCode::CONFLICT, "locked {account_id}: {body}");
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "locked account should conflict: {body}"
+        );
         assert!(content_type.starts_with("application/problem+json"));
         assert_eq!(write_counts(&pool).await, before);
         assert_eq!(wallet_balance(&pool, &owner, wallet_id).await, "0.00");

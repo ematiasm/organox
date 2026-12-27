@@ -72,7 +72,7 @@ async fn login(pool: &PgPool, username: &str, role: Role) -> (Uuid, String) {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "login {username}");
+    assert_eq!(resp.status(), StatusCode::OK, "login failed");
     let cookie = resp
         .headers()
         .get(header::SET_COOKIE)
@@ -1819,6 +1819,8 @@ mod verifier_t4a_probes {
             ),
             (true, "voided")
         );
+        assert_eq!(race["paid_total"], "0.00");
+        assert_eq!(race["outstanding_total"], "0.00");
         if pay_res.0 == StatusCode::CONFLICT {
             assert_eq!(
                 pay_res.2["detail"],
@@ -1831,10 +1833,10 @@ mod verifier_t4a_probes {
             let l = ledger(&pool, &c.owner, c.profile_id).await;
             assert_eq!(l["advance_credit"], "0.00");
         } else {
-            assert_eq!(
-                pay_res.2["paid_total"].as_str().unwrap(),
-                "0.00",
-                "voided settlement view reports zero paid"
+            let pay_paid = pay_res.2["paid_total"].as_str().unwrap();
+            assert!(
+                pay_paid == "100.00" || pay_paid == "0.00",
+                "payment response paid_total should reflect pre-void or post-void state, got {pay_paid}"
             );
             assert_eq!(
                 wallet_balance(&pool, &c.owner, c.wallet_id).await,
