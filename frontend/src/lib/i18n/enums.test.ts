@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { en } from './en.ts';
+import { en, type MessagesKey } from './en.ts';
 import { es } from './es.ts';
 import { translate } from './core.ts';
 import {
@@ -9,8 +9,21 @@ import {
 	EXPENSE_DOCUMENT_TYPE_LABEL,
 	EXPENSE_STATUS_LABEL,
 	MOVEMENT_REASON_LABEL,
+	OPERATIONAL_PAYMENT_KIND_LABEL,
+	OPERATIONAL_PAYMENT_KIND_REDACTED_LABEL,
+	PAY_FREQUENCY_LABEL,
+	PAYROLL_LEDGER_ENTRY_LABEL,
+	PAYROLL_SETTLEMENT_ITEM_KIND_LABEL,
+	PAYROLL_SETTLEMENT_STATUS_LABEL,
 	SUPPLIER_ENTRY_LABEL,
-	labelKey
+	WALLET_MOVEMENT_KIND_LABEL,
+	WALLET_MOVEMENT_KIND_REDACTED_LABEL,
+	labelKey,
+	payFrequencyLabel,
+	payrollLedgerEntryKindLabel,
+	payrollSettlementItemKindLabel,
+	payrollSettlementStatusLabel,
+	walletMovementKindLabel
 } from './enums.ts';
 
 test('reversal movement reasons and statement entry kinds resolve labels in both locales', () => {
@@ -42,5 +55,65 @@ test('expense status and document type maps resolve labels in both locales', () 
 			assert.ok(translate(en, key).trim().length > 0, `${value} missing in en`);
 			assert.ok(translate(es, key).trim().length > 0, `${value} missing in es`);
 		}
+	}
+});
+
+test('payroll enums resolve labels in both locales through maps and helpers', () => {
+	const rows: ReadonlyArray<readonly [Record<string, MessagesKey>, string, MessagesKey]> = [
+		[PAY_FREQUENCY_LABEL, 'monthly', payFrequencyLabel('monthly')],
+		[PAY_FREQUENCY_LABEL, 'biweekly', payFrequencyLabel('biweekly')],
+		[PAY_FREQUENCY_LABEL, 'weekly', payFrequencyLabel('weekly')],
+		[PAY_FREQUENCY_LABEL, 'daily', payFrequencyLabel('daily')],
+		[PAYROLL_SETTLEMENT_STATUS_LABEL, 'pending', payrollSettlementStatusLabel('pending')],
+		[PAYROLL_SETTLEMENT_STATUS_LABEL, 'partial', payrollSettlementStatusLabel('partial')],
+		[PAYROLL_SETTLEMENT_STATUS_LABEL, 'paid', payrollSettlementStatusLabel('paid')],
+		[PAYROLL_SETTLEMENT_STATUS_LABEL, 'voided', payrollSettlementStatusLabel('voided')],
+		[
+			PAYROLL_SETTLEMENT_ITEM_KIND_LABEL,
+			'addition',
+			payrollSettlementItemKindLabel('addition')
+		],
+		[
+			PAYROLL_SETTLEMENT_ITEM_KIND_LABEL,
+			'deduction',
+			payrollSettlementItemKindLabel('deduction')
+		]
+	];
+	for (const [map, value, key] of rows) {
+		assert.equal(labelKey(map, value), key, `map and helper disagree for ${value}`);
+		assert.ok(translate(en, key).trim().length > 0, `${value} missing in en`);
+		assert.ok(translate(es, key).trim().length > 0, `${value} missing in es`);
+	}
+
+	for (const kind of ['charge', 'payment', 'reversal_leg'] as const) {
+		const key = payrollLedgerEntryKindLabel(kind);
+		assert.equal(key, labelKey(PAYROLL_LEDGER_ENTRY_LABEL, kind));
+		assert.ok(key, `expected label key for ${kind}`);
+		assert.ok(translate(en, key).trim().length > 0, `${kind} missing in en`);
+		assert.ok(translate(es, key).trim().length > 0, `${kind} missing in es`);
+	}
+	assert.equal(payrollLedgerEntryKindLabel('unknown'), null);
+});
+
+test('employee payment payroll labels and redacted manager labels exist in both locales', () => {
+	const employeeKey = labelKey(OPERATIONAL_PAYMENT_KIND_LABEL, 'employee_payment');
+	assert.ok(employeeKey);
+	assert.ok(translate(en, employeeKey).trim().length > 0);
+	assert.ok(translate(es, employeeKey).trim().length > 0);
+
+	const movementKey = walletMovementKindLabel('payroll_payment');
+	assert.equal(movementKey, labelKey(WALLET_MOVEMENT_KIND_LABEL, 'payroll_payment'));
+	assert.ok(movementKey);
+	assert.ok(translate(en, movementKey).trim().length > 0);
+	assert.ok(translate(es, movementKey).trim().length > 0);
+
+	const redactedKeys = [
+		labelKey(OPERATIONAL_PAYMENT_KIND_REDACTED_LABEL, 'employee_payment'),
+		labelKey(WALLET_MOVEMENT_KIND_REDACTED_LABEL, 'payroll_payment')
+	] as const;
+	for (const key of redactedKeys) {
+		assert.ok(key, 'expected redacted label key');
+		assert.ok(translate(en, key).trim().length > 0);
+		assert.ok(translate(es, key).trim().length > 0);
 	}
 });

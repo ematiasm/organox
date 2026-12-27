@@ -1,3 +1,4 @@
+import type { PayFrequency, PayrollSettlementItemKind, PayrollSettlementStatus } from '../api/client.ts';
 import type { MessagesKey } from './en.ts';
 
 /**
@@ -49,6 +50,33 @@ export const SUPPLIER_ENTRY_LABEL = {
 	reversal: 'enums.supplierEntry.reversal'
 } as const satisfies Record<string, MessagesKey>;
 
+/** Cash movement kinds shown on wallet ledgers and payment details. */
+export const WALLET_MOVEMENT_KIND_LABEL = {
+	sale_payment: 'enums.walletMovementKind.salePayment',
+	sale_refund: 'enums.walletMovementKind.saleRefund',
+	account_payment: 'enums.walletMovementKind.accountPayment',
+	account_payment_refund: 'enums.walletMovementKind.creditRefund',
+	purchase_payment: 'enums.walletMovementKind.purchasePayment',
+	purchase_refund: 'enums.walletMovementKind.purchaseRefund',
+	supplier_account_payment: 'enums.walletMovementKind.supplierAccountPayment',
+	supplier_account_refund: 'enums.walletMovementKind.supplierCreditRefund',
+	payroll_payment: 'enums.walletMovementKind.payrollPayment',
+	expense: 'enums.walletMovementKind.expense',
+	adjustment_in: 'enums.walletMovementKind.adjustmentIn',
+	adjustment_out: 'enums.walletMovementKind.adjustmentOut',
+	reversal_in: 'enums.walletMovementKind.reversalIn',
+	reversal_out: 'enums.walletMovementKind.reversalOut'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Neutral labels shown to managers when payroll identity is redacted. */
+export const OPERATIONAL_PAYMENT_KIND_REDACTED_LABEL = {
+	employee_payment: 'enums.operationalPaymentKind.employeePaymentRedacted'
+} as const satisfies Record<string, MessagesKey>;
+
+export const WALLET_MOVEMENT_KIND_REDACTED_LABEL = {
+	payroll_payment: 'enums.walletMovementKind.payrollPaymentRedacted'
+} as const satisfies Record<string, MessagesKey>;
+
 /** Operational payment event kinds shown in `/operations/payments`. */
 export const OPERATIONAL_PAYMENT_KIND_LABEL = {
 	sale_payment: 'enums.operationalPaymentKind.salePayment',
@@ -97,6 +125,35 @@ export const SUPPLIER_RESOLUTION_REASON_LABEL = {
 	tie: 'enums.supplierResolutionReason.tie'
 } as const satisfies Record<string, MessagesKey>;
 
+/** Payroll pay frequencies shown in the Profiles tab. */
+export const PAY_FREQUENCY_LABEL = {
+	monthly: 'enums.payFrequency.monthly',
+	biweekly: 'enums.payFrequency.biweekly',
+	weekly: 'enums.payFrequency.weekly',
+	daily: 'enums.payFrequency.daily'
+} as const satisfies Record<PayFrequency, MessagesKey>;
+
+/** Payroll settlement lifecycle statuses shown in the Settlements tab. */
+export const PAYROLL_SETTLEMENT_STATUS_LABEL = {
+	pending: 'enums.payrollSettlementStatus.pending',
+	partial: 'enums.payrollSettlementStatus.partial',
+	paid: 'enums.payrollSettlementStatus.paid',
+	voided: 'enums.payrollSettlementStatus.voided'
+} as const satisfies Record<PayrollSettlementStatus, MessagesKey>;
+
+/** Manual adjustment kinds on a payroll settlement. */
+export const PAYROLL_SETTLEMENT_ITEM_KIND_LABEL = {
+	addition: 'enums.payrollSettlementItemKind.addition',
+	deduction: 'enums.payrollSettlementItemKind.deduction'
+} as const satisfies Record<PayrollSettlementItemKind, MessagesKey>;
+
+/** Employee sub-ledger line kinds posted to `employee_ap`. */
+export const PAYROLL_LEDGER_ENTRY_LABEL = {
+	charge: 'enums.payrollLedgerEntry.accrual',
+	payment: 'enums.payrollLedgerEntry.payment',
+	reversal_leg: 'enums.payrollLedgerEntry.reversal'
+} as const satisfies Record<string, MessagesKey>;
+
 /** Expense lifecycle statuses shown in the Expenses workspace. */
 export const EXPENSE_STATUS_LABEL = {
 	pending: 'enums.expenseStatus.pending',
@@ -113,6 +170,31 @@ export const EXPENSE_DOCUMENT_TYPE_LABEL = {
 	tax_bill: 'enums.expenseDocumentType.taxBill',
 	other: 'enums.expenseDocumentType.other'
 } as const satisfies Record<string, MessagesKey>;
+
+/** The catalog key for a pay frequency. */
+export function payFrequencyLabel(value: PayFrequency): MessagesKey {
+	return PAY_FREQUENCY_LABEL[value];
+}
+
+/** The catalog key for a payroll settlement status. */
+export function payrollSettlementStatusLabel(value: PayrollSettlementStatus): MessagesKey {
+	return PAYROLL_SETTLEMENT_STATUS_LABEL[value];
+}
+
+/** The catalog key for a manual adjustment kind. */
+export function payrollSettlementItemKindLabel(value: PayrollSettlementItemKind): MessagesKey {
+	return PAYROLL_SETTLEMENT_ITEM_KIND_LABEL[value];
+}
+
+/** The catalog key for an employee ledger line kind, or `null` when absent. */
+export function payrollLedgerEntryKindLabel(lineKind: string): MessagesKey | null {
+	return labelKey(PAYROLL_LEDGER_ENTRY_LABEL, lineKind);
+}
+
+/** The catalog key for a wallet movement kind, or `null` when absent. */
+export function walletMovementKindLabel(kind: string): MessagesKey | null {
+	return labelKey(WALLET_MOVEMENT_KIND_LABEL, kind);
+}
 
 /** The label key for a wire value, or `null` when the catalog has none. */
 export function labelKey(map: Record<string, MessagesKey>, value: string): MessagesKey | null {
