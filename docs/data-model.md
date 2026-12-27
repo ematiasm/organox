@@ -8,6 +8,8 @@ sources:
   - migrations/0004_purchase_order_conversion.sql
   - migrations/0005_expenses_enum.sql
   - migrations/0006_expenses.sql
+  - migrations/0007_payroll_enum.sql
+  - migrations/0008_payroll.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
   - src/ledger/mod.rs
   - src/money.rs
@@ -19,8 +21,9 @@ sources:
   - src/supplier_accounts/service.rs
   - src/payments/service.rs
   - src/expenses/service.rs
+  - src/payroll/service.rs
   - src/auth/service.rs
-verified: ca767d5
+verified: a8318dd
 status: current
 ---
 
@@ -28,7 +31,7 @@ status: current
 
 ## How to read this document
 
-The schema is 33 tables and 3 derived balance views in one Postgres database.
+The schema is 36 tables and 5 derived balance views in one Postgres database.
 `migrations/0001_init.sql` is the single consolidated pre-production baseline
 (including `product_groups.share_price`, the composite return line-item foreign
 keys and ceiling triggers, the operational/ledger actor foreign keys, and the
@@ -43,6 +46,14 @@ kind, and `migrations/0006_expenses.sql` seeds the fifth control account
 `expenses_payable`, adds `expense_categories` and `expenses` (with sequence
 `expenses_doc_number_seq`), links expenses into `journal_entries` and
 `payments`, and adds the `ledger_expense_balances` view.
+`migrations/0007_payroll_enum.sql` adds the `employee_ap` ledger account kind
+and `payroll` journal entry type in their own enum-only migration, and
+`migrations/0008_payroll.sql` seeds the sixth control account
+`payroll_expenses`, adds `payroll_profiles`, `payroll_settlements` (with
+sequence `payroll_settlements_doc_number_seq`), and append-only
+`payroll_settlement_items`, links payroll into `journal_entries` and `payments`,
+and adds the `ledger_payroll_settlement_balances` and `ledger_employee_balances`
+views.
 
 Three mechanisms enforce financial and operational integrity at the database
 layer:
@@ -79,7 +90,11 @@ layer:
   parent order is a draft. Expense documents (`expenses`) are created
   immutable: a trigger forbids `DELETE` and rejects any update to identity or
   financial columns, allowing only `due_date`, `external_reference`, `note`,
-  and `updated_at` to change (`migrations/0006_expenses.sql`).
+  and `updated_at` to change (`migrations/0006_expenses.sql`). Payroll profiles
+  forbid `DELETE` and any change to `id`, `user_id`, `ledger_account_id`, or
+  `created_at`; payroll settlements forbid `DELETE` and allow only `due_date`,
+  `note`, and `updated_at` updates; and `payroll_settlement_items` are
+  append-only (`migrations/0008_payroll.sql`).
 
 ## Catalog and stock
 
@@ -386,6 +401,13 @@ erDiagram
     suppliers ||--o{ expenses : "tagged on"
     expenses ||--o{ journal_entries : "accrual and payments"
     expenses ||--o{ payments : "settled by"
+    users ||--o| payroll_profiles : "employs"
+    ledger_accounts ||--o| payroll_profiles : "backs 1:1"
+    payroll_profiles ||--o{ payroll_settlements : "settled by"
+    payroll_settlements ||--o{ payroll_settlement_items : "adjusts"
+    payroll_settlements ||--o{ journal_entries : "accrual"
+    payroll_profiles ||--o{ payments : "pays"
+    payroll_settlements ||--o{ payments : "paid by"
     users ||--o{ sessions : "owns"
 
     ledger_accounts {
@@ -404,6 +426,7 @@ erDiagram
         uuid credit_note_id FK
         uuid purchase_return_id FK
         uuid expense_id FK
+        uuid payroll_settlement_id FK
         uuid reverses_entry_id FK
         uuid idempotency_scope
         text idempotency_key
@@ -461,6 +484,8 @@ erDiagram
         uuid credit_note_id FK
         uuid purchase_return_id FK
         uuid expense_id FK
+        uuid payroll_profile_id FK
+        uuid payroll_settlement_id FK
         text note
         uuid created_by FK
         timestamptz created_at
@@ -501,6 +526,45 @@ erDiagram
         uuid created_by FK
         timestamptz created_at
         timestamptz updated_at
+    }
+    payroll_profiles {
+        uuid id PK
+        uuid user_id FK
+        uuid ledger_account_id FK
+        text pay_frequency
+        numeric base_salary
+        date hire_date
+        boolean is_active
+        text note
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    payroll_settlements {
+        uuid id PK
+        bigint doc_number
+        uuid payroll_profile_id FK
+        date period_start
+        date period_end
+        date settlement_date
+        date due_date
+        numeric base_amount
+        numeric additions_total
+        numeric deductions_total
+        numeric net_total
+        text note
+        text idempotency_key
+        uuid created_by FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    payroll_settlement_items {
+        uuid id PK
+        uuid payroll_settlement_id FK
+        integer position
+        text kind
+        text label
+        numeric amount
+        timestamptz created_at
     }
     users {
         uuid id PK
@@ -555,18 +619,23 @@ erDiagram
     }
 ```
 
-Five system control accounts are seeded in `ledger_accounts`: `sales_revenue`
+Six system control accounts are seeded in `ledger_accounts`: `sales_revenue`
 (`revenue`, credit normal), `purchases_cost` (`purchases`, debit normal),
 `operating_expenses` (`expense`, debit normal), and `manual_adjustments`
 (`adjustment`, credit normal) by `migrations/0001_init.sql`, plus
 `expenses_payable` (`expense_payable`, credit normal,
-`00000000-0000-4000-8000-000000000005`) by `migrations/0006_expenses.sql`. Each
+`00000000-0000-4000-8000-000000000005`) by `migrations/0006_expenses.sql`, and
+`payroll_expenses` (`expense`, debit normal,
+`00000000-0000-4000-8000-000000000006`) by `migrations/0008_payroll.sql`. Each
 account's `normal_side` must match its `kind`
-(`ledger_accounts_normal_side_matches_kind`), and only the five system kinds
-carry a non-blank unique `code` (`ledger_accounts_system_code_required`).
+(`ledger_accounts_normal_side_matches_kind`), and only the system kinds
+(`revenue`, `purchases`, `expense`, `adjustment`, `expense_payable`) carry a
+non-blank unique `code` (`ledger_accounts_system_code_required`), while entity
+kinds (`wallet`, `customer_ar`, `supplier_ap`, `employee_ap`) leave it `NULL`.
 
-Three SQL views derive live balances from the ledger with zero duplication
-(`migrations/0001_init.sql:1989-2035`, `migrations/0006_expenses.sql`):
+Five SQL views derive live balances from the ledger with zero duplication
+(`migrations/0001_init.sql:1989-2035`, `migrations/0006_expenses.sql`,
+`migrations/0008_payroll.sql`):
 - `ledger_wallet_balances` (`migrations/0001_init.sql:1989-1996`): per wallet,
   `wallet_id`, `account_id`, and
   `balance = COALESCE(SUM(debit - credit), 0)::numeric(14,2)`, so debit is
@@ -597,6 +666,21 @@ Three SQL views derive live balances from the ledger with zero duplication
   reversed; `outstanding_total` is `0` when voided and `total - paid_total`
   otherwise. List, detail, payment, void, and summary reads all consume this
   single-source view.
+- `ledger_payroll_settlement_balances` (`migrations/0008_payroll.sql`): one row
+  per payroll settlement with `settlement_id`, `payroll_profile_id`,
+  `net_total`, `paid_total`, `outstanding_total`, `is_voided`, and `status`
+  (`pending`/`partial`/`paid`/`voided`). `paid_total` sums active
+  `ledger_allocations.amount` targeting the accrual's `employee_ap` `charge`
+  line where neither the source payment entry nor the accrual entry is
+  reversed; both `paid_total` and `outstanding_total` are zero when voided.
+- `ledger_employee_balances` (`migrations/0008_payroll.sql`): one row per
+  payroll profile with `payroll_profile_id`, `user_id`, `ledger_account_id`,
+  `accrued_total` (non-reversed `charge` credits), `paid_total` (non-reversed
+  `payment` debits), `allocated_total` (active `payment -> charge` allocations
+  on the same account), `payable_balance = accrued_total - allocated_total`,
+  `advance_credit = paid_total - allocated_total`, and `net_balance =
+  accrued_total - paid_total`. Payroll list, detail, ledger, and summary reads
+  consume these single-source views.
 
 `app_settings` and `business_profile` are singletons (`id boolean PRIMARY KEY
 CHECK (id)`). `app_settings` stores the store `timezone` (validated against
@@ -638,8 +722,8 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
   `purchase_orders.created_by`, `purchase_orders.confirmed_by`,
   `purchase_orders.cancelled_by`, `credit_notes.created_by`,
   `purchase_returns.created_by`, `expenses.created_by`,
-  `stock_movements.created_by`, `journal_entries.created_by`, and
-  `payments.created_by`. Users are
+  `payroll_settlements.created_by`, `stock_movements.created_by`,
+  `journal_entries.created_by`, and `payments.created_by`. Users are
   soft-deactivated (`users.is_active`, ADR 0009), never deleted while referenced,
   so historical attribution stays verifiable. `login_attempts.username` remains
   intentionally unlinked from `users` so failed login tracking cannot enumerate
@@ -669,17 +753,22 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `purchase_return_items` | Lines of a purchase return, pinned to the returned purchase line | `id uuid PK`, `purchase_return_id`, `purchase_id`, `purchase_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_return_id, purchase_item_id)` (`migrations/0001_init.sql:1159`); composite FKs `(purchase_return_id, purchase_id) -> purchase_returns(id, purchase_id)` (`:1375`) and `(purchase_id, purchase_item_id, product_id) -> purchase_items(purchase_id, id, product_id)` (`:1383`), both `ON DELETE RESTRICT`; deferred trigger `purchase_return_items_fit_purchase_line_check` (`:2799-2802`) caps cumulative returned quantity per `purchase_item_id` at `purchase_items.quantity` and requires the frozen `unit_cost`; `product_name`/`sku`/`unit_code` snapshot the parent `purchase_items` line at issue time | `purchase_returns::service` | **Yes** — `purchase_return_items_no_update` |
 | `wallets` | Where cash sits, backed 1:1 by a `wallet` ledger account | `id uuid PK`, `name`, `ledger_account_id uuid UNIQUE`, `is_active` | `payments::service` | No |
 | `payment_methods` | Named tender pointing at a default wallet | `id uuid PK`, `name`, `wallet_id`, `is_active` | `payments::service` | No |
-| `payments` | Unified operational payment header (sales, purchases, returns, counterparty receipts/payments/credit refunds, expense payments) mapped 1:1 to a posted `journal_entries` row | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `payments_doc_number_seq`), `kind text` (`sale_payment`, `purchase_payment`, `customer_receipt`, `supplier_payment`, `credit_note_refund`, `purchase_return_refund`, `customer_credit_refund`, `supplier_credit_refund`, `expense_payment`), `direction text`, `total numeric(14,2) > 0`, `journal_entry_id uuid UNIQUE FK`, nullable party FKs (`customer_id`, `supplier_id`), nullable document FKs (`sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `expense_id`), `note text`, `created_by uuid FK`; `expense_payment` requires direction `outflow`, `expense_id NOT NULL`, and both party FKs `NULL` | `payments::operational::insert_operational_payment` | **Yes** — `payments_append_only` |
+| `payments` | Unified operational payment header (sales, purchases, returns, counterparty receipts/payments/credit refunds, expense payments, employee payments) mapped 1:1 to a posted `journal_entries` row | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `payments_doc_number_seq`), `kind text` (`sale_payment`, `purchase_payment`, `customer_receipt`, `supplier_payment`, `credit_note_refund`, `purchase_return_refund`, `customer_credit_refund`, `supplier_credit_refund`, `expense_payment`, `employee_payment`), `direction text`, `total numeric(14,2) > 0`, `journal_entry_id uuid UNIQUE FK`, nullable party FKs (`customer_id`, `supplier_id`, `payroll_profile_id`), nullable document FKs (`sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `expense_id`, `payroll_settlement_id`), `note text`, `created_by uuid FK`; `expense_payment` requires direction `outflow`, `expense_id NOT NULL`, and customer/supplier FKs `NULL`; `employee_payment` requires direction `outflow`, `payroll_profile_id NOT NULL`, customer/supplier FKs `NULL`, no sale/purchase/credit-note/return/expense link, and optional `payroll_settlement_id` | `payments::operational::insert_operational_payment` | **Yes** — `payments_append_only` |
 | `payment_tenders` | Individual tender lines of an operational payment, mapped 1:1 to wallet `cash_leg` `journal_lines` | `id uuid PK`, `payment_id uuid FK`, `line_no smallint > 0` (`UNIQUE (payment_id, line_no)`), `payment_method_id uuid FK`, `wallet_id uuid FK`, `amount numeric(14,2) > 0`, `journal_line_id uuid UNIQUE FK`, `reference_number text`, `note text` | `payments::operational::insert_operational_payment` | **Yes** — `payment_tenders_append_only` |
 | `expense_categories` | Owner-managed expense classification catalog, seeded with seven editable defaults (`Utilities`, `Rent`, `Maintenance`, `Taxes & Fees`, `Freight & Shipping`, `Supplies`, `Miscellaneous`) | `id uuid PK`, `name text` (non-blank, unique on `lower(btrim(name))` via `expense_categories_name_lower_unique`), `is_active boolean NOT NULL DEFAULT true`, timestamps | `expenses::service` | No — rename/deactivate only (no delete endpoint) |
 | `expenses` | Immutable expense document numbered `EXP-XXXXXX` with optional informational supplier tag and optional idempotency key | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `expenses_doc_number_seq`, positive), `category_id uuid FK` (`ON DELETE RESTRICT`), `supplier_id uuid FK` (`ON DELETE RESTRICT`, informational only), `payee_name text`, `document_type text` (`invoice`/`receipt`/`ticket`/`tax_bill`/`other`), `external_reference text`, `description text`, `note text`, `expense_date date`, `due_date date`, `total numeric(14,2) > 0`, `idempotency_key text` (partial unique `expenses_idempotency_key_unique`), `created_by uuid FK`; derived balances and status come from `ledger_expense_balances` | `expenses::service` | **Frozen** — `expenses_prevent_delete_or_immutable_update` forbids `DELETE` and allows only `due_date`, `external_reference`, `note`, `updated_at` updates |
-| `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, and 5 seeded control accounts (`sales_revenue`, `purchases_cost`, `operating_expenses`, `manual_adjustments`, `expenses_payable`); system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind` (includes `expense_payable`), `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier creation) + migration seeds | **Yes** — `ledger_accounts_append_only` |
-| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `expense_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`, `expenses`) | **Yes** — `journal_entries_append_only` |
+| `payroll_profiles` | 1:1 employee payroll profile over an existing `users` row, owning one `employee_ap` ledger account (no separate `employees` table and no `customer_id`) | `id uuid PK`, `user_id uuid UNIQUE FK` (`ON DELETE RESTRICT`), `ledger_account_id uuid UNIQUE FK` (`ON DELETE RESTRICT`), `pay_frequency text` (`monthly`/`biweekly`/`weekly`/`daily`), `base_salary numeric(14,2) >= 0`, `hire_date date`, `is_active boolean NOT NULL DEFAULT true` (independent from `users.is_active`), `note text`, timestamps | `payroll::service` | No — `DELETE` and changes to `id`, `user_id`, `ledger_account_id`, `created_at` are forbidden; mutable profile fields only |
+| `payroll_settlements` | Immutable payroll settlement document numbered `PAY-XXXXXX` with base pay plus manual adjustment items and optional idempotency key | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `payroll_settlements_doc_number_seq`, positive), `payroll_profile_id uuid FK` (`ON DELETE RESTRICT`), `period_start date`, `period_end date` (`>= period_start`), `settlement_date date`, `due_date date` (`NULL` or `>= settlement_date`), `base_amount numeric(14,2) >= 0`, `additions_total numeric(14,2) >= 0`, `deductions_total numeric(14,2) >= 0`, `net_total numeric(14,2) > 0` (`base_amount + additions_total - deductions_total`), `note text`, `idempotency_key text` (partial unique `payroll_settlements_idempotency_key_unique`), `created_by uuid FK`, timestamps; derived balances and status come from `ledger_payroll_settlement_balances` | `payroll::service` | **Frozen** — `payroll_settlements_prevent_delete_or_immutable_update` forbids `DELETE` and allows only `due_date`, `note`, `updated_at` updates |
+| `payroll_settlement_items` | Append-only manual `addition`/`deduction` lines of a payroll settlement | `id uuid PK`, `payroll_settlement_id uuid FK` (`ON DELETE RESTRICT`), `position integer NOT NULL >= 0` (`UNIQUE (payroll_settlement_id, position)`), `kind text` (`addition`/`deduction`), `label text` (non-blank), `amount numeric(14,2) > 0`, `created_at` | `payroll::service` | **Yes** — `payroll_settlement_items_append_only` |
+| `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, `employee_ap`, and 6 seeded control accounts (`sales_revenue`, `purchases_cost`, `operating_expenses`, `manual_adjustments`, `expenses_payable`, `payroll_expenses`); system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind` (includes `expense_payable` and `employee_ap`), `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier/payroll-profile creation) + migration seeds | **Yes** — `ledger_accounts_append_only` |
+| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `expense_id`, `payroll_settlement_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`, `expenses`, `payroll`) | **Yes** — `journal_entries_append_only` |
 | `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
-| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`), including `expense_payable` `payment -> charge` links for the same expense | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
+| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`), including `expense_payable` `payment -> charge` links for the same expense and `employee_ap` `payment -> charge` links on the same employee account | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
 | `ledger_party_balances` (view) | Derived balances per `customer_ar`/`supplier_ap` account: `balance`, charged/credited totals, `outstanding_total`, and `available_credit` | `account_id`, `account_kind`, `balance`, `charged_total`, `credited_total`, `outstanding_total`, `available_credit` | Derived on read | Read-only view |
 | `ledger_wallet_balances` (view) | Derived wallet balance (`COALESCE(SUM(debit - credit), 0)`) per wallet account | `wallet_id`, `account_id`, `balance` | Derived on read | Read-only view |
 | `ledger_expense_balances` (view) | Single-source derived expense balances and lifecycle status | `expense_id`, `accrual_entry_id`, `charge_line_id`, `total`, `is_voided`, `paid_total`, `outstanding_total`, `status` (`pending`/`partial`/`paid`/`voided`) | Derived on read | Read-only view |
+| `ledger_payroll_settlement_balances` (view) | Single-source derived payroll settlement balances and lifecycle status | `settlement_id`, `payroll_profile_id`, `net_total`, `paid_total`, `outstanding_total`, `is_voided`, `status` (`pending`/`partial`/`paid`/`voided`) | Derived on read | Read-only view |
+| `ledger_employee_balances` (view) | Single-source derived employee sub-ledger balances | `payroll_profile_id`, `user_id`, `ledger_account_id`, `accrued_total`, `paid_total`, `allocated_total`, `payable_balance`, `advance_credit`, `net_balance` | Derived on read | Read-only view |
 | `users` | Login identity, public operator label and role | `id uuid PK`, `username citext`, `display_name`, `email citext`, `password_hash`, `role`, `is_active` | `auth::service` | No — soft deactivation |
 | `sessions` | Live sessions keyed by SHA-256 of cookie token | `token_hash bytea PK`, `user_id`, `user_agent`, `expires_at` | `auth::service` | No |
 | `login_attempts` | Per-username brute-force counter and lockout (no FK to `users`) | `username citext PK`, `failed_count`, `window_start`, `blocked_until` | `ratelimit::AccountLimiter` | No |
@@ -695,7 +784,7 @@ by the column definitions:
 |---|---|---|
 | `numeric(12,2)` | Unit prices and unit costs | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `purchase_items.unit_cost`, `purchase_order_items.unit_cost`, `purchase_return_items.unit_cost` |
 | `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity` |
-| `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `expenses.total`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
+| `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `expenses.total`, `payroll_profiles.base_salary`, `payroll_settlements.{base_amount,additions_total,deductions_total,net_total}`, `payroll_settlement_items.amount`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
 
 **Unit.** Every money column is a decimal with two fractional digits, and every
 quantity a decimal with three. Rust uses `rust_decimal::Decimal`, and decimals
@@ -774,6 +863,22 @@ Document headers and lines enforce these constraints at the schema level:
 | `expenses_note_not_blank` | `note IS NULL OR btrim(note) <> ''` |
 | `expenses_total_positive` | `total > 0` |
 | `expenses_idempotency_key_not_blank` | `idempotency_key IS NULL OR btrim(idempotency_key) <> ''` |
+| `payroll_profiles_pay_frequency_valid` | `pay_frequency IN ('monthly', 'biweekly', 'weekly', 'daily')` |
+| `payroll_profiles_base_salary_not_negative` | `base_salary >= 0` |
+| `payroll_profiles_note_not_blank` | `note IS NULL OR btrim(note) <> ''` |
+| `payroll_settlements_doc_number_positive` | `doc_number > 0` |
+| `payroll_settlements_period_order_check` | `period_end >= period_start` |
+| `payroll_settlements_due_date_check` | `due_date IS NULL OR due_date >= settlement_date` |
+| `payroll_settlements_base_amount_not_negative` | `base_amount >= 0` |
+| `payroll_settlements_additions_total_not_negative` | `additions_total >= 0` |
+| `payroll_settlements_deductions_total_not_negative` | `deductions_total >= 0` |
+| `payroll_settlements_net_total_valid` | `net_total > 0 AND net_total = base_amount + additions_total - deductions_total` |
+| `payroll_settlements_note_not_blank` | `note IS NULL OR btrim(note) <> ''` |
+| `payroll_settlements_idempotency_key_not_blank` | `idempotency_key IS NULL OR btrim(idempotency_key) <> ''` |
+| `payroll_settlement_items_position_not_negative` | `position >= 0` |
+| `payroll_settlement_items_kind_valid` | `kind IN ('addition', 'deduction')` |
+| `payroll_settlement_items_label_not_blank` | `btrim(label) <> ''` |
+| `payroll_settlement_items_amount_positive` | `amount > 0` |
 
 Database triggers enforce the double-entry sub-ledger invariants across rows:
 
@@ -808,10 +913,12 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
 - **Allocation validation & ceilings**: `ledger_allocations` only connects a
   credit source (`payment`, `return_credit`) to a valid target (`charge`,
   `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**
-  (`customer_ar`, `supplier_ap`, or `expense_payable`) where neither the source
-  nor the target journal entry has been reversed. On `expense_payable` the link
-  is restricted to `payment -> charge` between entries sharing the same non-null
-  `expense_id` (`ledger_allocations_validate_before_insert`). A `return_refund`
+  (`customer_ar`, `supplier_ap`, `expense_payable`, or `employee_ap`) where
+  neither the source nor the target journal entry has been reversed. On
+  `expense_payable` the link is restricted to `payment -> charge` between entries
+  sharing the same non-null `expense_id`; on `employee_ap` it is restricted to
+  `payment -> charge` between entries on the same employee account
+  (`ledger_allocations_validate_before_insert`). A `return_refund`
   target must be funded by the `return_credit` line of the same journal entry,
   and active allocations (ignoring allocations whose opposite side's entry is
   reversed) never exceed either the source line amount or the target line amount
@@ -887,13 +994,31 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `charge` credits without `counterpart_line_id` and `payment` debits with a
   same-entry `counterpart_line_id` pointing to a wallet `cash_leg`; a wallet
   `cash_leg` on a first-class expense entry requires `payment_method_id`.
-- **Actor foreign keys**: all thirteen operational/ledger actor columns
+- **Payroll profile, settlement, and item invariants**:
+  `payroll_profiles_prevent_delete_or_user_change` forbids `DELETE` and rejects
+  changes to `id`, `user_id`, `ledger_account_id`, and `created_at`;
+  `payroll_profiles_ledger_account_matches_kind` requires the profile's
+  `ledger_account_id` to be kind `employee_ap`.
+  `payroll_settlements_prevent_delete_or_immutable_update` forbids `DELETE` and
+  allows only `due_date`, `note`, and `updated_at` updates;
+  `payroll_settlement_items_append_only` forbids `UPDATE` and `DELETE`; deferred
+  constraint triggers `payroll_settlements_items_match_totals` require item
+  `addition`/`deduction` sums to equal header `additions_total`/`deductions_total`.
+  `journal_entries_validate_before_insert` pins a `payroll` accrual's
+  `expense_leg` line to `payroll_expenses` and its `charge` line to the
+  settlement profile's `employee_ap` account, and pins a settlement-directed
+  `payment` entry's `employee_ap` lines to that profile's account;
+  `payments_validate_before_insert` verifies `employee_payment` entry type,
+  profile/settlement ownership, and the profile's `employee_ap` payment line on
+  the backing entry.
+- **Actor foreign keys**: all fourteen operational/ledger actor columns
   (`sales.created_by`, `sales.completed_by`, `purchases.created_by`,
   `purchases.completed_by`, `purchase_orders.created_by`,
   `purchase_orders.confirmed_by`, `purchase_orders.cancelled_by`,
   `credit_notes.created_by`, `purchase_returns.created_by`,
-  `expenses.created_by`, `stock_movements.created_by`,
-  `journal_entries.created_by`, `payments.created_by`) enforce
+  `expenses.created_by`, `payroll_settlements.created_by`,
+  `stock_movements.created_by`, `journal_entries.created_by`,
+  `payments.created_by`) enforce
   `REFERENCES public.users(id) ON DELETE RESTRICT`, consistent with soft
   deactivation (`users.is_active`); `login_attempts.username` remains
   intentionally unlinked from `users`.
@@ -911,43 +1036,56 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `purchase_return_id` (other three FKs `NULL`), and `adjustment`/`loss` no
   source. Manual movements leave all four NULL; document and reversal writers
   populate their matching FK.
-- **Journal entry document source integrity**: `journal_entries` carries five
+- **Journal entry document source integrity**: `journal_entries` carries six
   nullable typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
-  `purchase_return_id`, `expense_id`), each `REFERENCES ... ON DELETE RESTRICT`
-  and backed by partial unique btree indexes (`journal_entries_one_per_sale`,
-  `journal_entries_one_per_purchase`, `journal_entries_one_per_credit_note`,
-  `journal_entries_one_per_purchase_return`, and
+  `purchase_return_id`, `expense_id`, `payroll_settlement_id`), each `REFERENCES
+  ... ON DELETE RESTRICT` and backed by partial unique btree indexes
+  (`journal_entries_one_per_sale`, `journal_entries_one_per_purchase`,
+  `journal_entries_one_per_credit_note`,
+  `journal_entries_one_per_purchase_return`,
   `journal_entries_one_per_expense` on `(expense_id) WHERE expense_id IS NOT
-  NULL AND entry_type = 'expense'`) so one document posts at most one entry of
-  each kind. `journal_entries_single_source` allows at most one non-null source
-  per entry, and `journal_entries_source_matches_type` requires
-  `sale_completion` to carry `sale_id`, `purchase_completion` `purchase_id`,
-  `credit_note` `credit_note_id`, `purchase_return` `purchase_return_id`;
-  `expense` and `payment` entries leave the other four document FKs NULL (their
-  `expense_id` may be set — `expense` for the accrual and `payment` for an
-  expense payment — while legacy unlinked `expense` or supplier `payment` rows
-  leave all five NULL); `receipt`/`credit_refund`/`wallet_adjustment`/`reversal`
-  leave all five NULL. `journal_entries_expense_id_idx` backs expense lookups.
+  NULL AND entry_type = 'expense'`, and
+  `journal_entries_one_per_payroll_settlement` on `(payroll_settlement_id)
+  WHERE payroll_settlement_id IS NOT NULL AND entry_type = 'payroll'`) so one
+  document posts at most one entry of each kind.
+  `journal_entries_single_source` allows at most one non-null source per entry,
+  and `journal_entries_source_matches_type` requires `sale_completion` to carry
+  `sale_id`, `purchase_completion` `purchase_id`, `credit_note`
+  `credit_note_id`, `purchase_return` `purchase_return_id`, and `payroll` to
+  carry `payroll_settlement_id` with every other document FK NULL; `expense`
+  requires `expense_id` with no other document (including
+  `payroll_settlement_id`), while `payment` entries may set either no document,
+  `expense_id`, or `payroll_settlement_id` and leave the others NULL;
+  `receipt`/`credit_refund`/`wallet_adjustment`/`reversal` leave all six NULL.
+  `journal_entries_expense_id_idx` backs expense lookups and the partial unique
+  payroll index backs settlement accrual lookups.
 - **Operational payment integrity & ledger parity**: `payments` and
   `payment_tenders` are append-only (`payments_append_only`,
   `payment_tenders_append_only`) and map operational cash flows 1:1 onto the
   sub-ledger (`payments.journal_entry_id UNIQUE`,
   `payment_tenders.journal_line_id UNIQUE`). On `payments`, CHECK constraints
-  pin valid `kind` (9 operational kinds, including `expense_payment`),
+  pin valid `kind` (10 operational kinds, including `expense_payment` and
+  `employee_payment`),
   `direction` (`inflow`/`outflow`), positive `total` and `doc_number`,
   non-blank optional `note`, at most one party (`payments_single_party`), at
   most one document (`payments_single_document`), and exact shape per kind
   (`payments_shape_matches_kind`, allowing nullable `customer_id` on walk-in
   `sale_payment` and `credit_note_refund`, requiring `supplier_id` on
-  `purchase_payment` and `purchase_return_refund`, and requiring
-  `expense_payment` to be `outflow` with `expense_id NOT NULL` and both party
-  FKs `NULL`); four partial unique indexes
-  (`payments_one_per_sale`, `payments_one_per_purchase`,
+  `purchase_payment` and `purchase_return_refund`, requiring `expense_payment`
+  to be `outflow` with `expense_id NOT NULL` and customer/supplier FKs `NULL`,
+  and requiring `employee_payment` to be `outflow` with `payroll_profile_id NOT
+  NULL`, customer/supplier FKs `NULL`, no sale/purchase/return/credit-note/
+  expense link, and optional `payroll_settlement_id`); four partial unique
+  indexes (`payments_one_per_sale`, `payments_one_per_purchase`,
   `payments_one_per_credit_note`, `payments_one_per_purchase_return`) cap each
-  document at one operational payment. `BEFORE INSERT` triggers verify journal
-  entry type, document FK parity, and document party parity on `payments`
+  document at one operational payment, while partial indexes
+  `payments_payroll_profile_id_idx` and `payments_payroll_settlement_id_idx`
+  back payroll lookups. `BEFORE INSERT` triggers verify journal entry type,
+  document FK parity, and document party parity on `payments`
   (`payments_validate_before_insert`, including `expense_payment` expecting an
-  `entry_type = 'payment'` journal entry with the same `expense_id`), and
+  `entry_type = 'payment'` journal entry with the same `expense_id`, and
+  `employee_payment` expecting an `entry_type = 'payment'` entry, matching
+  profile/settlement ownership, and the profile's `employee_ap` payment line), and
   verify same-entry `cash_leg`,
   `payment_method_id`, `wallet_id` (`wallets.ledger_account_id`), and
   direction/amount side (`inflow` => debit, `outflow` => credit) on
@@ -963,19 +1101,22 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
 - **Sequential document numbers & UI prefixes**: `sales.doc_number`,
   `purchases.doc_number`, `purchase_orders.doc_number`,
   `credit_notes.doc_number`, `purchase_returns.doc_number`,
-  `payments.doc_number`, and `expenses.doc_number` store plain positive
-  `bigint` values from independent PostgreSQL sequences
-  (`sales_doc_number_seq`, `purchases_doc_number_seq`,
-  `purchase_orders_doc_number_seq`, `credit_notes_doc_number_seq`,
-  `purchase_returns_doc_number_seq`, `payments_doc_number_seq`,
-  `expenses_doc_number_seq`) — `NULL` on open sale, purchase and Pedido drafts
-  and assigned on completion, confirmation, issue, or expense creation without
-  stored prefixes. The UI formats the sale, purchase, return and payment
-  numbers per active locale via `formatDocNumber`
-  (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`, `CN-`, `PR-`, `PAY-`;
-  `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-`. Expense numbers are zero-padded
-  to six digits as `EXP-XXXXXX` in both locales. A Pedido `doc_number` is shown
-  as `#N` in `en` and `N.º N` in `es`, without a localized prefix.
+  `payments.doc_number`, `expenses.doc_number`, and
+  `payroll_settlements.doc_number` store plain positive `bigint` values from
+  independent PostgreSQL sequences (`sales_doc_number_seq`,
+  `purchases_doc_number_seq`, `purchase_orders_doc_number_seq`,
+  `credit_notes_doc_number_seq`, `purchase_returns_doc_number_seq`,
+  `payments_doc_number_seq`, `expenses_doc_number_seq`,
+  `payroll_settlements_doc_number_seq`) — `NULL` on open sale, purchase and
+  Pedido drafts and assigned on completion, confirmation, issue, expense
+  creation, or settlement creation without stored prefixes. The UI formats the
+  sale, purchase, return and payment numbers per active locale via
+  `formatDocNumber` (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`,
+  `CN-`, `PR-`, `PAY-`; `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-`. Expense and
+  payroll settlement numbers are zero-padded to six digits as `EXP-XXXXXX` and
+  `PAY-XXXXXX` respectively in both locales, distinct from the unpadded
+  payment `PAY-`/`PAG-` numbers. A Pedido `doc_number` is shown as `#N` in `en`
+  and `N.º N` in `es`, without a localized prefix.
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,
