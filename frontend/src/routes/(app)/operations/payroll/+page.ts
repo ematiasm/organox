@@ -80,6 +80,7 @@ export async function load({
 		active_only: parseActiveOnly(url.searchParams.get('active_only'))
 	};
 	const beforeId = url.searchParams.get('before_id')?.trim() || null;
+	const settlementId = optionalParam(url.searchParams.get('settlement')) || null;
 
 	const emptyState = {
 		user,
@@ -88,6 +89,7 @@ export async function load({
 		filters,
 		employeeFilters,
 		before_id: beforeId,
+		settlement_id: null as string | null,
 		items: [] as PayrollSettlementListItem[],
 		has_more: false,
 		next_before_id: null as string | null,
@@ -156,6 +158,7 @@ export async function load({
 		filters,
 		employeeFilters,
 		before_id: beforeId,
+		settlement_id: settlementId,
 		items: (settlements?.items ?? []) as PayrollSettlementListItem[],
 		has_more: settlements?.has_more ?? false,
 		next_before_id: settlements?.next_before_id ?? null,

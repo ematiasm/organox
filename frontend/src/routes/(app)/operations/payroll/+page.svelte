@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { page } from '$app/state';
 	import type { PayrollProfileSummary, PayrollSettlementStatus } from '$lib/api/client';
 	import PayrollAdvanceDialog from '$lib/components/payroll/payroll-advance-dialog.svelte';
+	import PayrollEmployeeLedgerDrawer from '$lib/components/payroll/payroll-employee-ledger-drawer.svelte';
 	import PayrollProfileDialog from '$lib/components/payroll/payroll-profile-dialog.svelte';
 	import PayrollSettlementCreateDialog from '$lib/components/payroll/payroll-settlement-create-dialog.svelte';
+	import PayrollSettlementDetailDrawer from '$lib/components/payroll/payroll-settlement-detail-drawer.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -62,9 +65,20 @@
 	let advanceOpen = $state(false);
 	let advanceProfileId = $state<string | null>(null);
 
-	// Hooks for the T6c settlement detail and employee ledger drawers.
-	let selectedSettlementId = $state<string | null>(null);
+	// Settlement detail and employee ledger drawers. A `?settlement=<id>`
+	// deep link opens the settlement drawer once and reconciles on URL changes.
+	let selectedSettlementId = $state<string | null>(
+		untrack(() => data.settlement_id ?? null)
+	);
 	let selectedLedgerProfileId = $state<string | null>(null);
+	let lastSettlementParam: string | null = untrack(() => data.settlement_id ?? null);
+
+	$effect(() => {
+		const nextParam = data.settlement_id ?? null;
+		if (nextParam === lastSettlementParam) return;
+		lastSettlementParam = nextParam;
+		selectedSettlementId = nextParam;
+	});
 
 	let cursorStack = $state<Array<string | null>>([]);
 	let settlementSearchInput = $state(untrack(() => data.filters.q));
@@ -303,6 +317,18 @@
 
 	async function onDataChanged() {
 		await invalidateAll();
+	}
+
+	function closeSettlementDrawer() {
+		selectedSettlementId = null;
+		if (!data.settlement_id) return;
+		const url = new URL(page.url.href);
+		url.searchParams.delete('settlement');
+		void goto(`${url.pathname}${url.search}${url.hash}`, { replace: true, reset: false });
+	}
+
+	function openSettlementFromLedger(settlementId: string) {
+		selectedSettlementId = settlementId;
 	}
 </script>
 
@@ -827,5 +853,25 @@
 		paymentMethodsError={data.loadErrors.paymentMethods}
 		onClose={() => (advanceOpen = false)}
 		onRecorded={onDataChanged}
+	/>
+
+	<PayrollEmployeeLedgerDrawer
+		profileId={selectedLedgerProfileId}
+		profiles={data.allProfiles}
+		profilesError={data.loadErrors.allProfiles}
+		paymentMethods={data.paymentMethods}
+		paymentMethodsError={data.loadErrors.paymentMethods}
+		onClose={() => (selectedLedgerProfileId = null)}
+		onMutated={onDataChanged}
+		onOpenSettlement={openSettlementFromLedger}
+	/>
+
+	<PayrollSettlementDetailDrawer
+		settlementId={selectedSettlementId}
+		profiles={data.allProfiles}
+		paymentMethods={data.paymentMethods}
+		paymentMethodsError={data.loadErrors.paymentMethods}
+		onClose={closeSettlementDrawer}
+		onMutated={onDataChanged}
 	/>
 {/if}
