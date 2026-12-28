@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::error::AppError;
-use crate::extract::{AppJson, AppPath};
+use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::purchase_returns::model::{PurchaseReturnDetail, ReturnLine, SurplusMode};
 use crate::purchase_returns::service::{
     self, CreatePurchaseReturnInput, PurchaseReturnsError, ReversePurchaseReturnInput,
@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
             "/purchases/{id}/returns",
             get(purchase_returns).post(create_purchase_return),
         )
+        .route("/purchase-returns/{id}/pdf", get(get_purchase_return_pdf))
         .route(
             "/purchase-returns/{id}/reverse",
             post(reverse_purchase_return),
@@ -301,6 +302,71 @@ async fn purchase_returns(
             .collect(),
         returns: summary.returns.into_iter().map(to_response).collect(),
     }))
+}
+
+/// Render a purchase return as an A4 PDF document.
+///
+/// Active returns render their parent purchase reference, returned items,
+/// debt cancelled, credit granted, and refunds. Reversed returns render with
+/// a diagonal `REVERSED` watermark and their reversal details. Only the `a4`
+/// format is supported; `ticket80` is rejected with `400`.
+#[utoipa::path(
+    get,
+    operation_id = "purchase_returns_get_purchase_return_pdf",
+    path = "/api/v1/purchase-returns/{id}/pdf",
+    tag = "purchase_returns",
+    params(
+        ("id" = Uuid, Path, description = "Purchase return ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Purchase return PDF", content_type = "application/pdf"),
+        (status = 400, description = "Unsupported format or invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Purchase return not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_purchase_return_pdf(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let detail = service::get_detail(&state.pool, id).await?;
+    if query.format() != crate::pdf::PdfFormat::A4 {
+        return Err(AppError::BadRequest(
+            "the ticket80 format is not supported for purchase returns; use format=a4".to_string(),
+        ));
+    }
+
+    let parent_purchase =
+        crate::purchases::service::get_purchase(&state.pool, detail.ret.purchase_id).await?;
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::purchase_returns::render_purchase_return_pdf(
+        &detail,
+        &parent_purchase,
+        &context,
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, purchase_return_id = %id, "failed to render purchase return PDF");
+        AppError::Internal("failed to render purchase return PDF".to_string())
+    })?;
+
+    let filename = crate::pdf::format_doc_number(
+        crate::pdf::DocNumberKind::PurchaseReturn,
+        detail.ret.doc_number,
+        context.locale,
+    );
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Reverse a purchase return via an auditable contra-entry and matching

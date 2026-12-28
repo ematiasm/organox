@@ -843,6 +843,15 @@ pub(super) async fn load_note_by_id_in(
     )))
 }
 
+/// Load a single credit note by id through the same projection as `for_sale`.
+pub async fn find_credit_note(
+    pool: &PgPool,
+    credit_note_id: Uuid,
+) -> Result<Option<CreditNoteDetail>, RepoError> {
+    let mut conn = pool.acquire().await?;
+    load_note_by_id_in(&mut conn, credit_note_id).await
+}
+
 async fn load_notes(
     pool: &PgPool,
     sale_id: Uuid,

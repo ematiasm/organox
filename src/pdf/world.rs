@@ -21,6 +21,7 @@ const BASE_A4_TYP: &str = include_str!("templates/_base_a4.typ");
 const BASE_TICKET_TYP: &str = include_str!("templates/_base_ticket80.typ");
 const SALE_A4_TYP: &str = include_str!("templates/sale_a4.typ");
 const SALE_TICKET_TYP: &str = include_str!("templates/sale_ticket80.typ");
+const COMMERCIAL_A4_TYP: &str = include_str!("templates/commercial_a4.typ");
 
 /// Bundled fonts parsed once from `typst_assets::fonts()`.
 static FONTS: LazyLock<Vec<Font>> = LazyLock::new(|| {
@@ -98,6 +99,7 @@ fn template_source(vpath: &str) -> Option<&'static str> {
         "/templates/_base_ticket80.typ" => Some(BASE_TICKET_TYP),
         "/templates/sale_a4.typ" => Some(SALE_A4_TYP),
         "/templates/sale_ticket80.typ" => Some(SALE_TICKET_TYP),
+        "/templates/commercial_a4.typ" => Some(COMMERCIAL_A4_TYP),
         _ => None,
     }
 }

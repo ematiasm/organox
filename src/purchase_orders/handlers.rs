@@ -35,6 +35,7 @@ pub fn router() -> Router<AppState> {
                 .patch(update_purchase_order_note)
                 .delete(discard_purchase_order),
         )
+        .route("/purchase-orders/{id}/pdf", get(get_purchase_order_pdf))
         .route("/purchase-orders/{id}/items", post(add_purchase_order_item))
         .route(
             "/purchase-orders/{id}/items/{item_id}",
@@ -364,6 +365,88 @@ async fn get_purchase_order(
 ) -> Result<Json<PurchaseOrderResponse>, AppError> {
     let order = service::get_purchase_order(&state.pool, id).await?;
     Ok(Json(to_response(order)))
+}
+
+/// Render a non-draft purchase order as an A4 PDF document.
+///
+/// Draft purchase orders cannot be exported (`409`). Cancelled orders render
+/// with a diagonal `CANCELLED` watermark. Only the `a4` format is supported;
+/// `ticket80` is rejected with `400`.
+#[utoipa::path(
+    get,
+    operation_id = "purchase_orders_get_purchase_order_pdf",
+    path = "/api/v1/purchase-orders/{id}/pdf",
+    tag = "purchase_orders",
+    params(
+        ("id" = Uuid, Path, description = "Purchase order ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Purchase order PDF", content_type = "application/pdf"),
+        (status = 400, description = "Unsupported format or invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Draft purchase orders cannot be exported as PDF.", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_purchase_order_pdf(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let order = service::get_purchase_order(&state.pool, id).await?;
+    if order.status == PurchaseOrderStatus::Draft {
+        return Err(AppError::Conflict(
+            "Draft purchase orders cannot be exported as PDF.".to_string(),
+        ));
+    }
+    if query.format() != crate::pdf::PdfFormat::A4 {
+        return Err(AppError::BadRequest(
+            "the ticket80 format is not supported for purchase orders; use format=a4".to_string(),
+        ));
+    }
+
+    let operator = crate::auth::repository::find_actor_ref(&state.pool, order.created_by)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, order_id = %id, "failed to load purchase order operator");
+            AppError::Internal("failed to load purchase order operator".to_string())
+        })?;
+    let operator_name = operator.as_ref().map(|actor| actor.display_name.as_str());
+
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::purchase_orders::render_purchase_order_pdf(
+        &order,
+        operator_name,
+        &context,
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, order_id = %id, "failed to render purchase order PDF");
+        AppError::Internal("failed to render purchase order PDF".to_string())
+    })?;
+
+    let filename = order
+        .doc_number
+        .map(|number| {
+            crate::pdf::format_doc_number(
+                crate::pdf::DocNumberKind::PurchaseOrder,
+                number,
+                context.locale,
+            )
+        })
+        .unwrap_or_else(|| format!("purchase-order-{}", order.id));
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Update or clear the note on a draft purchase order. The supplier header

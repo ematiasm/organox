@@ -21,7 +21,7 @@ use crate::auth::AuthUser;
 use crate::credit_notes::model::{CreditNoteDetail, CreditNoteSurplusMode, ReturnLine};
 use crate::credit_notes::service::{self, CreditNotesError, ReverseCreditNoteInput};
 use crate::error::AppError;
-use crate::extract::{AppJson, AppPath};
+use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::sales::model::SaleStatus;
 
 pub fn router() -> Router<AppState> {
@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
             "/sales/{id}/credit-notes",
             get(sale_credit_notes).post(create_credit_note),
         )
+        .route("/credit-notes/{id}/pdf", get(get_credit_note_pdf))
         .route("/credit-notes/{id}/reverse", post(reverse_credit_note))
 }
 
@@ -314,6 +315,70 @@ async fn sale_credit_notes(
             .collect(),
         credit_notes: summary.notes.into_iter().map(to_response).collect(),
     }))
+}
+
+/// Render a credit note as an A4 PDF document.
+///
+/// Active notes render their parent sale reference, returned items, debt
+/// cancelled, credit granted, and refunds. Reversed notes render with a
+/// diagonal `REVERSED` watermark and their reversal details. Only the `a4`
+/// format is supported; `ticket80` is rejected with `400`.
+#[utoipa::path(
+    get,
+    operation_id = "credit_notes_get_credit_note_pdf",
+    path = "/api/v1/credit-notes/{id}/pdf",
+    tag = "credit_notes",
+    params(
+        ("id" = Uuid, Path, description = "Credit note ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Credit note PDF", content_type = "application/pdf"),
+        (status = 400, description = "Unsupported format or invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Credit note not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_credit_note_pdf(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let detail = service::get_detail(&state.pool, id).await?;
+    if query.format() != crate::pdf::PdfFormat::A4 {
+        return Err(AppError::BadRequest(
+            "the ticket80 format is not supported for credit notes; use format=a4".to_string(),
+        ));
+    }
+
+    let parent_sale = crate::sales::service::get(&state.pool, detail.note.sale_id).await?;
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::credit_notes::render_credit_note_pdf(
+        &detail,
+        &parent_sale,
+        &context,
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, credit_note_id = %id, "failed to render credit note PDF");
+        AppError::Internal("failed to render credit note PDF".to_string())
+    })?;
+
+    let filename = crate::pdf::format_doc_number(
+        crate::pdf::DocNumberKind::CreditNote,
+        detail.note.doc_number,
+        context.locale,
+    );
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Reverse a credit note via an auditable contra-entry and matching

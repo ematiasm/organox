@@ -265,6 +265,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/credit-notes/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render a credit note as an A4 PDF document.
+         * @description Active notes render their parent sale reference, returned items, debt
+         *     cancelled, credit granted, and refunds. Reversed notes render with a
+         *     diagonal `REVERSED` watermark and their reversal details. Only the `a4`
+         *     format is supported; `ticket80` is rejected with `400`.
+         */
+        get: operations["credit_notes_get_credit_note_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/credit-notes/{id}/reverse": {
         parameters: {
             query?: never;
@@ -1388,6 +1411,51 @@ export interface paths {
         patch: operations["purchase_orders_update_item"];
         trace?: never;
     };
+    "/api/v1/purchase-orders/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render a non-draft purchase order as an A4 PDF document.
+         * @description Draft purchase orders cannot be exported (`409`). Cancelled orders render
+         *     with a diagonal `CANCELLED` watermark. Only the `a4` format is supported;
+         *     `ticket80` is rejected with `400`.
+         */
+        get: operations["purchase_orders_get_purchase_order_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/purchase-returns/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render a purchase return as an A4 PDF document.
+         * @description Active returns render their parent purchase reference, returned items,
+         *     debt cancelled, credit granted, and refunds. Reversed returns render with
+         *     a diagonal `REVERSED` watermark and their reversal details. Only the `a4`
+         *     format is supported; `ticket80` is rejected with `400`.
+         */
+        get: operations["purchase_returns_get_purchase_return_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/purchase-returns/{id}/reverse": {
         parameters: {
             query?: never;
@@ -1582,6 +1650,27 @@ export interface paths {
         post?: never;
         /** Remove an item from a draft purchase. */
         delete: operations["purchases_remove_item"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/purchases/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render a completed purchase as an A4 PDF document.
+         * @description Draft purchases cannot be exported (`409`). Only the `a4` format is
+         *     supported; `ticket80` is rejected with `400`.
+         */
+        get: operations["purchases_get_purchase_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7143,6 +7232,63 @@ export interface operations {
             };
         };
     };
+    credit_notes_get_credit_note_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Credit note ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Credit note PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Credit note not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     credit_notes_reverse_credit_note: {
         parameters: {
             query?: never;
@@ -11162,6 +11308,129 @@ export interface operations {
             };
         };
     };
+    purchase_orders_get_purchase_order_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Purchase order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Purchase order PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Draft purchase orders cannot be exported as PDF. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchase_returns_get_purchase_return_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Purchase return ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Purchase return PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Purchase return not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     purchase_returns_reverse_purchase_return: {
         parameters: {
             query?: never;
@@ -11809,6 +12078,72 @@ export interface operations {
                 };
             };
             /** @description Purchase is closed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    purchases_get_purchase_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Purchase ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Purchase PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Draft purchases cannot be exported as PDF. */
             409: {
                 headers: {
                     [name: string]: unknown;
