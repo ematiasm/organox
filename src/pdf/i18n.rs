@@ -271,6 +271,164 @@ impl PdfLabels {
     pub fn converted_at(&self) -> &'static str {
         self.pick("Converted at", "Convertido el")
     }
+
+    pub fn payment_title(&self) -> &'static str {
+        self.pick("Payment", "Pago")
+    }
+
+    pub fn customer_receipt_title(&self) -> &'static str {
+        self.pick("Customer receipt", "Cobro a cliente")
+    }
+
+    pub fn supplier_payment_title(&self) -> &'static str {
+        self.pick("Supplier payment", "Pago a proveedor")
+    }
+
+    pub fn expense_title(&self) -> &'static str {
+        self.pick("Expense", "Gasto")
+    }
+
+    pub fn payroll_settlement_title(&self) -> &'static str {
+        self.pick("Payroll settlement", "Liquidación de salarios")
+    }
+
+    pub fn status_recorded(&self) -> &'static str {
+        self.pick("Recorded", "Registrado")
+    }
+
+    pub fn kind(&self) -> &'static str {
+        self.pick("Kind", "Tipo")
+    }
+
+    pub fn direction(&self) -> &'static str {
+        self.pick("Direction", "Dirección")
+    }
+
+    pub fn direction_inflow(&self) -> &'static str {
+        self.pick("Inflow", "Ingreso")
+    }
+
+    pub fn direction_outflow(&self) -> &'static str {
+        self.pick("Outflow", "Egreso")
+    }
+
+    pub fn employee(&self) -> &'static str {
+        self.pick("Employee", "Empleado")
+    }
+
+    pub fn available_credit(&self) -> &'static str {
+        self.pick("Available credit", "Crédito disponible")
+    }
+
+    pub fn allocated(&self) -> &'static str {
+        self.pick("Allocated", "Asignado")
+    }
+
+    pub fn category(&self) -> &'static str {
+        self.pick("Category", "Categoría")
+    }
+
+    pub fn payee(&self) -> &'static str {
+        self.pick("Payee", "Beneficiario")
+    }
+
+    pub fn document_type(&self) -> &'static str {
+        self.pick("Document type", "Tipo de comprobante")
+    }
+
+    pub fn expense_date(&self) -> &'static str {
+        self.pick("Expense date", "Fecha de gasto")
+    }
+
+    pub fn paid(&self) -> &'static str {
+        self.pick("Paid", "Pagado")
+    }
+
+    pub fn outstanding(&self) -> &'static str {
+        self.pick("Outstanding", "Saldo pendiente")
+    }
+
+    pub fn payment_kind_sale_payment(&self) -> &'static str {
+        self.pick("Sale payment", "Pago de venta")
+    }
+
+    pub fn payment_kind_purchase_payment(&self) -> &'static str {
+        self.pick("Purchase payment", "Pago de compra")
+    }
+
+    pub fn payment_kind_customer_receipt(&self) -> &'static str {
+        self.pick("Customer receipt", "Cobro a cliente")
+    }
+
+    pub fn payment_kind_supplier_payment(&self) -> &'static str {
+        self.pick("Supplier payment", "Pago a proveedor")
+    }
+
+    pub fn payment_kind_credit_note_refund(&self) -> &'static str {
+        self.pick("Credit note refund", "Reembolso de nota de crédito")
+    }
+
+    pub fn payment_kind_purchase_return_refund(&self) -> &'static str {
+        self.pick(
+            "Purchase return refund",
+            "Reembolso de devolución de compra",
+        )
+    }
+
+    pub fn payment_kind_customer_credit_refund(&self) -> &'static str {
+        self.pick("Customer credit refund", "Devolución de crédito a cliente")
+    }
+
+    pub fn payment_kind_supplier_credit_refund(&self) -> &'static str {
+        self.pick(
+            "Supplier credit refund",
+            "Devolución de crédito de proveedor",
+        )
+    }
+
+    pub fn payment_kind_expense_payment(&self) -> &'static str {
+        self.pick("Expense payment", "Pago de gasto")
+    }
+
+    pub fn payment_kind_employee_payment(&self) -> &'static str {
+        self.pick("Employee payment", "Pago a empleado")
+    }
+
+    pub fn expense_status_pending(&self) -> &'static str {
+        self.pick("Pending", "Pendiente")
+    }
+
+    pub fn expense_status_partial(&self) -> &'static str {
+        self.pick("Partially paid", "Pago parcial")
+    }
+
+    pub fn expense_status_paid(&self) -> &'static str {
+        self.pick("Paid", "Pagado")
+    }
+
+    pub fn expense_status_voided(&self) -> &'static str {
+        self.pick("Voided", "Anulado")
+    }
+
+    pub fn document_type_invoice(&self) -> &'static str {
+        self.pick("Invoice", "Factura")
+    }
+
+    pub fn document_type_receipt(&self) -> &'static str {
+        self.pick("Receipt", "Recibo")
+    }
+
+    pub fn document_type_ticket(&self) -> &'static str {
+        self.pick("Ticket", "Ticket")
+    }
+
+    pub fn document_type_tax_bill(&self) -> &'static str {
+        self.pick("Tax bill", "Comprobante fiscal")
+    }
+
+    pub fn document_type_other(&self) -> &'static str {
+        self.pick("Other", "Otro")
+    }
 }
 
 #[cfg(test)]
@@ -349,5 +507,36 @@ mod tests {
         assert_eq!(es.wallet(), "Billetera");
         assert_eq!(en.payment_document(), "Payment document");
         assert_eq!(es.payment_document(), "Comprobante de pago");
+    }
+
+    #[test]
+    fn treasury_and_expense_labels_are_localized() {
+        let en = PdfLabels::new(AppLocale::En);
+        let es = PdfLabels::new(AppLocale::Es);
+
+        assert_eq!(en.payment_title(), "Payment");
+        assert_eq!(es.payment_title(), "Pago");
+        assert_eq!(en.customer_receipt_title(), "Customer receipt");
+        assert_eq!(es.customer_receipt_title(), "Cobro a cliente");
+        assert_eq!(en.supplier_payment_title(), "Supplier payment");
+        assert_eq!(es.supplier_payment_title(), "Pago a proveedor");
+        assert_eq!(en.expense_title(), "Expense");
+        assert_eq!(es.expense_title(), "Gasto");
+        assert_eq!(en.status_recorded(), "Recorded");
+        assert_eq!(es.status_recorded(), "Registrado");
+        assert_eq!(en.kind(), "Kind");
+        assert_eq!(es.kind(), "Tipo");
+        assert_eq!(en.direction(), "Direction");
+        assert_eq!(es.direction(), "Dirección");
+        assert_eq!(en.available_credit(), "Available credit");
+        assert_eq!(es.available_credit(), "Crédito disponible");
+        assert_eq!(en.payment_kind_customer_receipt(), "Customer receipt");
+        assert_eq!(es.payment_kind_customer_receipt(), "Cobro a cliente");
+        assert_eq!(en.payment_kind_expense_payment(), "Expense payment");
+        assert_eq!(es.payment_kind_expense_payment(), "Pago de gasto");
+        assert_eq!(en.expense_status_partial(), "Partially paid");
+        assert_eq!(es.expense_status_partial(), "Pago parcial");
+        assert_eq!(en.document_type_invoice(), "Invoice");
+        assert_eq!(es.document_type_invoice(), "Factura");
     }
 }

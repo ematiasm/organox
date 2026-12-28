@@ -36,6 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/expenses", get(list_expenses).post(create_expense))
         .route("/expenses/summary", get(get_expenses_summary))
         .route("/expenses/{id}", get(get_expense).patch(update_expense))
+        .route("/expenses/{id}/pdf", get(get_expense_pdf))
         .route("/expenses/{id}/payments", post(pay_expense))
         .route("/expenses/{id}/void", post(void_expense))
 }
@@ -627,6 +628,64 @@ async fn get_expense(
 ) -> Result<Json<ExpenseResponse>, AppError> {
     let expense = service::get_expense(&state.pool, id).await?;
     Ok(Json(to_expense_response(expense)))
+}
+
+/// Render one expense as an A4 PDF document.
+///
+/// Expenses have no draft state — `ExpenseStatus` is `pending`, `partial`,
+/// `paid`, or `voided` — so every expense can be printed; voided expenses
+/// render with the localized void watermark. Only the `a4` format is
+/// supported; `ticket80` is rejected with `400`.
+#[utoipa::path(
+    get,
+    operation_id = "expenses_get_expense_pdf",
+    path = "/api/v1/expenses/{id}/pdf",
+    tag = "expenses",
+    params(
+        ("id" = Uuid, Path, description = "Expense ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Expense PDF", content_type = "application/pdf"),
+        (status = 400, description = "Unsupported format or invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Expense not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_expense_pdf(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let expense = service::get_expense(&state.pool, id).await?;
+    if query.format() != crate::pdf::PdfFormat::A4 {
+        return Err(AppError::BadRequest(
+            "the ticket80 format is not supported for expenses; use format=a4".to_string(),
+        ));
+    }
+
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::expenses::render_expense_pdf(&expense, &context, Utc::now())
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, expense_id = %id, "failed to render expense PDF");
+            AppError::Internal("failed to render expense PDF".to_string())
+        })?;
+
+    let filename = crate::pdf::format_doc_number(
+        crate::pdf::DocNumberKind::Expense,
+        expense.doc_number,
+        context.locale,
+    );
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Update only the mutable metadata of an expense (`due_date`, `external_reference`, `note`).
