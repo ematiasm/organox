@@ -36,6 +36,10 @@ pub fn router() -> Router<AppState> {
             get(list_payments).post(record_payment),
         )
         .route("/suppliers/{id}/payments/{payment_id}", get(get_payment))
+        .route(
+            "/suppliers/{id}/payments/{payment_id}/pdf",
+            get(get_payment_pdf),
+        )
         .route("/suppliers/{id}/credit-refunds", post(refund_credit))
         .route("/accounts/payables", get(list_payables))
 }
@@ -615,6 +619,89 @@ async fn get_payment(
         return Err(AppError::NotFound);
     };
     Ok(Json(to_payment_log(payment)))
+}
+
+/// Render one supplier payment as an A4 PDF document.
+///
+/// Only the `a4` format is supported; `ticket80` is rejected with `400`.
+#[utoipa::path(
+    get,
+    operation_id = "supplier_accounts_get_payment_pdf",
+    path = "/api/v1/suppliers/{id}/payments/{payment_id}/pdf",
+    tag = "supplier_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Supplier ID"),
+        ("payment_id" = Uuid, Path, description = "Ledger entry id of the payment"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Supplier payment PDF", content_type = "application/pdf"),
+        (status = 400, description = "Unsupported format or invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown supplier or payment", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_payment_pdf(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath((id, payment_id)): AppPath<(Uuid, Uuid)>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let Some(payment) = service::get_payment(&state.pool, id, payment_id).await? else {
+        return Err(AppError::NotFound);
+    };
+    if query.format() != crate::pdf::PdfFormat::A4 {
+        return Err(AppError::BadRequest(
+            "the ticket80 format is not supported for supplier payments; use format=a4".to_string(),
+        ));
+    }
+
+    let supplier = crate::suppliers::service::get_supplier(&state.pool, id).await?;
+    let tenders = match payment.operational_payment_id {
+        Some(operational_id) => {
+            crate::payments::service::get_operational_payment(
+                &state.pool,
+                operational_id,
+                user.role().can_manage_payroll(),
+            )
+            .await?
+            .tenders
+        }
+        None => Vec::new(),
+    };
+
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::treasury::render_supplier_payment_pdf(
+        &payment,
+        &supplier,
+        &tenders,
+        &context,
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, payment_id = %payment_id, "failed to render supplier payment PDF");
+        AppError::Internal("failed to render supplier payment PDF".to_string())
+    })?;
+
+    let filename = payment
+        .doc_number
+        .map(|number| {
+            crate::pdf::format_doc_number(
+                crate::pdf::DocNumberKind::Payment,
+                number,
+                context.locale,
+            )
+        })
+        .unwrap_or_else(|| format!("payment-{}", payment.entry_id));
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Accounts payable report across every supplier with an open position.

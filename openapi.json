@@ -1805,6 +1805,102 @@
         }
       }
     },
+    "/api/v1/customers/{id}/receipts/{receipt_id}/pdf": {
+      "get": {
+        "tags": [
+          "customer_accounts"
+        ],
+        "summary": "Render one customer receipt as an A4 document or an 80mm thermal ticket.",
+        "operationId": "customer_accounts_get_receipt_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "receipt_id",
+            "in": "path",
+            "description": "Ledger entry id of the receipt",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer receipt PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer or receipt",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/expense-categories": {
       "get": {
         "tags": [
@@ -2536,6 +2632,93 @@
         }
       }
     },
+    "/api/v1/expenses/{id}/pdf": {
+      "get": {
+        "tags": [
+          "expenses"
+        ],
+        "summary": "Render one expense as an A4 PDF document.",
+        "description": "Expenses have no draft state — `ExpenseStatus` is `pending`, `partial`,\n`paid`, or `voided` — so every expense can be printed; voided expenses\nrender with the localized void watermark. Only the `a4` format is\nsupported; `ticket80` is rejected with `400`.",
+        "operationId": "expenses_get_expense_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Expense ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Expense PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Unsupported format or invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/expenses/{id}/void": {
       "post": {
         "tags": [
@@ -3039,6 +3222,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OperationalPaymentDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Operational payment not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/payments/{id}/pdf": {
+      "get": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "Render one operational payment as an A4 PDF document.",
+        "description": "Preserves the same payroll redaction as `GET /api/v1/payments/{id}`: a\nmanager never receives employee or payroll settlement details. Only the\n`a4` format is supported; `ticket80` is rejected with `400`.",
+        "operationId": "payments_get_payment_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Operational payment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operational payment PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Unsupported format or invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -9574,6 +9844,103 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SupplierPaymentLogResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown supplier or payment",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/suppliers/{id}/payments/{payment_id}/pdf": {
+      "get": {
+        "tags": [
+          "supplier_accounts"
+        ],
+        "summary": "Render one supplier payment as an A4 PDF document.",
+        "description": "Only the `a4` format is supported; `ticket80` is rejected with `400`.",
+        "operationId": "supplier_accounts_get_payment_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Supplier ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "payment_id",
+            "in": "path",
+            "description": "Ledger entry id of the payment",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Supplier payment PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Unsupported format or invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }

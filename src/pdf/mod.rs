@@ -2,6 +2,7 @@
 
 pub mod commercial;
 pub mod credit_notes;
+pub mod expenses;
 pub mod format;
 pub mod http;
 pub mod i18n;
@@ -9,6 +10,7 @@ pub mod purchase_orders;
 pub mod purchase_returns;
 pub mod purchases;
 pub mod sales;
+pub mod treasury;
 pub mod world;
 
 pub use format::{

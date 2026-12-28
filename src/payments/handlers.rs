@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/payments", get(list_payments))
         .route("/payments/{id}", get(get_payment))
+        .route("/payments/{id}/pdf", get(get_payment_pdf))
         .route("/payments/{id}/reverse", post(reverse_payment))
         .route("/wallets", get(list_wallets).post(create_wallet))
         .route("/wallets/{id}", get(get_wallet).patch(update_wallet))
@@ -439,6 +440,65 @@ async fn get_payment(
     let payment =
         service::get_operational_payment(&state.pool, id, user.role().can_manage_payroll()).await?;
     Ok(Json(to_operational_payment_detail_response(payment)))
+}
+
+/// Render one operational payment as an A4 PDF document.
+///
+/// Preserves the same payroll redaction as `GET /api/v1/payments/{id}`: a
+/// manager never receives employee or payroll settlement details. Only the
+/// `a4` format is supported; `ticket80` is rejected with `400`.
+#[utoipa::path(
+    get,
+    operation_id = "payments_get_payment_pdf",
+    path = "/api/v1/payments/{id}/pdf",
+    tag = "payments",
+    params(
+        ("id" = Uuid, Path, description = "Operational payment id"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Operational payment PDF", content_type = "application/pdf"),
+        (status = 400, description = "Unsupported format or invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Operational payment not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_payment_pdf(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let payment =
+        service::get_operational_payment(&state.pool, id, user.role().can_manage_payroll()).await?;
+    if query.format() != crate::pdf::PdfFormat::A4 {
+        return Err(AppError::BadRequest(
+            "the ticket80 format is not supported for payments; use format=a4".to_string(),
+        ));
+    }
+
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes =
+        crate::pdf::treasury::render_operational_payment_pdf(&payment, &context, Utc::now())
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, payment_id = %id, "failed to render payment PDF");
+                AppError::Internal("failed to render payment PDF".to_string())
+            })?;
+
+    let filename = crate::pdf::format_doc_number(
+        crate::pdf::DocNumberKind::Payment,
+        payment.doc_number,
+        context.locale,
+    );
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Reverse a standalone operational payment via an auditable contra-entry.

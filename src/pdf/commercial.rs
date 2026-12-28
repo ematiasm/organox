@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
+use crate::payments::operational::{OperationalPaymentKind, PaymentDirection};
 use crate::pdf::http::PdfContext;
 use crate::pdf::i18n::{PdfLabels, PdfWatermark};
 use crate::pdf::world::{PdfError, logo_path_for_content_type, render_pdf};
@@ -134,6 +135,63 @@ pub(crate) fn build_a4_commercial_payload(
     }
 
     payload
+}
+
+pub(crate) fn tender_line(
+    labels: PdfLabels,
+    method: &str,
+    wallet: &str,
+    amount: Decimal,
+    reference: Option<&str>,
+    note: Option<&str>,
+) -> String {
+    let locale = labels.locale();
+    let mut line = format!(
+        "{}: {} — {}: {} — {}",
+        labels.payment(),
+        method,
+        labels.wallet(),
+        wallet,
+        crate::pdf::format_money(amount, locale)
+    );
+    if let Some(reference) = clean_owned(reference) {
+        line.push_str(&format!(" — {}: {}", labels.reference(), reference));
+    }
+    if let Some(note) = clean_owned(note) {
+        line.push_str(&format!(" — {}: {}", labels.note(), note));
+    }
+    line
+}
+
+pub(crate) fn payment_kind_label(kind: OperationalPaymentKind, labels: PdfLabels) -> &'static str {
+    match kind {
+        OperationalPaymentKind::SalePayment => labels.payment_kind_sale_payment(),
+        OperationalPaymentKind::PurchasePayment => labels.payment_kind_purchase_payment(),
+        OperationalPaymentKind::CustomerReceipt => labels.payment_kind_customer_receipt(),
+        OperationalPaymentKind::SupplierPayment => labels.payment_kind_supplier_payment(),
+        OperationalPaymentKind::CreditNoteRefund => labels.payment_kind_credit_note_refund(),
+        OperationalPaymentKind::PurchaseReturnRefund => {
+            labels.payment_kind_purchase_return_refund()
+        }
+        OperationalPaymentKind::CustomerCreditRefund => {
+            labels.payment_kind_customer_credit_refund()
+        }
+        OperationalPaymentKind::SupplierCreditRefund => {
+            labels.payment_kind_supplier_credit_refund()
+        }
+        OperationalPaymentKind::ExpensePayment => labels.payment_kind_expense_payment(),
+        OperationalPaymentKind::EmployeePayment => labels.payment_kind_employee_payment(),
+    }
+}
+
+pub(crate) fn payment_direction_label(
+    direction: PaymentDirection,
+    labels: PdfLabels,
+) -> &'static str {
+    match direction {
+        PaymentDirection::Inflow => labels.direction_inflow(),
+        PaymentDirection::Outflow => labels.direction_outflow(),
+    }
 }
 
 pub(crate) fn meta_row(label: &str, value: impl Into<String>) -> Value {

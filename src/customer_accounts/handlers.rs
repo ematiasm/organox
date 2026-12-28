@@ -38,6 +38,10 @@ pub fn router() -> Router<AppState> {
             get(list_receipts).post(collect_receipt),
         )
         .route("/customers/{id}/receipts/{receipt_id}", get(get_receipt))
+        .route(
+            "/customers/{id}/receipts/{receipt_id}/pdf",
+            get(get_receipt_pdf),
+        )
         .route("/customers/{id}/credit-refunds", post(refund_credit))
         .route("/accounts/receivables", get(list_receivables))
 }
@@ -609,6 +613,82 @@ async fn get_receipt(
         return Err(AppError::NotFound);
     };
     Ok(Json(to_receipt_log(receipt)))
+}
+
+/// Render one customer receipt as an A4 document or an 80mm thermal ticket.
+#[utoipa::path(
+    get,
+    operation_id = "customer_accounts_get_receipt_pdf",
+    path = "/api/v1/customers/{id}/receipts/{receipt_id}/pdf",
+    tag = "customer_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Customer ID"),
+        ("receipt_id" = Uuid, Path, description = "Ledger entry id of the receipt"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Customer receipt PDF", content_type = "application/pdf"),
+        (status = 400, description = "Invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown customer or receipt", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_receipt_pdf(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath((id, receipt_id)): AppPath<(Uuid, Uuid)>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let Some(receipt) = service::get_receipt(&state.pool, id, receipt_id).await? else {
+        return Err(AppError::NotFound);
+    };
+    let customer = crate::customers::service::get_customer(&state.pool, id).await?;
+    let tenders = match receipt.operational_payment_id {
+        Some(payment_id) => {
+            crate::payments::service::get_operational_payment(
+                &state.pool,
+                payment_id,
+                user.role().can_manage_payroll(),
+            )
+            .await?
+            .tenders
+        }
+        None => Vec::new(),
+    };
+
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::treasury::render_customer_receipt_pdf(
+        &receipt,
+        &customer,
+        &tenders,
+        &context,
+        query.format(),
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, receipt_id = %receipt_id, "failed to render receipt PDF");
+        AppError::Internal("failed to render receipt PDF".to_string())
+    })?;
+
+    let filename = receipt
+        .doc_number
+        .map(|number| {
+            crate::pdf::format_doc_number(
+                crate::pdf::DocNumberKind::Payment,
+                number,
+                context.locale,
+            )
+        })
+        .unwrap_or_else(|| format!("receipt-{}", receipt.entry_id));
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Accounts receivable report across customers with an open position.

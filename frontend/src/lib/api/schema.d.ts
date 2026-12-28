@@ -482,6 +482,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/customers/{id}/receipts/{receipt_id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render one customer receipt as an A4 document or an 80mm thermal ticket. */
+        get: operations["customer_accounts_get_receipt_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/expense-categories": {
         parameters: {
             query?: never;
@@ -594,6 +611,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/expenses/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render one expense as an A4 PDF document.
+         * @description Expenses have no draft state — `ExpenseStatus` is `pending`, `partial`,
+         *     `paid`, or `voided` — so every expense can be printed; voided expenses
+         *     render with the localized void watermark. Only the `a4` format is
+         *     supported; `ticket80` is rejected with `400`.
+         */
+        get: operations["expenses_get_expense_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/expenses/{id}/void": {
         parameters: {
             query?: never;
@@ -700,6 +740,28 @@ export interface paths {
         };
         /** Inspect one operational payment with its full ordered tender breakdown. */
         get: operations["payments_get_payment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/payments/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render one operational payment as an A4 PDF document.
+         * @description Preserves the same payroll redaction as `GET /api/v1/payments/{id}`: a
+         *     manager never receives employee or payroll settlement details. Only the
+         *     `a4` format is supported; `ticket80` is rejected with `400`.
+         */
+        get: operations["payments_get_payment_pdf"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2177,6 +2239,26 @@ export interface paths {
          *     opens with its wallet, method, allocations and positive amount.
          */
         get: operations["supplier_accounts_get_payment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suppliers/{id}/payments/{payment_id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render one supplier payment as an A4 PDF document.
+         * @description Only the `a4` format is supported; `ticket80` is rejected with `400`.
+         */
+        get: operations["supplier_accounts_get_payment_pdf"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7888,6 +7970,65 @@ export interface operations {
             };
         };
     };
+    customer_accounts_get_receipt_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+                /** @description Ledger entry id of the receipt */
+                receipt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Customer receipt PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer or receipt */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     expenses_list_categories: {
         parameters: {
             query?: {
@@ -8442,6 +8583,63 @@ export interface operations {
             };
         };
     };
+    expenses_get_expense_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Expense ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Expense PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expense not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     expenses_void_expense: {
         parameters: {
             query?: never;
@@ -8794,6 +8992,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperationalPaymentDetailResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Operational payment not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payments_get_payment_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Operational payment id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Operational payment PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description No session */
@@ -13702,6 +13957,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SupplierPaymentLogResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown supplier or payment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    supplier_accounts_get_payment_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Supplier ID */
+                id: string;
+                /** @description Ledger entry id of the payment */
+                payment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Supplier payment PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description No session */
