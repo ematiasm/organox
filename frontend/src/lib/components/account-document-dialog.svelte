@@ -43,7 +43,13 @@
 	} from '$lib/i18n/index.svelte.ts';
 	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
-	import { commercialPdfPath, isCommercialPdfAvailable, salePdfPath } from '$lib/pdf';
+	import {
+		commercialPdfPath,
+		customerReceiptPdfPath,
+		isCommercialPdfAvailable,
+		salePdfPath,
+		supplierPaymentPdfPath
+	} from '$lib/pdf';
 	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 
@@ -799,6 +805,18 @@
 				{/if}
 
 				<DialogFooter>
+					{#if loaded.receipt && target.party === 'customer'}
+						<PdfActions
+							class="sm:mr-auto"
+							path={customerReceiptPdfPath(target.customerId, target.entry.id)}
+							filename={formatDocNumber(
+								'payment',
+								loaded.receipt.doc_number ?? target.entry.doc_number
+							) ?? undefined}
+							supportsTicket80
+							defaultFormat="a4"
+						/>
+					{/if}
 					<Button variant="secondary" size="sm" onclick={onClose}>{t('common.close')}</Button>
 				</DialogFooter>
 			{:else if loaded?.kind === 'purchase'}
@@ -1161,6 +1179,17 @@
 				{/if}
 
 				<DialogFooter>
+					{#if loaded.payment && target.party === 'supplier'}
+						<PdfActions
+							class="sm:mr-auto"
+							path={supplierPaymentPdfPath(target.supplierId, target.entry.id)}
+							filename={formatDocNumber(
+								'payment',
+								loaded.payment.doc_number ?? target.entry.doc_number
+							) ?? undefined}
+							supportsTicket80={false}
+						/>
+					{/if}
 					<Button variant="secondary" size="sm" onclick={onClose}>{t('common.close')}</Button>
 				</DialogFooter>
 			{:else if loaded?.kind === 'entry_only'}

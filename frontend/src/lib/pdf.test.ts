@@ -5,12 +5,16 @@ import { ApiError } from './api/client.ts';
 import {
 	buildPdfUrl,
 	commercialPdfPath,
+	customerReceiptPdfPath,
 	downloadPdf,
+	expensePdfPath,
 	fetchPdfBlob,
 	isCommercialPdfAvailable,
 	parseContentDispositionFilename,
+	paymentPdfPath,
 	printPdf,
 	salePdfPath,
+	supplierPaymentPdfPath,
 	type PdfAnchorElement,
 	type PdfEnvironment,
 	type PdfIframeElement,
@@ -97,6 +101,43 @@ describe('commercialPdfPath and isCommercialPdfAvailable', () => {
 
 	it('keeps the existing sales PDF path unchanged', () => {
 		assert.equal(salePdfPath('sale-1'), '/api/v1/sales/sale-1/pdf');
+	});
+});
+
+describe('Phase 3 Treasury and Expenses PDF paths', () => {
+	it('builds encoded operational payment paths', () => {
+		assert.equal(
+			paymentPdfPath('01950000-0000-7000-8000-000000000001'),
+			'/api/v1/payments/01950000-0000-7000-8000-000000000001/pdf'
+		);
+		assert.equal(paymentPdfPath('a/b?c'), '/api/v1/payments/a%2Fb%3Fc/pdf');
+	});
+
+	it('builds encoded customer receipt paths', () => {
+		assert.equal(
+			customerReceiptPdfPath('cust-1', 'rec-1'),
+			'/api/v1/customers/cust-1/receipts/rec-1/pdf'
+		);
+		assert.equal(
+			customerReceiptPdfPath('a/b?c', 'r/1?x'),
+			'/api/v1/customers/a%2Fb%3Fc/receipts/r%2F1%3Fx/pdf'
+		);
+	});
+
+	it('builds encoded supplier payment paths', () => {
+		assert.equal(
+			supplierPaymentPdfPath('sup-1', 'pay-1'),
+			'/api/v1/suppliers/sup-1/payments/pay-1/pdf'
+		);
+		assert.equal(
+			supplierPaymentPdfPath('s/1?x', 'p/2?y'),
+			'/api/v1/suppliers/s%2F1%3Fx/payments/p%2F2%3Fy/pdf'
+		);
+	});
+
+	it('builds encoded expense paths', () => {
+		assert.equal(expensePdfPath('exp-1'), '/api/v1/expenses/exp-1/pdf');
+		assert.equal(expensePdfPath('e/x?y'), '/api/v1/expenses/e%2Fx%3Fy/pdf');
 	});
 });
 

@@ -48,7 +48,12 @@
 
 	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { payrollSettlementHref } from '$lib/operational-payments';
-	import { commercialPdfPath, isCommercialPdfAvailable, salePdfPath } from '$lib/pdf';
+	import {
+		commercialPdfPath,
+		expensePdfPath,
+		isCommercialPdfAvailable,
+		salePdfPath
+	} from '$lib/pdf';
 
 	let { source, role }: { source: MovementDocumentSource; role?: Role } = $props();
 
@@ -770,6 +775,13 @@
 				{@render meta(t('expenses.table.description'), expense.description)}
 				{@render meta(t('expenses.detail.note'), expense.note ?? t('common.none'))}
 			</dl>
+			<div class="mt-3">
+				<PdfActions
+					path={expensePdfPath(expense.id)}
+					filename={docNumber ?? undefined}
+					supportsTicket80={false}
+				/>
+			</div>
 		</header>
 		<div class="grid gap-4 px-5 py-4">
 			<dl

@@ -43,7 +43,9 @@
 		payrollPaymentHref,
 		resolvePaymentDocument
 	} from '$lib/operational-payments';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
+	import { paymentPdfPath } from '$lib/pdf';
 	import { cn } from '$lib/utils';
 
 	let {
@@ -365,7 +367,16 @@
 			<footer
 				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
 			>
-				<span class="text-xs text-muted-foreground">{t('operationalPayments.drawerHelper')}</span>
+				<div class="flex flex-wrap items-center gap-2">
+					<PdfActions
+						path={paymentPdfPath(detail.id)}
+						filename={payDocNumber ?? undefined}
+						supportsTicket80={false}
+					/>
+					<span class="text-xs text-muted-foreground">
+						{t('operationalPayments.drawerHelper')}
+					</span>
+				</div>
 				<div class="flex items-center gap-2">
 					{#if canReverseOperationalPayment(detail, role)}
 						<Button
