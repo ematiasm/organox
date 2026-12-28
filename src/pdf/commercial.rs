@@ -201,6 +201,21 @@ pub(crate) fn meta_row(label: &str, value: impl Into<String>) -> Value {
     })
 }
 
+pub(crate) fn signature_entry(label: &str, name: Option<String>) -> Value {
+    json!({
+        "label": label,
+        "name": name,
+    })
+}
+
+/// Attach optional signature areas to an A4 commercial payload.
+pub(crate) fn with_signatures(mut payload: Value, signatures: Vec<Value>) -> Value {
+    if !signatures.is_empty() {
+        payload["signatures"] = Value::Array(signatures);
+    }
+    payload
+}
+
 pub(crate) async fn render_commercial_a4(
     context: &PdfContext,
     payload: &Value,

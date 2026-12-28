@@ -50,6 +50,7 @@ pub fn router() -> Router<AppState> {
             "/payroll/settlements/{id}",
             get(get_settlement).patch(update_settlement),
         )
+        .route("/payroll/settlements/{id}/pdf", get(get_settlement_pdf))
         .route(
             "/payroll/settlements/{id}/payments",
             post(record_settlement_payment),
@@ -1011,6 +1012,72 @@ async fn get_settlement(
     user.require_payroll_access()?;
     let settlement = service::get_settlement(&state.pool, id).await?;
     Ok(Json(to_settlement_response(settlement)))
+}
+
+/// Render one payroll settlement as an A4 PDF document (`owner`-only).
+///
+/// Payroll settlements have no draft state — `PayrollSettlementStatus` is
+/// `pending`, `partial`, `paid`, or `voided` — so every settlement can be
+/// printed; voided settlements render with the localized void watermark. Only
+/// the `a4` format is supported; `ticket80` is rejected with `400`.
+#[utoipa::path(
+    get,
+    operation_id = "payroll_get_settlement_pdf",
+    path = "/api/v1/payroll/settlements/{id}/pdf",
+    tag = "payroll",
+    params(
+        ("id" = Uuid, Path, description = "Payroll settlement ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Payroll settlement PDF", content_type = "application/pdf"),
+        (status = 400, description = "Unsupported format or invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 403, description = "Only owners can access payroll", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Payroll settlement not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_settlement_pdf(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    user.require_payroll_access()?;
+    let settlement = service::get_settlement(&state.pool, id).await?;
+    if query.format() != crate::pdf::PdfFormat::A4 {
+        return Err(AppError::BadRequest(
+            "the ticket80 format is not supported for payroll settlements; use format=a4"
+                .to_string(),
+        ));
+    }
+
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::payroll_settlements::render_payroll_settlement_pdf(
+        &settlement,
+        &context,
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, settlement_id = %id, "failed to render payroll settlement PDF");
+        AppError::Internal("failed to render payroll settlement PDF".to_string())
+    })?;
+
+    let filename = crate::pdf::format_doc_number(
+        crate::pdf::DocNumberKind::PayrollSettlement,
+        settlement.doc_number,
+        context.locale,
+    );
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Update only mutable settlement metadata (`due_date`, `note`) (`owner`-only).

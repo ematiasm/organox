@@ -316,6 +316,114 @@ impl PdfLabels {
         self.pick("Employee", "Empleado")
     }
 
+    pub fn username(&self) -> &'static str {
+        self.pick("Username", "Usuario")
+    }
+
+    pub fn period_start(&self) -> &'static str {
+        self.pick("Period start", "Inicio del período")
+    }
+
+    pub fn period_end(&self) -> &'static str {
+        self.pick("Period end", "Fin del período")
+    }
+
+    pub fn settlement_date(&self) -> &'static str {
+        self.pick("Settlement date", "Fecha de liquidación")
+    }
+
+    pub fn base_amount(&self) -> &'static str {
+        self.pick("Base amount", "Monto base")
+    }
+
+    pub fn additions(&self) -> &'static str {
+        self.pick("Additions", "Adiciones")
+    }
+
+    pub fn deductions(&self) -> &'static str {
+        self.pick("Deductions", "Deducciones")
+    }
+
+    pub fn additions_total(&self) -> &'static str {
+        self.pick("Additions total", "Total de adiciones")
+    }
+
+    pub fn deductions_total(&self) -> &'static str {
+        self.pick("Deductions total", "Total de deducciones")
+    }
+
+    pub fn net_total(&self) -> &'static str {
+        self.pick("Net total", "Total neto")
+    }
+
+    pub fn payments(&self) -> &'static str {
+        self.pick("Payments", "Pagos")
+    }
+
+    pub fn allocations(&self) -> &'static str {
+        self.pick("Allocations", "Asignaciones")
+    }
+
+    pub fn allocation(&self) -> &'static str {
+        self.pick("Allocation", "Asignación")
+    }
+
+    pub fn source(&self) -> &'static str {
+        self.pick("Source", "Origen")
+    }
+
+    pub fn advance_credit(&self) -> &'static str {
+        self.pick("Advance credit", "Crédito de adelanto")
+    }
+
+    pub fn allocation_active(&self) -> &'static str {
+        self.pick("Active", "Activa")
+    }
+
+    pub fn allocation_reversed(&self) -> &'static str {
+        self.pick("Reversed", "Revertida")
+    }
+
+    pub fn payment_status_active(&self) -> &'static str {
+        self.pick("Active", "Activo")
+    }
+
+    pub fn payment_status_reversed(&self) -> &'static str {
+        self.pick("Reversed", "Revertido")
+    }
+
+    pub fn payroll_status_pending(&self) -> &'static str {
+        self.pick("Pending", "Pendiente")
+    }
+
+    pub fn payroll_status_partial(&self) -> &'static str {
+        self.pick("Partial", "Parcial")
+    }
+
+    pub fn payroll_status_paid(&self) -> &'static str {
+        self.pick("Paid", "Pagado")
+    }
+
+    pub fn payroll_status_voided(&self) -> &'static str {
+        self.pick("Voided", "Anulado")
+    }
+
+    pub fn voided_at(&self) -> &'static str {
+        self.pick("Voided at", "Anulado el")
+    }
+
+    pub fn void_reason(&self) -> &'static str {
+        self.pick("Void reason", "Motivo de anulación")
+    }
+
+    pub fn employer_signature(&self) -> &'static str {
+        self.pick("Employer signature", "Firma del empleador")
+    }
+
+    pub fn employee_signature(&self) -> &'static str {
+        self.pick("Employee signature", "Firma del empleado")
+    }
+
     pub fn available_credit(&self) -> &'static str {
         self.pick("Available credit", "Crédito disponible")
     }
@@ -538,5 +646,28 @@ mod tests {
         assert_eq!(es.expense_status_partial(), "Pago parcial");
         assert_eq!(en.document_type_invoice(), "Invoice");
         assert_eq!(es.document_type_invoice(), "Factura");
+    }
+
+    #[test]
+    fn payroll_labels_are_localized() {
+        let en = PdfLabels::new(AppLocale::En);
+        let es = PdfLabels::new(AppLocale::Es);
+
+        assert_eq!(en.username(), "Username");
+        assert_eq!(es.username(), "Usuario");
+        assert_eq!(en.period_start(), "Period start");
+        assert_eq!(es.period_start(), "Inicio del período");
+        assert_eq!(en.base_amount(), "Base amount");
+        assert_eq!(es.base_amount(), "Monto base");
+        assert_eq!(en.additions(), "Additions");
+        assert_eq!(es.additions(), "Adiciones");
+        assert_eq!(en.deductions(), "Deductions");
+        assert_eq!(es.deductions(), "Deducciones");
+        assert_eq!(en.payroll_status_partial(), "Partial");
+        assert_eq!(es.payroll_status_partial(), "Parcial");
+        assert_eq!(en.employer_signature(), "Employer signature");
+        assert_eq!(es.employer_signature(), "Firma del empleador");
+        assert_eq!(en.employee_signature(), "Employee signature");
+        assert_eq!(es.employee_signature(), "Firma del empleado");
     }
 }

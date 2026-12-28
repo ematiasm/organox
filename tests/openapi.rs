@@ -1599,6 +1599,57 @@ fn commercial_pdf_endpoints_query_parameters_and_schemas_are_documented() {
 }
 
 #[test]
+fn payroll_pdf_endpoint_query_parameters_responses_and_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let operation = paths
+        .get("/api/v1/payroll/settlements/{id}/pdf")
+        .and_then(|entry| entry.get("get"))
+        .expect("missing GET /api/v1/payroll/settlements/{id}/pdf");
+
+    assert_eq!(operation["operationId"], "payroll_get_settlement_pdf");
+    let tags = operation["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|tag| tag == "payroll"),
+        "GET /api/v1/payroll/settlements/{{id}}/pdf must be tagged under payroll"
+    );
+
+    let parameters = operation["parameters"].as_array().expect("parameters");
+    let query_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "query")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    for name in ["format", "disposition", "lang"] {
+        assert!(
+            query_names.contains(&name),
+            "GET /api/v1/payroll/settlements/{{id}}/pdf missing query parameter {name}"
+        );
+    }
+    let path_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "path")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    assert_eq!(path_names, vec!["id"]);
+
+    for status in ["200", "400", "401", "403", "404"] {
+        assert!(
+            !operation["responses"][status].is_null(),
+            "GET /api/v1/payroll/settlements/{{id}}/pdf missing {status} response"
+        );
+    }
+    assert!(
+        !operation["responses"]["200"]["content"]["application/pdf"].is_null(),
+        "200 response must document application/pdf"
+    );
+    assert!(
+        !operation["responses"]["403"]["content"]["application/problem+json"]["schema"].is_null(),
+        "403 must use application/problem+json Problem schema"
+    );
+}
+
+#[test]
 fn treasury_expenses_pdf_endpoints_query_parameters_and_schemas_are_documented() {
     let doc = spec_json();
     let paths = doc["paths"].as_object().expect("paths object");

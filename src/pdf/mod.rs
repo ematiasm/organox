@@ -6,6 +6,7 @@ pub mod expenses;
 pub mod format;
 pub mod http;
 pub mod i18n;
+pub mod payroll_settlements;
 pub mod purchase_orders;
 pub mod purchase_returns;
 pub mod purchases;
