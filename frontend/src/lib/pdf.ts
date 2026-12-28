@@ -126,9 +126,48 @@ function resolveEnvironment(overrides?: Partial<PdfEnvironment>): PdfEnvironment
 	return { ...defaultEnvironment(), ...overrides };
 }
 
+/** Commercial documents that expose an A4-only PDF endpoint. */
+export type CommercialDocumentKind =
+	| 'purchase'
+	| 'purchase_order'
+	| 'credit_note'
+	| 'purchase_return';
+
+const COMMERCIAL_PDF_BASE: Record<CommercialDocumentKind, string> = {
+	purchase: '/api/v1/purchases',
+	purchase_order: '/api/v1/purchase-orders',
+	credit_note: '/api/v1/credit-notes',
+	purchase_return: '/api/v1/purchase-returns'
+};
+
 /** Build the API path for a sale's PDF endpoint. */
 export function salePdfPath(saleId: string): string {
 	return `/api/v1/sales/${encodeURIComponent(saleId)}/pdf`;
+}
+
+/** Build the A4 PDF API path for a commercial document. */
+export function commercialPdfPath(kind: CommercialDocumentKind, id: string): string {
+	return `${COMMERCIAL_PDF_BASE[kind]}/${encodeURIComponent(id)}/pdf`;
+}
+
+/**
+ * Whether a commercial document exposes Print/Download PDF actions. Drafts are
+ * excluded on purchases and purchase orders; credit notes and purchase returns
+ * have no draft state and stay available after reversal.
+ */
+export function isCommercialPdfAvailable(
+	kind: CommercialDocumentKind,
+	status?: string | null
+): boolean {
+	switch (kind) {
+		case 'purchase':
+			return status === 'completed';
+		case 'purchase_order':
+			return status === 'confirmed' || status === 'converted' || status === 'cancelled';
+		case 'credit_note':
+		case 'purchase_return':
+			return true;
+	}
 }
 
 /**
