@@ -931,6 +931,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/payroll/settlements/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render one payroll settlement as an A4 PDF document (`owner`-only).
+         * @description Payroll settlements have no draft state — `PayrollSettlementStatus` is
+         *     `pending`, `partial`, `paid`, or `voided` — so every settlement can be
+         *     printed; voided settlements render with the localized void watermark. Only
+         *     the `a4` format is supported; `ticket80` is rejected with `400`.
+         */
+        get: operations["payroll_get_settlement_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/payroll/settlements/{id}/void": {
         parameters: {
             query?: never;
@@ -9891,6 +9914,72 @@ export interface operations {
             };
             /** @description Invalid input, empty action, no advance credit, inactive payment method, or payment exceeding remaining balance */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    payroll_get_settlement_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Payroll settlement ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Payroll settlement PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Unsupported format or invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can access payroll */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Payroll settlement not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

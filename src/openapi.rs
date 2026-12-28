@@ -168,6 +168,7 @@ pub struct Problem {
         crate::payroll::handlers::list_settlements,
         crate::payroll::handlers::create_settlement,
         crate::payroll::handlers::get_settlement,
+        crate::payroll::handlers::get_settlement_pdf,
         crate::payroll::handlers::update_settlement,
         crate::payroll::handlers::record_profile_payment,
         crate::payroll::handlers::record_settlement_payment,
@@ -603,6 +604,7 @@ mod tests {
             "/api/v1/payroll/profiles/{id}/payments",
             "/api/v1/payroll/settlements",
             "/api/v1/payroll/settlements/{id}",
+            "/api/v1/payroll/settlements/{id}/pdf",
             "/api/v1/payroll/settlements/{id}/payments",
             "/api/v1/payroll/settlements/{id}/void",
         ] {

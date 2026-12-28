@@ -253,6 +253,34 @@
   )
 }
 
+#let a4-signature-block(entries) = {
+  let cells = ()
+  let columns = ()
+  for entry in entries {
+    let signature-label = clean(field(entry, "label", default: none))
+    let name = clean(field(entry, "name", default: none))
+    columns.push(1fr)
+    cells.push(block(width: 100%, breakable: false, [
+      #line(length: 100%, stroke: 0.6pt + rgb("#111827"))
+      #v(1.5mm)
+      #if signature-label != none {
+        text(size: 9pt, weight: "semibold", signature-label)
+      }
+      #if name != none {
+        linebreak()
+        text(size: 8.5pt, fill: rgb("#4b5563"), name)
+      }
+    ]))
+  }
+  if cells.len() == 0 { return [] }
+  grid(
+    columns: columns,
+    column-gutter: 12mm,
+    align: left + top,
+    ..cells,
+  )
+}
+
 #let a4-footer(payload) = {
   let notice = standard-notice(payload)
   let custom = document-footer(payload)
@@ -354,6 +382,14 @@
   if body != none {
     v(4mm)
     body
+  }
+
+  let signatures = field(payload, "signatures", default: none)
+  if type(signatures) == array and signatures.len() > 0 {
+    block(width: 100%, breakable: false, [
+      #v(10mm)
+      #a4-signature-block(signatures)
+    ])
   }
 }
 

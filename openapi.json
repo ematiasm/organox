@@ -4416,6 +4416,103 @@
         }
       }
     },
+    "/api/v1/payroll/settlements/{id}/pdf": {
+      "get": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Render one payroll settlement as an A4 PDF document (`owner`-only).",
+        "description": "Payroll settlements have no draft state — `PayrollSettlementStatus` is\n`pending`, `partial`, `paid`, or `voided` — so every settlement can be\nprinted; voided settlements render with the localized void watermark. Only\nthe `a4` format is supported; `ticket80` is rejected with `400`.",
+        "operationId": "payroll_get_settlement_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payroll settlement ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payroll settlement PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Unsupported format or invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can access payroll",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payroll settlement not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/payroll/settlements/{id}/void": {
       "post": {
         "tags": [
