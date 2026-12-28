@@ -1,7 +1,9 @@
 //! Minimal embedded Typst world and PDF compilation entry points.
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+
+use tokio::sync::Semaphore;
 
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Binding, Bytes, Dict, Str, Value};
@@ -17,6 +19,8 @@ use crate::business_profile::model::StoredLogo;
 const COMMON_TYP: &str = include_str!("templates/_common.typ");
 const BASE_A4_TYP: &str = include_str!("templates/_base_a4.typ");
 const BASE_TICKET_TYP: &str = include_str!("templates/_base_ticket80.typ");
+const SALE_A4_TYP: &str = include_str!("templates/sale_a4.typ");
+const SALE_TICKET_TYP: &str = include_str!("templates/sale_ticket80.typ");
 
 /// Bundled fonts parsed once from `typst_assets::fonts()`.
 static FONTS: LazyLock<Vec<Font>> = LazyLock::new(|| {
@@ -31,6 +35,24 @@ static FONT_BOOK: LazyLock<LazyHash<FontBook>> =
 
 /// Base Typst standard library without request-specific inputs.
 static BASE_LIBRARY: LazyLock<Library> = LazyLock::new(|| Library::builder().build());
+
+/// Cap on concurrent Typst compilations inside this process.
+static COMPILE_SEMAPHORE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
+    let permits = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2);
+    Arc::new(Semaphore::new(permits))
+});
+
+/// Virtual path for a stored logo matching its canonical MIME type.
+pub(crate) fn logo_path_for_content_type(content_type: &str) -> &'static str {
+    let content_type = content_type.trim().to_ascii_lowercase();
+    match content_type.as_str() {
+        "image/jpeg" | "image/jpg" => "/logo.jpg",
+        "image/webp" => "/logo.webp",
+        _ => "/logo.png",
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PdfError {
@@ -55,12 +77,7 @@ struct LogoAsset {
 
 impl LogoAsset {
     fn from_stored(logo: StoredLogo) -> Self {
-        let content_type = logo.content_type.trim().to_ascii_lowercase();
-        let path = match content_type.as_str() {
-            "image/jpeg" | "image/jpg" => "/logo.jpg",
-            "image/webp" => "/logo.webp",
-            _ => "/logo.png",
-        };
+        let path = logo_path_for_content_type(&logo.content_type);
         Self {
             path,
             bytes: Bytes::new(logo.data),
@@ -79,6 +96,8 @@ fn template_source(vpath: &str) -> Option<&'static str> {
         "/templates/_common.typ" => Some(COMMON_TYP),
         "/templates/_base_a4.typ" => Some(BASE_A4_TYP),
         "/templates/_base_ticket80.typ" => Some(BASE_TICKET_TYP),
+        "/templates/sale_a4.typ" => Some(SALE_A4_TYP),
+        "/templates/sale_ticket80.typ" => Some(SALE_TICKET_TYP),
         _ => None,
     }
 }
@@ -259,9 +278,16 @@ pub async fn render_pdf(
 ) -> Result<Vec<u8>, PdfError> {
     let template_path = template_path.to_string();
     let payload_json = payload_json.to_string();
-    tokio::task::spawn_blocking(move || compile_pdf_sync(&template_path, &payload_json, logo))
+    let permit = Arc::clone(&COMPILE_SEMAPHORE)
+        .acquire_owned()
         .await
-        .map_err(|err| PdfError::Task(err.to_string()))?
+        .map_err(|err| PdfError::Task(err.to_string()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        compile_pdf_sync(&template_path, &payload_json, logo)
+    })
+    .await
+    .map_err(|err| PdfError::Task(err.to_string()))?
 }
 
 #[cfg(test)]
@@ -278,6 +304,7 @@ mod tests {
     const JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAAIAAgDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AC0qMdP/2Q==";
     const WEBP_B64: &str =
         "UklGRjQAAABXRUJQVlA4ICgAAABwAQCdASoIAAgAAgA0JaACdAF1AAD+71EuuLmyIo/+Ur/43f7suYQA";
+    const WIDE_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAZAAAAAoCAIAAABfMzs3AAAAgUlEQVR42u3UQQ0AAAjEsBOBWCQiCxuQNKmCPZbqAXghEgCGBWBYgGEBGBaAYQGGBWBYAIYFGBaAYQEYFmBYAIYFYFiAYQEYFoBhAYYFYFgAhgUYFoBhARgWYFgAhgVgWIBhARgWYFgqAIYFYFiAYQEYFoBhAYYFYFgAhgUYFsAlC+TUBt6HABgBAAAAAElFTkSuQmCC";
 
     fn payload(extra: serde_json::Value) -> String {
         let mut value = json!({
@@ -425,6 +452,39 @@ mod tests {
             FrameItem::Group(group) => frame_has_image(&group.frame),
             _ => false,
         })
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct ImageBounds {
+        x_pt: f64,
+        y_pt: f64,
+        width_pt: f64,
+        height_pt: f64,
+    }
+
+    fn collect_frame_images(frame: &Frame, origin: Point, entries: &mut Vec<ImageBounds>) {
+        for (pos, item) in frame.items() {
+            let at = origin + *pos;
+            match item {
+                FrameItem::Image(_, size, _) => entries.push(ImageBounds {
+                    x_pt: at.x.to_pt(),
+                    y_pt: at.y.to_pt(),
+                    width_pt: size.x.to_pt(),
+                    height_pt: size.y.to_pt(),
+                }),
+                FrameItem::Group(group) => {
+                    let group_origin = at + Point::new(group.transform.tx, group.transform.ty);
+                    collect_frame_images(&group.frame, group_origin, entries);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn page_images(page: &Page) -> Vec<ImageBounds> {
+        let mut entries = Vec::new();
+        collect_frame_images(&page.frame, Point::zero(), &mut entries);
+        entries
     }
 
     fn long_footer() -> String {
@@ -670,11 +730,177 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn ticket_wide_logo_is_constrained_within_page_bounds() {
+        let pages = layout_pages(
+            "/templates/_base_ticket80.typ",
+            &payload(json!({})),
+            Some(logo("image/png", WIDE_PNG_B64)),
+        );
+        assert_eq!(pages.len(), 1);
+        let page_width = pages[0].frame.width().to_pt();
+        let page_height = pages[0].frame.height().to_pt();
+        let images = page_images(&pages[0]);
+        assert!(
+            !images.is_empty(),
+            "wide logo must be rendered on the ticket"
+        );
+        let max_content_width_pt = 68.0 * 72.0 / 25.4 + 0.5;
+        for image in images {
+            assert!(
+                image.x_pt >= 0.0,
+                "logo must start inside the page (x={:.2}pt)",
+                image.x_pt
+            );
+            assert!(
+                image.y_pt >= 0.0,
+                "logo must start inside the page vertically (y={:.2}pt)",
+                image.y_pt
+            );
+            assert!(
+                image.x_pt + image.width_pt <= page_width + 0.5,
+                "logo must not overflow the page width (right={:.2}pt, page={:.2}pt)",
+                image.x_pt + image.width_pt,
+                page_width
+            );
+            assert!(
+                image.y_pt + image.height_pt <= page_height + 0.5,
+                "logo must not overflow the page height (bottom={:.2}pt, page={:.2}pt)",
+                image.y_pt + image.height_pt,
+                page_height
+            );
+            assert!(
+                image.width_pt <= max_content_width_pt,
+                "wide logo width {:.2}pt must be constrained to the content width",
+                image.width_pt
+            );
+        }
+        assert_all_text_within_page(&pages);
+    }
+
     #[tokio::test]
     async fn async_render_runs_through_spawn_blocking() {
         let bytes = render_pdf("/templates/_base_a4.typ", &payload(json!({})), None)
             .await
             .expect("async render");
         assert!(bytes.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn sale_templates_render_items_summary_and_long_text_within_page_bounds() {
+        let labels = json!({
+            "page": "Page",
+            "issued": "Issued",
+            "tax_id": "Tax ID",
+            "item": "Item",
+            "sku": "SKU",
+            "qty": "Qty",
+            "unit_price": "Unit Price",
+            "subtotal": "Subtotal",
+            "total": "Total",
+            "payment": "Payment",
+            "on_account": "On account",
+            "wallet": "Wallet",
+            "reference": "Reference",
+            "note": "Note",
+            "payment_document": "Payment document",
+        });
+        let long_name = "Extra long product description ".repeat(8);
+        let a4 = json!({
+            "locale": "en",
+            "title": "Sale",
+            "doc_number": "S-42",
+            "status": "Completed",
+            "standard_notice": "Internal document — Not a tax invoice",
+            "emitted_at": "3/5/26, 1:05 PM",
+            "labels": labels,
+            "letterhead": {
+                "trade_name": "Corner Store",
+                "legal_name": "Corner Store LLC",
+                "address": "123 Main St",
+                "phone": "+1 555 0100",
+                "email": "store@example.com",
+                "tax_id": "TAX-123",
+                "document_footer": long_footer(),
+            },
+            "meta": [
+                {"label": "Customer", "value": "Ana Pérez"},
+                {"label": "Tax ID", "value": "30-70999888-1"}
+            ],
+            "table": {
+                "columns": [
+                    {"label": "Item", "align": "left"},
+                    {"label": "SKU", "align": "left"},
+                    {"label": "Qty", "align": "right"},
+                    {"label": "Unit Price", "align": "right"},
+                    {"label": "Subtotal", "align": "right"}
+                ],
+                "rows": [[
+                    long_name,
+                    "FLO-1234567890",
+                    "2.5 kg",
+                    "100.00",
+                    "250.00"
+                ]]
+            },
+            "body": [
+                "Total: 250.00",
+                "Payment: Cash — Wallet: Caja — 150.00",
+                "On account: 60.00"
+            ]
+        });
+        let ticket = json!({
+            "locale": "en",
+            "title": "Sale",
+            "doc_number": "S-42",
+            "status": "Completed",
+            "standard_notice": "Internal document — Not a tax invoice",
+            "emitted_at": "3/5/26, 1:05 PM",
+            "labels": labels,
+            "letterhead": {
+                "trade_name": "Corner Store",
+                "document_footer": long_footer(),
+            },
+            "meta": [
+                {"label": "Customer", "value": "Ana Pérez"}
+            ],
+            "sale": {
+                "items": [{
+                    "name": long_name,
+                    "sku": "FLO-1234567890",
+                    "quantity_unit": "2.5 kg",
+                    "unit_price": "100.00",
+                    "subtotal": "250.00"
+                }],
+                "summary": [
+                    "Total: 250.00",
+                    "Payment: Cash — 150.00",
+                    "On account: 60.00"
+                ]
+            }
+        });
+
+        for (template, payload) in [
+            ("/templates/sale_a4.typ", &a4),
+            ("/templates/sale_ticket80.typ", &ticket),
+        ] {
+            let pages = layout_pages(template, &payload.to_string(), None);
+            let text = pages
+                .iter()
+                .map(|page| page_text(&extract_page_texts(page)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("Sale"), "{template} must render title");
+            assert!(text.contains("S-42"), "{template} must render doc number");
+            assert!(
+                text.contains("FOOTER-START") && text.contains("FOOTER-END"),
+                "{template} must render the full document footer"
+            );
+            assert!(
+                text.contains("Total: 250.00"),
+                "{template} must render the summary"
+            );
+            assert_all_text_within_page(&pages);
+        }
     }
 }

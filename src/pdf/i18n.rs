@@ -139,6 +139,34 @@ impl PdfLabels {
     pub fn note(&self) -> &'static str {
         self.pick("Note", "Nota")
     }
+
+    pub fn sale_title(&self) -> &'static str {
+        self.pick("Sale", "Venta")
+    }
+
+    pub fn sale_draft(&self) -> &'static str {
+        self.pick("Draft", "Borrador")
+    }
+
+    pub fn sale_completed(&self) -> &'static str {
+        self.pick("Completed", "Completada")
+    }
+
+    pub fn walk_in_customer(&self) -> &'static str {
+        self.pick("Walk-in customer", "Consumidor final")
+    }
+
+    pub fn reference(&self) -> &'static str {
+        self.pick("Reference", "Referencia")
+    }
+
+    pub fn wallet(&self) -> &'static str {
+        self.pick("Wallet", "Billetera")
+    }
+
+    pub fn payment_document(&self) -> &'static str {
+        self.pick("Payment document", "Comprobante de pago")
+    }
 }
 
 #[cfg(test)]
@@ -203,5 +231,19 @@ mod tests {
         assert_eq!(es.on_account(), "En cuenta");
         assert_eq!(en.due_date(), "Due date");
         assert_eq!(es.due_date(), "Vencimiento");
+        assert_eq!(en.sale_title(), "Sale");
+        assert_eq!(es.sale_title(), "Venta");
+        assert_eq!(en.sale_draft(), "Draft");
+        assert_eq!(es.sale_draft(), "Borrador");
+        assert_eq!(en.sale_completed(), "Completed");
+        assert_eq!(es.sale_completed(), "Completada");
+        assert_eq!(en.walk_in_customer(), "Walk-in customer");
+        assert_eq!(es.walk_in_customer(), "Consumidor final");
+        assert_eq!(en.reference(), "Reference");
+        assert_eq!(es.reference(), "Referencia");
+        assert_eq!(en.wallet(), "Wallet");
+        assert_eq!(es.wallet(), "Billetera");
+        assert_eq!(en.payment_document(), "Payment document");
+        assert_eq!(es.payment_document(), "Comprobante de pago");
     }
 }

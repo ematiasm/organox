@@ -170,8 +170,18 @@ fn spanish_month_short(month: u32) -> &'static str {
     }
 }
 
-fn format_time(hour: u32, minute: u32, locale: AppLocale, time_format: AppTimeFormat) -> String {
+fn effective_time_format(locale: AppLocale, time_format: AppTimeFormat) -> AppTimeFormat {
     match time_format {
+        AppTimeFormat::Auto => match locale {
+            AppLocale::En => AppTimeFormat::H12,
+            AppLocale::Es => AppTimeFormat::H23,
+        },
+        explicit => explicit,
+    }
+}
+
+fn format_time(hour: u32, minute: u32, locale: AppLocale, time_format: AppTimeFormat) -> String {
+    match effective_time_format(locale, time_format) {
         AppTimeFormat::H23 => format!("{hour:02}:{minute:02}"),
         AppTimeFormat::Auto | AppTimeFormat::H12 => {
             let hour12 = if hour.is_multiple_of(12) {
@@ -317,7 +327,12 @@ mod tests {
         );
         assert_eq!(
             format_datetime(instant, AppLocale::Es, "UTC", AppTimeFormat::Auto),
-            "5/3/24, 1:05 p. m."
+            "5/3/24, 13:05"
+        );
+        assert_ne!(
+            format_datetime(instant, AppLocale::En, "UTC", AppTimeFormat::Auto),
+            format_datetime(instant, AppLocale::Es, "UTC", AppTimeFormat::Auto),
+            "Auto must follow each locale's natural hour cycle"
         );
         assert_eq!(
             format_datetime(instant, AppLocale::Es, "UTC", AppTimeFormat::H12),

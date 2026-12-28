@@ -3,6 +3,7 @@
 pub mod format;
 pub mod http;
 pub mod i18n;
+pub mod sales;
 pub mod world;
 
 pub use format::{
