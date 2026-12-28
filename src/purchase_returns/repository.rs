@@ -723,6 +723,15 @@ pub(super) async fn load_return_by_id_in(
     )))
 }
 
+/// Load a single purchase return by id through the same projection as `for_purchase`.
+pub async fn find_purchase_return(
+    pool: &PgPool,
+    purchase_return_id: Uuid,
+) -> Result<Option<PurchaseReturnDetail>, RepoError> {
+    let mut conn = pool.acquire().await?;
+    load_return_by_id_in(&mut conn, purchase_return_id).await
+}
+
 async fn load_returns(
     pool: &PgPool,
     purchase_id: Uuid,

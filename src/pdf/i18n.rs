@@ -167,6 +167,110 @@ impl PdfLabels {
     pub fn payment_document(&self) -> &'static str {
         self.pick("Payment document", "Comprobante de pago")
     }
+
+    pub fn purchase_title(&self) -> &'static str {
+        self.pick("Purchase", "Compra")
+    }
+
+    pub fn purchase_order_title(&self) -> &'static str {
+        self.pick("Purchase order", "Pedido de compra")
+    }
+
+    pub fn credit_note_title(&self) -> &'static str {
+        self.pick("Credit note", "Nota de crédito")
+    }
+
+    pub fn purchase_return_title(&self) -> &'static str {
+        self.pick("Purchase return", "Devolución de compra")
+    }
+
+    pub fn status_draft(&self) -> &'static str {
+        self.pick("Draft", "Borrador")
+    }
+
+    pub fn status_completed(&self) -> &'static str {
+        self.pick("Completed", "Completada")
+    }
+
+    pub fn status_confirmed(&self) -> &'static str {
+        self.pick("Confirmed", "Confirmado")
+    }
+
+    pub fn status_converted(&self) -> &'static str {
+        self.pick("Converted", "Convertido")
+    }
+
+    pub fn status_cancelled(&self) -> &'static str {
+        self.pick("Cancelled", "Cancelado")
+    }
+
+    pub fn status_issued(&self) -> &'static str {
+        self.pick("Issued", "Emitida")
+    }
+
+    pub fn status_reversed(&self) -> &'static str {
+        self.pick("Reversed", "Revertida")
+    }
+
+    pub fn purchase_date(&self) -> &'static str {
+        self.pick("Purchase date", "Fecha de compra")
+    }
+
+    pub fn external_reference(&self) -> &'static str {
+        self.pick("External reference", "Referencia externa")
+    }
+
+    pub fn ordered_qty(&self) -> &'static str {
+        self.pick("Ordered qty", "Cant. pedida")
+    }
+
+    pub fn unit_cost(&self) -> &'static str {
+        self.pick("Unit cost", "Costo unitario")
+    }
+
+    pub fn sale(&self) -> &'static str {
+        self.pick("Sale", "Venta")
+    }
+
+    pub fn purchase(&self) -> &'static str {
+        self.pick("Purchase", "Compra")
+    }
+
+    pub fn reason(&self) -> &'static str {
+        self.pick("Reason", "Motivo")
+    }
+
+    pub fn debt_cancelled(&self) -> &'static str {
+        self.pick("Debt cancelled", "Deuda cancelada")
+    }
+
+    pub fn credit_granted(&self) -> &'static str {
+        self.pick("Credit granted", "Crédito otorgado")
+    }
+
+    pub fn refund(&self) -> &'static str {
+        self.pick("Refund", "Reembolso")
+    }
+
+    pub fn reversed_at(&self) -> &'static str {
+        self.pick("Reversed at", "Revertido el")
+    }
+
+    pub fn reversal_reason(&self) -> &'static str {
+        self.pick("Reversal reason", "Motivo de reversión")
+    }
+
+    pub fn confirmed_at(&self) -> &'static str {
+        self.pick("Confirmed at", "Confirmado el")
+    }
+
+    pub fn cancelled_at(&self) -> &'static str {
+        self.pick("Cancelled at", "Cancelado el")
+    }
+
+    pub fn converted_at(&self) -> &'static str {
+        self.pick("Converted at", "Convertido el")
+    }
 }
 
 #[cfg(test)]

@@ -213,6 +213,17 @@ pub async fn for_sale(pool: &PgPool, sale_id: Uuid) -> Result<SaleCreditSummary,
         .ok_or(CreditNotesError::SaleNotFound)
 }
 
+/// Read a single credit note with its lines, refunds, and account effects.
+pub async fn get_detail(
+    pool: &PgPool,
+    credit_note_id: Uuid,
+) -> Result<CreditNoteDetail, CreditNotesError> {
+    repository::find_credit_note(pool, credit_note_id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(CreditNotesError::CreditNoteNotFound)
+}
+
 /// Issue a credit note for a charged sale.
 ///
 /// Validate before touching the database: the shape of the request is a client

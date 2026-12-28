@@ -210,6 +210,17 @@ pub async fn for_purchase(
         .ok_or(PurchaseReturnsError::PurchaseNotFound)
 }
 
+/// Read a single purchase return with its lines, refunds, and account effects.
+pub async fn get_detail(
+    pool: &PgPool,
+    purchase_return_id: Uuid,
+) -> Result<PurchaseReturnDetail, PurchaseReturnsError> {
+    repository::find_purchase_return(pool, purchase_return_id)
+        .await
+        .map_err(map_repo_error)?
+        .ok_or(PurchaseReturnsError::PurchaseReturnNotFound)
+}
+
 pub struct CreatePurchaseReturnInput<'a> {
     pub purchase_id: Uuid,
     pub actor: Uuid,
