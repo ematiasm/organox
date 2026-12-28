@@ -572,15 +572,15 @@ async fn load_public_letterhead_projects_only_public_fields_and_logo(pool: PgPoo
 
     // None of the owner-only bank values may leak through the projection.
     let rendered = format!("{letterhead:?}");
-    for secret in [
+    for bank_marker in [
         "Banco Secreto",
         "CBU-SECRETO-123",
         "Titular Secreto",
         "Nota bancaria privada",
     ] {
         assert!(
-            !rendered.contains(secret),
-            "public letterhead leaked {secret}: {rendered}"
+            !rendered.contains(bank_marker),
+            "public letterhead leaked an owner-only bank field"
         );
     }
 }
