@@ -6,6 +6,7 @@
 		type PurchaseReturn,
 		type PurchaseReturnsSummary
 	} from '$lib/api/client';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import PurchaseReturnOriginCard from '$lib/components/purchase-return-origin-card.svelte';
 	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
@@ -33,6 +34,7 @@
 		formatNumber,
 		t
 	} from '$lib/i18n/index.svelte.ts';
+	import { commercialPdfPath, isCommercialPdfAvailable } from '$lib/pdf';
 
 	let {
 		purchaseReturn,
@@ -219,6 +221,13 @@
 			{/if}
 
 			<DialogFooter>
+				{#if isCommercialPdfAvailable('purchase_return')}
+					<PdfActions
+						class="sm:mr-auto"
+						path={commercialPdfPath('purchase_return', ret.id)}
+						filename={returnDocNumber ?? undefined}
+					/>
+				{/if}
 				{#if !ret.is_reversed}
 					<Button
 						type="button"

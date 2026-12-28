@@ -8,6 +8,7 @@
 		type SurplusMode
 	} from '$lib/api/client';
 	import { maxCents, minCents, parseCents } from '$lib/money';
+	import { commercialPdfPath, isCommercialPdfAvailable } from '$lib/pdf';
 	import {
 		formatDateTime,
 		formatDocNumber,
@@ -17,6 +18,7 @@
 		tp
 	} from '$lib/i18n/index.svelte.ts';
 	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -612,6 +614,15 @@
 										>
 											{t('reversal.action')}
 										</Button>
+									{/if}
+									{#if isCommercialPdfAvailable('purchase_return')}
+										<div class="mt-2">
+											<PdfActions
+												compact
+												path={commercialPdfPath('purchase_return', ret.id)}
+												filename={formatDocNumber('purchase_return', ret.doc_number) ?? undefined}
+											/>
+										</div>
 									{/if}
 								</TableCell>
 							</TableRow>

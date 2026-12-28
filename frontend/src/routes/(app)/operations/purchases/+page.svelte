@@ -19,6 +19,7 @@
 	import PurchaseCostUpdatesDrawer from '$lib/components/purchase-cost-updates-drawer.svelte';
 	import PurchaseReturnCreateDialog from '$lib/components/purchase-return-create-dialog.svelte';
 	import PurchaseReturnDetailDialog from '$lib/components/purchase-return-detail-dialog.svelte';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import {
 		autoOnAccountFromPayments,
 		formatCents,
@@ -75,6 +76,7 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import { commercialPdfPath, isCommercialPdfAvailable } from '$lib/pdf';
 	import { cn } from '$lib/utils';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import SearchIcon from '@lucide/svelte/icons/search';
@@ -2187,6 +2189,7 @@
 									'payment',
 									purchaseReturn.payment_doc_number
 								)}
+								<div class="grid gap-1.5">
 								<button
 									type="button"
 									onclick={() => {
@@ -2254,6 +2257,16 @@
 										</span>
 									{/if}
 								</button>
+								{#if isCommercialPdfAvailable('purchase_return')}
+									<div class="flex justify-end">
+										<PdfActions
+											compact
+											path={commercialPdfPath('purchase_return', purchaseReturn.id)}
+											filename={returnDocNumber ?? undefined}
+										/>
+									</div>
+								{/if}
+								</div>
 							{/each}
 						</div>
 					</section>
@@ -2269,6 +2282,13 @@
 			<footer
 				class="flex flex-wrap items-center justify-end gap-3 border-t border-border px-5 py-3.5"
 			>
+				{#if isCommercialPdfAvailable('purchase', inspected.status)}
+					<PdfActions
+						class="sm:mr-auto"
+						path={commercialPdfPath('purchase', inspected.id)}
+						filename={inspectedDocNumber ?? undefined}
+					/>
+				{/if}
 				<div class="flex items-center gap-2">
 					{#if inspected.status === 'completed'}
 						<Button

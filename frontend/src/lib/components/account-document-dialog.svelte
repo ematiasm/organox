@@ -43,7 +43,7 @@
 	} from '$lib/i18n/index.svelte.ts';
 	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
-	import { salePdfPath } from '$lib/pdf';
+	import { commercialPdfPath, isCommercialPdfAvailable, salePdfPath } from '$lib/pdf';
 	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 
@@ -672,6 +672,13 @@
 				{/if}
 
 				<DialogFooter>
+					{#if loaded.note && isCommercialPdfAvailable('credit_note')}
+						<PdfActions
+							class="sm:mr-auto"
+							path={commercialPdfPath('credit_note', loaded.note.id)}
+							filename={formatDocNumber('credit_note', loaded.note.doc_number) ?? undefined}
+						/>
+					{/if}
 					{#if loaded.note && !loaded.note.is_reversed}
 						<Button
 							type="button"
@@ -893,6 +900,13 @@
 				{/if}
 
 				<DialogFooter>
+					{#if isCommercialPdfAvailable('purchase', loaded.purchase.status)}
+						<PdfActions
+							class="sm:mr-auto"
+							path={commercialPdfPath('purchase', loaded.purchase.id)}
+							filename={formatDocNumber('purchase', loaded.purchase.doc_number) ?? undefined}
+						/>
+					{/if}
 					<Button
 						variant="outline"
 						size="sm"
@@ -1018,6 +1032,13 @@
 				{/if}
 
 				<DialogFooter>
+					{#if loaded.ret && isCommercialPdfAvailable('purchase_return')}
+						<PdfActions
+							class="sm:mr-auto"
+							path={commercialPdfPath('purchase_return', loaded.ret.id)}
+							filename={formatDocNumber('purchase_return', loaded.ret.doc_number) ?? undefined}
+						/>
+					{/if}
 					{#if loaded.ret && !loaded.ret.is_reversed}
 						<Button
 							type="button"

@@ -48,7 +48,7 @@
 
 	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { payrollSettlementHref } from '$lib/operational-payments';
-	import { salePdfPath } from '$lib/pdf';
+	import { commercialPdfPath, isCommercialPdfAvailable, salePdfPath } from '$lib/pdf';
 
 	let { source, role }: { source: MovementDocumentSource; role?: Role } = $props();
 
@@ -337,6 +337,14 @@
 					{@render meta(t('common.note'), purchase.note)}
 				{/if}
 			</dl>
+			{#if isCommercialPdfAvailable('purchase', purchase.status)}
+				<div class="mt-3">
+					<PdfActions
+						path={commercialPdfPath('purchase', purchase.id)}
+						filename={docNumber ?? undefined}
+					/>
+				</div>
+			{/if}
 		</header>
 		<div class="grid gap-4 px-5 py-4">
 			<section>
@@ -479,6 +487,14 @@
 					{@render meta(t('common.operator'), note.operator?.display_name ?? t('common.none'))}
 					{@render meta(t('common.reason'), note.reason ?? t('common.none'))}
 				</dl>
+				{#if isCommercialPdfAvailable('credit_note')}
+					<div class="mt-3">
+						<PdfActions
+							path={commercialPdfPath('credit_note', note.id)}
+							filename={docNumber ?? undefined}
+						/>
+					</div>
+				{/if}
 			</header>
 			<div class="grid gap-4 px-5 py-4">
 				<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3">
@@ -596,6 +612,14 @@
 					{@render meta(t('common.operator'), ret.operator?.display_name ?? t('common.none'))}
 					{@render meta(t('common.reason'), ret.reason ?? t('common.none'))}
 				</dl>
+				{#if isCommercialPdfAvailable('purchase_return')}
+					<div class="mt-3">
+						<PdfActions
+							path={commercialPdfPath('purchase_return', ret.id)}
+							filename={docNumber ?? undefined}
+						/>
+					</div>
+				{/if}
 			</header>
 			<div class="grid gap-4 px-5 py-4">
 				<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3">

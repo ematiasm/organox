@@ -11,6 +11,7 @@
 	import { describeError } from '$lib/api/errors';
 	import ProductPicker from '$lib/components/product-picker.svelte';
 	import PurchaseOrderPreviewDialog from '$lib/components/purchase-order-preview-dialog.svelte';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -43,6 +44,7 @@
 		type QuantityValidationError,
 		type UnitCostValidationError
 	} from '$lib/purchase-orders';
+	import { commercialPdfPath, isCommercialPdfAvailable } from '$lib/pdf';
 	import { cn } from '$lib/utils';
 
 	let { data } = $props();
@@ -622,6 +624,14 @@
 									<span class="font-mono text-[0.68rem] text-muted-foreground">
 										{order.purchase_id}
 									</span>
+								</div>
+							{/if}
+							{#if isCommercialPdfAvailable('purchase_order', order.status)}
+								<div class="mt-1.5">
+									<PdfActions
+										path={commercialPdfPath('purchase_order', order.id)}
+										filename={docNumberLabel(order)}
+									/>
 								</div>
 							{/if}
 						</div>
