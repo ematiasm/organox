@@ -355,6 +355,7 @@ All routes live under `/api/v1` (`src/payroll/handlers.rs`, merged in
 | GET | `/payroll/settlements?payroll_profile_id=&status=&date_from=&date_to=&overdue_only=&q=&limit=&before_id=` | Keyset-paginated settlement list (`settlement_date DESC, created_at DESC, id DESC`; `limit` 1..=100, default 50; searches `PAY-XXXXXX`, employee name/username, note; `422` invalid range/cursor) |
 | POST | `/payroll/settlements` | Create a settlement with manual `items`, optional `apply_advances` (default `true`), 0..=20 upfront tenders, note, and idempotency key (`201`, or `200` replay; `400` text bound, `404` profile, `409` idempotency/busy, `422` validation/tenders exceed) |
 | GET | `/payroll/settlements/{id}` | Settlement detail with items, linked payments/tenders, allocations, and derived balances (`404`) |
+| GET | `/payroll/settlements/{id}/pdf` | Owner-only settlement PDF (`a4` only; `ticket80` → `400`, manager → `403`); see [PDF documents](pdf-documents.md#endpoint-matrix) |
 | PATCH | `/payroll/settlements/{id}` | Tri-state update of `due_date`/`note` (`200`; `404`, `409` voided, `422` empty patch/invalid/due date before settlement date) |
 | POST | `/payroll/settlements/{id}/payments` | Apply available advance credit and/or 0..=20 split tenders to a settlement (`201`, or `200` advance-only/replay; `400` text bound, `404`, `409` voided/already paid/idempotency/busy, `422` empty action/no credit/method/tenders exceed) |
 | POST | `/payroll/settlements/{id}/void` | Owner-only reversal of only the accrual entry, releasing allocated cash to advance credit (`200`, or `200` replay; `404`, `409` already voided/idempotency/busy, `422` invalid reason/key) |
@@ -385,8 +386,14 @@ idempotency keys trimmed to 1..=100 characters. Tender text over bounds returns
     deep-linked with `?settlement=<id>`): breakdown, inline tri-state edit of
     `due_date`/`note`, payment history with tenders and allocations, apply
     advances and/or split tenders, owner-only **Reverse payment** via
-    `ReversalDialog`, and owner-only **Void settlement** with a warning that
-    allocated cash returns to available advance credit rather than cash.
+    `ReversalDialog`, owner-only **Void settlement** with a warning that
+    allocated cash returns to available advance credit rather than cash, and
+    **Print** / **Download PDF** actions (`PdfActions`). The PDF endpoint is
+    owner-only (`manager` → `403`), A4-only (`ticket80` → `400`), renders a
+    void watermark when the settlement is voided, and includes the
+    employer/employee signature block along with employee, period, dates,
+    base plus additions/deductions, net/paid/outstanding, payments and
+    allocations; see [PDF documents](pdf-documents.md).
   - **Employees** tab: search and active-only toggle, employee rows showing
     username, pay frequency, base salary, hire date, profile status, derived
     payable/advance/net balances, and actions to edit the profile, record an

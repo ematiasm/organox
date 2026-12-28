@@ -8,6 +8,7 @@
 		type PayrollSettlement
 	} from '$lib/api/client';
 	import { describeError } from '$lib/api/errors';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -35,6 +36,7 @@
 	} from '$lib/i18n/index.svelte.ts';
 	import { formatCents, parseCents } from '$lib/money';
 	import { normalizeReversalReason } from '$lib/operational-payments';
+	import { payrollSettlementPdfPath } from '$lib/pdf';
 	import {
 		MAX_PAYROLL_NOTE_LENGTH,
 		MAX_PAYROLL_TENDERS,
@@ -1242,6 +1244,11 @@
 				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
 			>
 				<div class="flex flex-wrap items-center gap-2">
+					<PdfActions
+						path={payrollSettlementPdfPath(detail.id)}
+						filename={formatDocNumber('payroll_settlement', detail.doc_number) ?? undefined}
+						supportsTicket80={false}
+					/>
 					{#if showVoidAction}
 						<Button
 							type="button"

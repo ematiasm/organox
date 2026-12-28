@@ -10,6 +10,7 @@ sources:
   - migrations/0006_expenses.sql
   - migrations/0007_payroll_enum.sql
   - migrations/0008_payroll.sql
+  - migrations/0009_business_profile_document_footer.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
   - src/ledger/mod.rs
   - src/money.rs
@@ -609,6 +610,7 @@ erDiagram
         text phone
         text email
         text tax_id
+        text document_footer
         text bank_name
         text bank_account
         text bank_account_holder
@@ -691,7 +693,9 @@ stock go negative), and `order_supplier_fallback` (`last_supplier` default,
 `lowest_cost` or `manual`: the store-wide supplier fallback used when
 purchase-order generation finds neither a preferred nor a sole active supplier;
 `app_settings_order_supplier_fallback_check` guards the three values).
-`business_profile` stores store identity, contact,
+`business_profile` stores store identity, contact, an optional
+`document_footer` printed on generated PDFs (`char_length(document_footer) <=
+300`, added by `migrations/0009_business_profile_document_footer.sql`),
 owner-only bank data, and optional logo bytes (`octet_length(logo_data) <=
 524288`, 512 KiB; `logo_data` and magic-byte-detected `logo_content_type` are
 both `NULL` or both set, with MIME `image/png`, `image/jpeg` or `image/webp`).
@@ -773,7 +777,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `sessions` | Live sessions keyed by SHA-256 of cookie token | `token_hash bytea PK`, `user_id`, `user_agent`, `expires_at` | `auth::service` | No |
 | `login_attempts` | Per-username brute-force counter and lockout (no FK to `users`) | `username citext PK`, `failed_count`, `window_start`, `blocked_until` | `ratelimit::AccountLimiter` | No |
 | `app_settings` | Singleton store timezone, default locale, hour format, out-of-stock sales policy, and purchase-order supplier fallback | `id boolean PK`, `timezone text` (validated IANA name, default `UTC`), `locale text` (`en`/`es`, default `en`), `time_format text` (`auto`/`h12`/`h23`, default `auto`), `allow_out_of_stock_sales boolean` (default `false`), `order_supplier_fallback text` (`last_supplier` default, `lowest_cost`, `manual`; `app_settings_order_supplier_fallback_check`) | `settings::service` | No |
-| `business_profile` | Singleton store identity, contact, owner-only bank details, and optional logo bytes (PNG/JPEG/WebP, at most 512 KiB, stored with magic-byte-detected MIME type) | `id boolean PK`, `trade_name`, `legal_name`, `address`, `phone`, `email`, `tax_id`, `bank_name`, `bank_account`, `bank_account_holder`, `bank_note`, `logo_data bytea`, `logo_content_type text` | `business_profile::service` | No |
+| `business_profile` | Singleton store identity, contact, optional PDF document footer, owner-only bank details, and optional logo bytes (PNG/JPEG/WebP, at most 512 KiB, stored with magic-byte-detected MIME type) | `id boolean PK`, `trade_name`, `legal_name`, `address`, `phone`, `email`, `tax_id`, `document_footer` (at most 300 characters), `bank_name`, `bank_account`, `bank_account_holder`, `bank_note`, `logo_data bytea`, `logo_content_type text` | `business_profile::service` | No |
 
 ## Money: types, units and where rounding happens
 

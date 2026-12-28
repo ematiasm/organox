@@ -12,6 +12,7 @@ import {
 	isCommercialPdfAvailable,
 	parseContentDispositionFilename,
 	paymentPdfPath,
+	payrollSettlementPdfPath,
 	printPdf,
 	salePdfPath,
 	supplierPaymentPdfPath,
@@ -138,6 +139,19 @@ describe('Phase 3 Treasury and Expenses PDF paths', () => {
 	it('builds encoded expense paths', () => {
 		assert.equal(expensePdfPath('exp-1'), '/api/v1/expenses/exp-1/pdf');
 		assert.equal(expensePdfPath('e/x?y'), '/api/v1/expenses/e%2Fx%3Fy/pdf');
+	});
+});
+
+describe('Phase 4 Payroll Settlements PDF paths', () => {
+	it('builds encoded payroll settlement paths', () => {
+		assert.equal(
+			payrollSettlementPdfPath('01950000-0000-7000-8000-000000000001'),
+			'/api/v1/payroll/settlements/01950000-0000-7000-8000-000000000001/pdf'
+		);
+		assert.equal(
+			payrollSettlementPdfPath('a/b?c'),
+			'/api/v1/payroll/settlements/a%2Fb%3Fc/pdf'
+		);
 	});
 });
 
