@@ -150,6 +150,26 @@ export function commercialPdfPath(kind: CommercialDocumentKind, id: string): str
 	return `${COMMERCIAL_PDF_BASE[kind]}/${encodeURIComponent(id)}/pdf`;
 }
 
+/** Build the A4 PDF API path for an operational payment. */
+export function paymentPdfPath(paymentId: string): string {
+	return `/api/v1/payments/${encodeURIComponent(paymentId)}/pdf`;
+}
+
+/** Build the A4/ticket80 PDF API path for a customer receipt. */
+export function customerReceiptPdfPath(customerId: string, receiptId: string): string {
+	return `/api/v1/customers/${encodeURIComponent(customerId)}/receipts/${encodeURIComponent(receiptId)}/pdf`;
+}
+
+/** Build the A4 PDF API path for a supplier payment. */
+export function supplierPaymentPdfPath(supplierId: string, paymentId: string): string {
+	return `/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments/${encodeURIComponent(paymentId)}/pdf`;
+}
+
+/** Build the A4 PDF API path for an expense. */
+export function expensePdfPath(expenseId: string): string {
+	return `/api/v1/expenses/${encodeURIComponent(expenseId)}/pdf`;
+}
+
 /**
  * Whether a commercial document exposes Print/Download PDF actions. Drafts are
  * excluded on purchases and purchase orders; credit notes and purchase returns

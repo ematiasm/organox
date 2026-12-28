@@ -9,6 +9,7 @@
 		type PaymentMethod
 	} from '$lib/api/client';
 	import { describeError } from '$lib/api/errors';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import ReversalDialog from '$lib/components/reversal-dialog.svelte';
 	import { Badge, type BadgeVariant } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -53,6 +54,7 @@
 		tp
 	} from '$lib/i18n/index.svelte.ts';
 	import { parseCents } from '$lib/money';
+	import { expensePdfPath } from '$lib/pdf';
 	import {
 		REVERSAL_REASON_MAX_LENGTH,
 		normalizeReversalReason
@@ -1003,6 +1005,11 @@
 				class="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5"
 			>
 				<div class="flex flex-wrap items-center gap-2">
+					<PdfActions
+						path={expensePdfPath(detail.id)}
+						filename={formatDocNumber('expense', detail.doc_number) ?? undefined}
+						supportsTicket80={false}
+					/>
 					{#if showVoidAction}
 						<Button
 							type="button"
