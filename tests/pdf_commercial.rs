@@ -431,11 +431,16 @@ async fn seed_purchase_return(pool: &PgPool, actor: Uuid) -> (Uuid, i64) {
     (created.ret.id, created.ret.doc_number)
 }
 
-fn assert_problem(status: StatusCode, headers: &HeaderMap, expected: StatusCode, msg: &str) {
-    assert_eq!(status, expected, "{msg}");
+fn assert_problem(
+    status: StatusCode,
+    headers: &HeaderMap,
+    expected: StatusCode,
+    label: &'static str,
+) {
+    assert_eq!(status, expected, "{label}");
     assert!(
         header_str(headers, "content-type").starts_with("application/problem+json"),
-        "{msg}: expected problem+json error response"
+        "{label}: expected problem+json error response"
     );
 }
 
@@ -451,14 +456,26 @@ fn assert_pdf_contract(headers: &HeaderMap, disposition: &str, filename: &str) {
 
 #[sqlx::test]
 async fn unauthenticated_commercial_pdf_endpoints_return_401(pool: PgPool) {
-    for uri in [
-        format!("/api/v1/purchases/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/purchase-orders/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/credit-notes/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/purchase-returns/{}/pdf", Uuid::now_v7()),
+    for (label, uri) in [
+        (
+            "purchase",
+            format!("/api/v1/purchases/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "purchase-order",
+            format!("/api/v1/purchase-orders/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "credit-note",
+            format!("/api/v1/credit-notes/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "purchase-return",
+            format!("/api/v1/purchase-returns/{}/pdf", Uuid::now_v7()),
+        ),
     ] {
         let (status, headers, _) = send_raw(&pool, "GET", &uri, None, None).await;
-        assert_problem(status, &headers, StatusCode::UNAUTHORIZED, &uri);
+        assert_problem(status, &headers, StatusCode::UNAUTHORIZED, label);
     }
 }
 
@@ -467,14 +484,26 @@ async fn missing_commercial_pdf_endpoints_return_404(pool: PgPool) {
     let (_, password) = seed_user_with_password(&pool, "commercial_404", Role::Manager).await;
     let cookie = login_cookie(&pool, "commercial_404", &password).await;
 
-    for uri in [
-        format!("/api/v1/purchases/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/purchase-orders/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/credit-notes/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/purchase-returns/{}/pdf", Uuid::now_v7()),
+    for (label, uri) in [
+        (
+            "purchase",
+            format!("/api/v1/purchases/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "purchase-order",
+            format!("/api/v1/purchase-orders/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "credit-note",
+            format!("/api/v1/credit-notes/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "purchase-return",
+            format!("/api/v1/purchase-returns/{}/pdf", Uuid::now_v7()),
+        ),
     ] {
         let (status, headers, _) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
-        assert_problem(status, &headers, StatusCode::NOT_FOUND, &uri);
+        assert_problem(status, &headers, StatusCode::NOT_FOUND, label);
     }
 }
 
@@ -484,16 +513,28 @@ async fn invalid_query_params_return_400_for_all_commercial_pdf_endpoints(pool: 
     let cookie = login_cookie(&pool, "commercial_badq", &password).await;
 
     let bases = [
-        format!("/api/v1/purchases/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/purchase-orders/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/credit-notes/{}/pdf", Uuid::now_v7()),
-        format!("/api/v1/purchase-returns/{}/pdf", Uuid::now_v7()),
+        (
+            "purchase",
+            format!("/api/v1/purchases/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "purchase-order",
+            format!("/api/v1/purchase-orders/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "credit-note",
+            format!("/api/v1/credit-notes/{}/pdf", Uuid::now_v7()),
+        ),
+        (
+            "purchase-return",
+            format!("/api/v1/purchase-returns/{}/pdf", Uuid::now_v7()),
+        ),
     ];
-    for base in bases {
+    for (label, base) in bases {
         for query in ["format=letter", "disposition=download", "lang=fr"] {
             let uri = format!("{base}?{query}");
             let (status, headers, _) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
-            assert_problem(status, &headers, StatusCode::BAD_REQUEST, &uri);
+            assert_problem(status, &headers, StatusCode::BAD_REQUEST, label);
         }
     }
 }
@@ -524,12 +565,18 @@ async fn draft_purchase_and_draft_purchase_order_pdf_return_409(pool: PgPool) {
     .expect("draft order");
     let draft_order_id = draft_orders[0].id;
 
-    for uri in [
-        format!("/api/v1/purchases/{draft_purchase_id}/pdf"),
-        format!("/api/v1/purchase-orders/{draft_order_id}/pdf"),
+    for (label, uri) in [
+        (
+            "purchase draft",
+            format!("/api/v1/purchases/{draft_purchase_id}/pdf"),
+        ),
+        (
+            "purchase-order draft",
+            format!("/api/v1/purchase-orders/{draft_order_id}/pdf"),
+        ),
     ] {
         let (status, headers, body) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
-        assert_problem(status, &headers, StatusCode::CONFLICT, &uri);
+        assert_problem(status, &headers, StatusCode::CONFLICT, label);
         let parsed: Value = serde_json::from_slice(&body).expect("problem JSON");
         assert_eq!(parsed["status"], 409);
     }
@@ -644,7 +691,12 @@ async fn completed_purchase_a4_pdf_headers_details_and_localization(pool: PgPool
     for query in ["format=ticket80", "format=ticket80&lang=es"] {
         let uri = format!("/api/v1/purchases/{purchase_id}/pdf?{query}");
         let (status, headers, _) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
-        assert_problem(status, &headers, StatusCode::BAD_REQUEST, &uri);
+        assert_problem(
+            status,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "purchase ticket80",
+        );
     }
 }
 
@@ -718,7 +770,12 @@ async fn purchase_order_a4_pdf_headers_details_cancel_watermark_and_localization
     for query in ["format=ticket80", "format=ticket80&lang=es"] {
         let uri = format!("/api/v1/purchase-orders/{order_id}/pdf?{query}");
         let (status, headers, _) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
-        assert_problem(status, &headers, StatusCode::BAD_REQUEST, &uri);
+        assert_problem(
+            status,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "purchase-order ticket80",
+        );
     }
 
     purchase_orders::cancel(&pool, order_id, owner_id)
@@ -832,7 +889,12 @@ async fn credit_note_a4_pdf_headers_parent_details_refunds_and_reversal(pool: Pg
     for query in ["format=ticket80", "format=ticket80&lang=es"] {
         let uri = format!("/api/v1/credit-notes/{note_id}/pdf?{query}");
         let (status, headers, _) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
-        assert_problem(status, &headers, StatusCode::BAD_REQUEST, &uri);
+        assert_problem(
+            status,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "credit-note ticket80",
+        );
     }
 
     credit_notes::reverse(
@@ -971,7 +1033,12 @@ async fn purchase_return_a4_pdf_headers_parent_details_refunds_and_reversal(pool
     for query in ["format=ticket80", "format=ticket80&lang=es"] {
         let uri = format!("/api/v1/purchase-returns/{return_id}/pdf?{query}");
         let (status, headers, _) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
-        assert_problem(status, &headers, StatusCode::BAD_REQUEST, &uri);
+        assert_problem(
+            status,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "purchase-return ticket80",
+        );
     }
 
     purchase_returns::reverse(
@@ -1073,14 +1140,30 @@ async fn commercial_pdfs_never_expose_private_bank_fields(pool: PgPool) {
     let (note_id, _) = seed_credit_note(&pool, owner_id).await;
     let (return_id, _) = seed_purchase_return(&pool, owner_id).await;
 
-    for uri in [
-        format!("/api/v1/purchases/{purchase_id}/pdf?lang=en"),
-        format!("/api/v1/purchase-orders/{order_id}/pdf?lang=en"),
-        format!("/api/v1/credit-notes/{note_id}/pdf?lang=en"),
-        format!("/api/v1/purchase-returns/{return_id}/pdf?lang=en"),
+    for (label, uri) in [
+        (
+            "purchase",
+            format!("/api/v1/purchases/{purchase_id}/pdf?lang=en"),
+        ),
+        (
+            "purchase-order",
+            format!("/api/v1/purchase-orders/{order_id}/pdf?lang=en"),
+        ),
+        (
+            "credit-note",
+            format!("/api/v1/credit-notes/{note_id}/pdf?lang=en"),
+        ),
+        (
+            "purchase-return",
+            format!("/api/v1/purchase-returns/{return_id}/pdf?lang=en"),
+        ),
     ] {
         let (status, _, bytes) = send_raw(&pool, "GET", &uri, Some(&manager_cookie), None).await;
-        assert_eq!(status, StatusCode::OK, "manager must be able to read {uri}");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "manager must be able to read {label} PDF"
+        );
         assert!(bytes.starts_with(b"%PDF-"));
 
         let raw_lossy = String::from_utf8_lossy(&bytes);
