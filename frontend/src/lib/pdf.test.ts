@@ -4,8 +4,10 @@ import { describe, it } from 'node:test';
 import { ApiError } from './api/client.ts';
 import {
 	buildPdfUrl,
+	commercialPdfPath,
 	downloadPdf,
 	fetchPdfBlob,
+	isCommercialPdfAvailable,
 	parseContentDispositionFilename,
 	printPdf,
 	salePdfPath,
@@ -50,6 +52,51 @@ describe('buildPdfUrl and salePdfPath', () => {
 			'/api/v1/sales/01950000-0000-7000-8000-000000000001/pdf'
 		);
 		assert.equal(salePdfPath('a/b?c'), '/api/v1/sales/a%2Fb%3Fc/pdf');
+	});
+});
+
+describe('commercialPdfPath and isCommercialPdfAvailable', () => {
+	it('builds encoded A4 PDF paths for every commercial document kind', () => {
+		assert.equal(commercialPdfPath('purchase', 'p-1'), '/api/v1/purchases/p-1/pdf');
+		assert.equal(
+			commercialPdfPath('purchase_order', 'po-1'),
+			'/api/v1/purchase-orders/po-1/pdf'
+		);
+		assert.equal(
+			commercialPdfPath('credit_note', 'cn-1'),
+			'/api/v1/credit-notes/cn-1/pdf'
+		);
+		assert.equal(
+			commercialPdfPath('purchase_return', 'pr-1'),
+			'/api/v1/purchase-returns/pr-1/pdf'
+		);
+		assert.equal(commercialPdfPath('purchase', 'a/b?c'), '/api/v1/purchases/a%2Fb%3Fc/pdf');
+	});
+
+	it('hides draft purchases and exposes completed purchases', () => {
+		assert.equal(isCommercialPdfAvailable('purchase', 'draft'), false);
+		assert.equal(isCommercialPdfAvailable('purchase', 'completed'), true);
+		assert.equal(isCommercialPdfAvailable('purchase', null), false);
+	});
+
+	it('hides draft purchase orders and exposes confirmed, converted, and cancelled orders', () => {
+		assert.equal(isCommercialPdfAvailable('purchase_order', 'draft'), false);
+		assert.equal(isCommercialPdfAvailable('purchase_order', 'confirmed'), true);
+		assert.equal(isCommercialPdfAvailable('purchase_order', 'converted'), true);
+		assert.equal(isCommercialPdfAvailable('purchase_order', 'cancelled'), true);
+		assert.equal(isCommercialPdfAvailable('purchase_order', undefined), false);
+	});
+
+	it('exposes active and reversed credit notes and purchase returns', () => {
+		for (const kind of ['credit_note', 'purchase_return'] as const) {
+			assert.equal(isCommercialPdfAvailable(kind), true);
+			assert.equal(isCommercialPdfAvailable(kind, 'active'), true);
+			assert.equal(isCommercialPdfAvailable(kind, 'reversed'), true);
+		}
+	});
+
+	it('keeps the existing sales PDF path unchanged', () => {
+		assert.equal(salePdfPath('sale-1'), '/api/v1/sales/sale-1/pdf');
 	});
 });
 

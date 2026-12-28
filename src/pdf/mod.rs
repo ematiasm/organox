@@ -1,8 +1,13 @@
 //! Embedded Typst PDF generation and shared HTTP helpers.
 
+pub mod commercial;
+pub mod credit_notes;
 pub mod format;
 pub mod http;
 pub mod i18n;
+pub mod purchase_orders;
+pub mod purchase_returns;
+pub mod purchases;
 pub mod sales;
 pub mod world;
 
