@@ -162,10 +162,11 @@ in one step.
 
 `POST /api/v1/setup` also optionally accepts the business profile fields
 (trade name, legal name, address, phone, contact email as `business_email`,
-tax ID, and bank name, account/CBU or alias, account holder and note), stored
-atomically with the first owner. The profile is owner-only — including the
-bank data, which is never shown to managers — and can be edited later in
-**System → Business** (`GET`/`PATCH /api/v1/business-profile`).
+tax ID, optional PDF `document_footer`, and bank name, account/CBU or alias,
+account holder and note), stored atomically with the first owner. The profile
+is owner-only — including the bank data, which is never shown to managers —
+and can be edited later in **System → Business** (`GET`/`PATCH
+/api/v1/business-profile`); see [business-profile.md](business-profile.md).
 
 The business logo has the opposite read/write split. Its bytes are stored
 in the profile row (`logo_data bytea`, capped at 512 KiB, beside the

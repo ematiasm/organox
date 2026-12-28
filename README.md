@@ -18,7 +18,7 @@ make dev                      # Postgres + migrations + backend (:3000) + Vite H
 
 Open **http://localhost:5173** (Vite proxies `/api` to `:3000` so `SameSite=Strict` cookies work on one origin). On an empty database, the app redirects to `/setup` to create the initial `owner` account. For a repeatable local account, set `DEV_PASSWORD` (12+ chars) in `.env` and run `make dev-user` (see [docs/auth.md](docs/auth.md)).
 
-The business profile (trade name, legal name, address, phone, contact email, tax ID, and bank name, account/CBU or alias, account holder and note) is collected optionally at first-run `/setup` and can be edited later in **System → Business**. It is owner-only: bank data is never shown to managers. The one exception is the logo: the owner uploads or removes it in the same tab (`PUT`/`DELETE /api/v1/business-profile/logo`, `multipart/form-data`), any authenticated user may `GET` it (bytes with a strong `ETag` and `Cache-Control: private`, `304` when current, `204` empty when none is stored), and the profile JSON reports only `has_logo`, never the bytes. The image lives as `bytea` in `business_profile` (512 KiB cap, PNG/JPEG/WebP detected from magic bytes, SVG rejected), so it rides the existing `pg_dump` backup with no filesystem volume.
+The business profile (trade name, legal name, address, phone, contact email, tax ID, optional PDF document footer, and bank name, account/CBU or alias, account holder and note) is collected optionally at first-run `/setup` and can be edited later in **System → Business**; see [docs/business-profile.md](docs/business-profile.md). It is owner-only: bank data is never shown to managers. The one exception is the logo: the owner uploads or removes it in the same tab (`PUT`/`DELETE /api/v1/business-profile/logo`, `multipart/form-data`), any authenticated user may `GET` it (bytes with a strong `ETag` and `Cache-Control: private`, `304` when current, `204` empty when none is stored), and the profile JSON reports only `has_logo`, never the bytes. The image lives as `bytea` in `business_profile` (512 KiB cap, PNG/JPEG/WebP detected from magic bytes, SVG rejected), so it rides the existing `pg_dump` backup with no filesystem volume.
 
 To test the single-server production build locally:
 
@@ -64,6 +64,7 @@ make e2e PROBE=drawer     # single legacy probe
 - **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, partial/full purchase returns settling debt first and refunding wallets or supplier credit, and purchase orders (Pedidos) generated from stock min/max with preferred supplier, configurable fallback, confirmation/cancellation and 1:1 conversion into a linked purchase draft.
 - **Accounts & wallets:** append-only customer receivables and supplier payables ledgers, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.
 - **Payroll (owner-only):** employee payroll profiles linked 1:1 to users, `PAY-XXXXXX` settlements with base pay plus manual additions/deductions, FIFO advance credit, split-tender employee payments, accrual-only voids, payment reversals, manager-redacted shared payment/wallet reads, and the consolidated outflows payroll block.
+- **PDF documents:** on-demand embedded-Typst A4 and 80 mm thermal PDFs for all ten documents with public letterhead, English/Spanish localization, draft blocking, void/reversal watermarks, and browser Print/Download actions.
 
 ## API & schema
 
@@ -139,4 +140,6 @@ See [docs/backup.md](docs/backup.md) for restore procedures, Postgres major-vers
 - **Expenses:** [expenses](docs/expenses.md)
 - **Payroll:** [payroll](docs/payroll.md)
 - **Accounts & payments:** [customers](docs/customers.md) · [customer-accounts](docs/customer-accounts.md) · [suppliers](docs/suppliers.md) · [supplier-accounts](docs/supplier-accounts.md) · [payments](docs/payments.md)
+- **Documents:** [pdf-documents](docs/pdf-documents.md)
+- **Settings:** [business-profile](docs/business-profile.md)
 - **Operations:** [backup](docs/backup.md)

@@ -17,7 +17,7 @@ Two conventions, and the reason for the second:
 1. **System-wide documents live by type**: `architecture/`, `adr/`, `security/`, `operations/`, `api/`.
 2. **Feature documents live flat, at `docs/<feature>.md`**, not under `docs/features/<feature>/`.
 
-The 15 feature documents run from 212 to 784 lines each (fourteen predate this tree) and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:3-30`) with the routes merged under `/api/v1` (`src/routes.rs:196-225`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
+The 17 feature documents run from 146 to 784 lines each (fourteen predate this tree) and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:3-30`) with the routes merged under `/api/v1` (`src/routes.rs:196-225`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
 
 - **tables, columns, writers and money rules** → [data-model.md](data-model.md);
 - **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the `status` column (`text` with `CHECK (status IN ('draft', 'completed'))`) for sales and purchases, the four-state `purchase_orders.status` (`draft`, `confirmed`, `converted`, `cancelled`), the derived `ledger_expense_balances.status` (`pending`, `partial`, `paid`, `voided`) for expenses, the derived `ledger_payroll_settlement_balances.status` (`pending`, `partial`, `paid`, `voided`) for payroll settlements, and for auth the activity flag plus the session row — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:331-338`);
@@ -29,6 +29,7 @@ The 15 feature documents run from 212 to 784 lines each (fourteen predate this t
 |---|---|---|
 | Authentication | Sessions, roles, setup, user management | [auth.md](auth.md) |
 | Login rate limiting | Per-account and per-IP limits on the credential endpoints | [ratelimit.md](ratelimit.md) |
+| Business profile | Store identity, contact, optional document footer, owner-only bank data, logo and the public letterhead projection | [business-profile.md](business-profile.md) |
 | Catalog and stock | Products, units of measure, groups, categories, shared costs/prices, barcodes, supplier costs, the movement ledger | [catalog.md](catalog.md) |
 | Sales | The server-side cart, drafts, completion, on-account sales | [sales.md](sales.md) |
 | Payments | Payment methods, wallets, the unified double-entry sub-ledger and trial balance | [payments.md](payments.md) |
@@ -42,6 +43,7 @@ The 15 feature documents run from 212 to 784 lines each (fourteen predate this t
 | Purchase returns | Returning goods against a completed purchase | [purchase-returns.md](purchase-returns.md) |
 | Suppliers | Counterparty records and terms | [suppliers.md](suppliers.md) |
 | Supplier accounts | On-account purchases, payments, payables, aging | [supplier-accounts.md](supplier-accounts.md) |
+| PDF documents | Embedded Typst on-demand A4/80 mm PDFs for all ten documents with public letterhead, localization, draft blocking and void/reversal watermarks | [pdf-documents.md](pdf-documents.md) |
 | Backup and restore | Host-level dumps, retention, restore checks | [backup.md](backup.md) |
 
 ## Decisions

@@ -258,6 +258,7 @@ the row.
 | PUT | `/api/v1/sales/{id}/customer` | Attaches or clears the draft's customer; body `{"customer_id": "<uuid>"}` or `{"customer_id": null}` |
 | PUT | `/api/v1/sales/{id}/due-date` | Sets or clears the draft's `due_date` (`{"due_date": "YYYY-MM-DD"}` or `null`) |
 | GET | `/api/v1/sales` | Charged sales, newest first, paginated with `limit` (1–200, default 50) and `offset`; returns `{items, limit, offset, total}`, where each sale carries its `doc_number`, `payments`, `on_account`, `payment_id`, `payment_doc_number`, and `operator: { id, display_name } \| null` (`ActorRef`) |
+| GET | `/api/v1/sales/{id}/pdf` | On-demand sale PDF in `a4` (default) or `ticket80`; see [PDF documents](pdf-documents.md#endpoint-matrix) |
 
 `GET /api/v1/sales` answers one page of charged sales plus the total number of
 charged sales, so a client can walk the history without asking for an unbounded
@@ -265,6 +266,33 @@ result. Items and `payments` for every sale on the page are read in one batched
 query each: listing 50 sales is a fixed number of statements, not one per sale.
 The same screen in the app pages through that envelope
 (`/operations/sales?page=N`).
+
+## PDF document
+
+`GET /api/v1/sales/{id}/pdf` renders a completed sale as a PDF with the public
+business letterhead and logo, the standard non-fiscal notice, custom
+`document_footer`, emission timestamp and locale formatting. It follows the
+common PDF contract in [pdf-documents.md](pdf-documents.md):
+
+- **Formats:** `format=a4` (default) or `format=ticket80`. The POS receipt
+  defaults to the 80 mm ticket and offers an A4 toggle; the sales detail views
+  default to A4 and offer the ticket switch.
+- **Disposition and language:** `disposition=inline|attachment` and optional
+  `lang=en|es` (defaults to `app_settings.locale`). Sale numbers localize
+  (`S-42` / `V-42`).
+- **Draft blocked:** a draft sale answers `409 Conflict`; no PDF action is
+  shown for drafts.
+- **No watermark state:** `sales.status` is `draft` or `completed` only, so a
+  completed sale cannot be voided or cancelled and has no watermark path.
+  Corrections are separate credit notes.
+- **Content:** frozen customer name and tax ID (or `Walk-in customer`),
+  operator, completion timestamp, optional due date, line items with name,
+  SKU, unit, quantity, unit price and subtotal, total, tenders with method,
+  wallet (A4 only; the ticket prints method, amount, reference and note),
+  `on_account`, and linked `payment_doc_number`.
+- **Auth and privacy:** any authenticated session may read it, matching
+  `GET /api/v1/sales/{id}`; the public letterhead projection never includes
+  `bank_*` fields.
 
 ## How the sale is paid
 
