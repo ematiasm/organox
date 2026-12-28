@@ -2239,5 +2239,16 @@ export const es = {
 		errorUnauthorized: 'La contraseña actual es incorrecta.',
 		errorValidation: 'La contraseña nueva no cumple los requisitos.',
 		errorGeneric: 'No se pudo cambiar la contraseña. Intenta de nuevo.'
+	},
+	pdf: {
+		print: 'Imprimir',
+		printing: 'Preparando impresión…',
+		download: 'Descargar PDF',
+		downloading: 'Descargando…',
+		formatLabel: 'Formato de papel',
+		formatA4: 'A4',
+		formatTicket80: 'Ticket 80 mm',
+		printFailed: 'No se pudo abrir la impresión del PDF.',
+		downloadFailed: 'No se pudo descargar el PDF.'
 	}
 } satisfies Messages;

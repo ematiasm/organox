@@ -2211,6 +2211,17 @@ export const en = {
 		errorUnauthorized: 'The current password is incorrect.',
 		errorValidation: 'The new password does not meet the requirements.',
 		errorGeneric: 'Could not change the password. Try again.'
+	},
+	pdf: {
+		print: 'Print',
+		printing: 'Preparing print…',
+		download: 'Download PDF',
+		downloading: 'Downloading…',
+		formatLabel: 'Paper format',
+		formatA4: 'A4',
+		formatTicket80: 'Ticket 80 mm',
+		printFailed: 'Could not open the print dialog for this PDF.',
+		downloadFailed: 'Could not download the PDF.'
 	}
 };
 
