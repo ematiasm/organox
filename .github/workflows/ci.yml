@@ -123,6 +123,11 @@ jobs:
         with:
           shared-key: test
 
+      # The PDF integration tests extract rendered PDF text with `pdftotext`
+      # to verify document content, so the runner needs poppler-utils.
+      - name: Install poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
       # No migrate step and no sqlx-cli: `#[sqlx::test]` applies ./migrations
       # to each ephemeral database it creates, and SQLX_OFFLINE means the
       # compile does not read the schema from the live server.

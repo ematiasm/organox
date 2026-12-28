@@ -101,21 +101,21 @@ full DWARF:
 |---|---|---|
 | `changes` | Classifies the PR diff into `rust`, `frontend`, and `generated` outputs with `scripts/ci-changes.sh` (`fetch-depth: 2`) | `ci.yml:37-58` |
 | `lint` | `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings`, gated on `rust` | `ci.yml:60-83` |
-| `test` | `cargo test` against a `postgres:19-alpine` service whose `/var/lib/postgresql` is mounted as tmpfs; `#[sqlx::test]` creates and drops one database per test, so there is no migrate step; gated on `rust` | `ci.yml:85-130` |
-| `frontend` | `npm ci`, `npm test`, `npm run check` (`svelte-check`), `npm run build`; gated on `frontend` | `ci.yml:132-160` |
-| `generated` | Regenerates with `make fe-schema`, then fails if `openapi.json` or `frontend/src/lib/api/schema.d.ts` changed; gated on `generated` | `ci.yml:162-201` |
+| `test` | `cargo test` against a `postgres:19-alpine` service whose `/var/lib/postgresql` is mounted as tmpfs; `#[sqlx::test]` creates and drops one database per test, so there is no migrate step; gated on `rust` | `ci.yml:85-136` |
+| `frontend` | `npm ci`, `npm test`, `npm run check` (`svelte-check`), `npm run build`; gated on `frontend` | `ci.yml:137-165` |
+| `generated` | Regenerates with `make fe-schema`, then fails if `openapi.json` or `frontend/src/lib/api/schema.d.ts` changed; gated on `generated` | `ci.yml:167-206` |
 
 Each Cargo job installs the pinned toolchain and then restores
 `Swatinem/rust-cache@v2` with its own `shared-key` (`lint`, `test`,
 `generated`), instead of a raw `actions/cache` entry for `target`
-(`ci.yml:71-77`, `ci.yml:118-124`, `ci.yml:171-177`).
+(`ci.yml:71-77`, `ci.yml:118-124`, `ci.yml:176-182`).
 
 The Rust test suite is split into two explicit targets (`Cargo.toml:7-18`):
 `tests/integration.rs` compiles every other module into one binary, while
 `tests/config.rs` stays separate because it mutates process-global environment
 variables (`tests/integration.rs:1-9`, `tests/config.rs:1-5`). Neither needs a
 migrate step in CI: `#[sqlx::test]` applies `./migrations` to each ephemeral
-database (`ci.yml:126-130`).
+database (`ci.yml:131-135`).
 
 ### `.github/workflows/e2e.yml`
 

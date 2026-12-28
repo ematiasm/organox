@@ -78,22 +78,26 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-fn extract_pdf_text_if_available(pdf_bytes: &[u8]) -> Option<String> {
+fn extract_pdf_text(pdf_bytes: &[u8]) -> String {
     let mut child = Command::new("pdftotext")
         .args(["-raw", "-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .ok()?;
+        .expect("pdftotext must be installed to verify rendered PDF text");
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(pdf_bytes).ok()?;
+        stdin
+            .write_all(pdf_bytes)
+            .expect("pdftotext must accept PDF bytes on stdin");
     }
-    let output = child.wait_with_output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout).ok()
+    let output = child.wait_with_output().expect("pdftotext must complete");
+    assert!(
+        output.status.success(),
+        "pdftotext must succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("pdftotext output must be UTF-8")
 }
 
 fn assert_problem(
@@ -425,74 +429,73 @@ async fn payroll_settlement_a4_pdf_renders_content_localization_and_privacy(pool
             "raw PDF bytes must never contain private banking data"
         );
     }
-    if let Some(text) = extract_pdf_text_if_available(&bytes) {
-        assert!(text.contains("Payroll settlement"), "title");
-        assert!(text.contains("Ana Núñez"), "employee display name");
-        assert!(text.contains(&seeded.username), "employee username");
-        assert!(text.contains("Period start"), "period start label");
-        assert!(text.contains("Jan 1, 2026"), "period start date");
-        assert!(text.contains("Period end"), "period end label");
-        assert!(text.contains("Jan 31, 2026"), "period end date");
-        assert!(text.contains("Settlement date"), "settlement date label");
-        assert!(text.contains("Due date"), "due date label");
-        assert!(text.contains("Feb 5, 2026"), "due date");
-        assert!(text.contains("Base amount: 500.00"), "base amount");
-        assert!(text.contains("Additions"), "additions heading");
-        assert!(text.contains("Overtime: 100.00"), "addition item");
-        assert!(text.contains("Deductions"), "deductions heading");
-        assert!(text.contains("Tax withholding: 50.00"), "deduction item");
-        assert!(text.contains("Net total: 550.00"), "net total");
-        assert!(text.contains("Paid: 350.00"), "paid total");
-        assert!(text.contains("Outstanding: 200.00"), "outstanding total");
-        assert!(text.contains("Partial"), "status");
-        assert!(text.contains("January payroll note"), "settlement note");
+    let text = extract_pdf_text(&bytes);
+    assert!(text.contains("Payroll settlement"), "title");
+    assert!(text.contains("Ana Núñez"), "employee display name");
+    assert!(text.contains(&seeded.username), "employee username");
+    assert!(text.contains("Period start"), "period start label");
+    assert!(text.contains("Jan 1, 2026"), "period start date");
+    assert!(text.contains("Period end"), "period end label");
+    assert!(text.contains("Jan 31, 2026"), "period end date");
+    assert!(text.contains("Settlement date"), "settlement date label");
+    assert!(text.contains("Due date"), "due date label");
+    assert!(text.contains("Feb 5, 2026"), "due date");
+    assert!(text.contains("Base amount: 500.00"), "base amount");
+    assert!(text.contains("Additions"), "additions heading");
+    assert!(text.contains("Overtime: 100.00"), "addition item");
+    assert!(text.contains("Deductions"), "deductions heading");
+    assert!(text.contains("Tax withholding: 50.00"), "deduction item");
+    assert!(text.contains("Net total: 550.00"), "net total");
+    assert!(text.contains("Paid: 350.00"), "paid total");
+    assert!(text.contains("Outstanding: 200.00"), "outstanding total");
+    assert!(text.contains("Partial"), "status");
+    assert!(text.contains("January payroll note"), "settlement note");
+    assert!(
+        text.contains(&format!("PAY-{}", seeded.advance_payment_doc_number)),
+        "advance payment document"
+    );
+    assert!(
+        text.contains(&format!("PAY-{}", seeded.settlement_payment_doc_number)),
+        "settlement payment document"
+    );
+    assert!(text.contains("Kind: Employee payment"), "payment kind");
+    assert!(text.contains("Status: Active"), "payment active state");
+    assert!(text.contains("content Method"), "tender method");
+    assert!(text.contains("content Wallet"), "tender wallet");
+    assert!(text.contains("ADV-REF-1"), "advance tender reference");
+    assert!(text.contains("TRF-2"), "payment tender reference");
+    assert!(text.contains("Advance tender note"), "advance tender note");
+    assert!(text.contains("Second leg"), "payment tender note");
+    assert!(text.contains("Salary advance"), "advance payment note");
+    assert!(
+        text.contains("Partial settlement payment"),
+        "settlement payment note"
+    );
+    assert!(text.contains("Allocations"), "allocations heading");
+    assert!(text.contains("Amount: 200.00"), "advance allocation");
+    assert!(text.contains("Amount: 150.00"), "payment allocation");
+    assert!(
+        text.contains("Employer signature"),
+        "employer signature label"
+    );
+    assert!(
+        text.contains("Employee signature"),
+        "employee signature label"
+    );
+    assert!(text.contains("Public Trade Sentinel"), "public trade name");
+    assert!(
+        text.contains("CUSTOM-FOOTER-SENTINEL-300"),
+        "custom document footer"
+    );
+    assert!(
+        text.contains("Internal document — Not a tax invoice"),
+        "standard footer notice"
+    );
+    for marker in bank_markers {
         assert!(
-            text.contains(&format!("PAY-{}", seeded.advance_payment_doc_number)),
-            "advance payment document"
+            !text.contains(marker),
+            "extracted PDF text must never contain private banking data"
         );
-        assert!(
-            text.contains(&format!("PAY-{}", seeded.settlement_payment_doc_number)),
-            "settlement payment document"
-        );
-        assert!(text.contains("Kind: Employee payment"), "payment kind");
-        assert!(text.contains("Status: Active"), "payment active state");
-        assert!(text.contains("content Method"), "tender method");
-        assert!(text.contains("content Wallet"), "tender wallet");
-        assert!(text.contains("ADV-REF-1"), "advance tender reference");
-        assert!(text.contains("TRF-2"), "payment tender reference");
-        assert!(text.contains("Advance tender note"), "advance tender note");
-        assert!(text.contains("Second leg"), "payment tender note");
-        assert!(text.contains("Salary advance"), "advance payment note");
-        assert!(
-            text.contains("Partial settlement payment"),
-            "settlement payment note"
-        );
-        assert!(text.contains("Allocations"), "allocations heading");
-        assert!(text.contains("Amount: 200.00"), "advance allocation");
-        assert!(text.contains("Amount: 150.00"), "payment allocation");
-        assert!(
-            text.contains("Employer signature"),
-            "employer signature label"
-        );
-        assert!(
-            text.contains("Employee signature"),
-            "employee signature label"
-        );
-        assert!(text.contains("Public Trade Sentinel"), "public trade name");
-        assert!(
-            text.contains("CUSTOM-FOOTER-SENTINEL-300"),
-            "custom document footer"
-        );
-        assert!(
-            text.contains("Internal document — Not a tax invoice"),
-            "standard footer notice"
-        );
-        for marker in bank_markers {
-            assert!(
-                !text.contains(marker),
-                "extracted PDF text must never contain private banking data"
-            );
-        }
     }
 
     let (status, headers, bytes) = send_raw(
@@ -513,60 +516,59 @@ async fn payroll_settlement_a4_pdf_renders_content_localization_and_privacy(pool
             "raw PDF bytes must never contain private banking data"
         );
     }
-    if let Some(text) = extract_pdf_text_if_available(&bytes) {
-        assert!(text.contains("Liquidación de salarios"), "es title");
-        assert!(text.contains("Empleado"), "es employee label");
-        assert!(text.contains("Ana Núñez"), "es employee display name");
-        assert!(text.contains("Usuario"), "es username label");
-        assert!(text.contains(&seeded.username), "es employee username");
-        assert!(text.contains("Inicio del período"), "es period start label");
-        assert!(text.contains("Fin del período"), "es period end label");
-        assert!(text.contains("Fecha de liquidación"), "es settlement date");
-        assert!(text.contains("Vencimiento"), "es due date label");
-        assert!(text.contains("Monto base: 500,00"), "es base amount");
-        assert!(text.contains("Adiciones"), "es additions");
-        assert!(text.contains("Overtime: 100,00"), "es addition item");
-        assert!(text.contains("Deducciones"), "es deductions");
-        assert!(text.contains("Tax withholding: 50,00"), "es deduction item");
-        assert!(text.contains("Total neto: 550,00"), "es net total");
-        assert!(text.contains("Pagado: 350,00"), "es paid total");
+    let text = extract_pdf_text(&bytes);
+    assert!(text.contains("Liquidación de salarios"), "es title");
+    assert!(text.contains("Empleado"), "es employee label");
+    assert!(text.contains("Ana Núñez"), "es employee display name");
+    assert!(text.contains("Usuario"), "es username label");
+    assert!(text.contains(&seeded.username), "es employee username");
+    assert!(text.contains("Inicio del período"), "es period start label");
+    assert!(text.contains("Fin del período"), "es period end label");
+    assert!(text.contains("Fecha de liquidación"), "es settlement date");
+    assert!(text.contains("Vencimiento"), "es due date label");
+    assert!(text.contains("Monto base: 500,00"), "es base amount");
+    assert!(text.contains("Adiciones"), "es additions");
+    assert!(text.contains("Overtime: 100,00"), "es addition item");
+    assert!(text.contains("Deducciones"), "es deductions");
+    assert!(text.contains("Tax withholding: 50,00"), "es deduction item");
+    assert!(text.contains("Total neto: 550,00"), "es net total");
+    assert!(text.contains("Pagado: 350,00"), "es paid total");
+    assert!(
+        text.contains("Saldo pendiente: 200,00"),
+        "es outstanding total"
+    );
+    assert!(text.contains("Parcial"), "es status");
+    assert!(text.contains("Tipo: Pago a empleado"), "es payment kind");
+    assert!(text.contains("Estado: Activo"), "es active state");
+    assert!(
+        text.contains("Referencia: ADV-REF-1"),
+        "es advance reference"
+    );
+    assert!(text.contains("Referencia: TRF-2"), "es payment reference");
+    assert!(text.contains("Billetera:"), "es wallet label");
+    assert!(text.contains("Asignaciones"), "es allocations");
+    assert!(text.contains("Origen:"), "es allocation source");
+    assert!(
+        text.contains("Firma del empleador"),
+        "es employer signature label"
+    );
+    assert!(
+        text.contains("Firma del empleado"),
+        "es employee signature label"
+    );
+    assert!(
+        text.contains("Comprobante interno — No válido como factura"),
+        "es standard footer notice"
+    );
+    assert!(
+        text.contains("CUSTOM-FOOTER-SENTINEL-300"),
+        "es custom footer"
+    );
+    for marker in bank_markers {
         assert!(
-            text.contains("Saldo pendiente: 200,00"),
-            "es outstanding total"
+            !text.contains(marker),
+            "es extracted PDF text must never contain private banking data"
         );
-        assert!(text.contains("Parcial"), "es status");
-        assert!(text.contains("Tipo: Pago a empleado"), "es payment kind");
-        assert!(text.contains("Estado: Activo"), "es active state");
-        assert!(
-            text.contains("Referencia: ADV-REF-1"),
-            "es advance reference"
-        );
-        assert!(text.contains("Referencia: TRF-2"), "es payment reference");
-        assert!(text.contains("Billetera:"), "es wallet label");
-        assert!(text.contains("Asignaciones"), "es allocations");
-        assert!(text.contains("Origen:"), "es allocation source");
-        assert!(
-            text.contains("Firma del empleador"),
-            "es employer signature label"
-        );
-        assert!(
-            text.contains("Firma del empleado"),
-            "es employee signature label"
-        );
-        assert!(
-            text.contains("Comprobante interno — No válido como factura"),
-            "es standard footer notice"
-        );
-        assert!(
-            text.contains("CUSTOM-FOOTER-SENTINEL-300"),
-            "es custom footer"
-        );
-        for marker in bank_markers {
-            assert!(
-                !text.contains(marker),
-                "es extracted PDF text must never contain private banking data"
-            );
-        }
     }
 }
 
@@ -597,14 +599,13 @@ async fn payroll_settlement_pdf_renders_reversed_payment_and_void_watermark(pool
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    if let Some(text) = extract_pdf_text_if_available(&bytes) {
-        assert!(text.contains("Status: Reversed"), "reversed payment state");
-        assert!(
-            text.contains("Reversal reason: Wrong advance"),
-            "reversed payment reason"
-        );
-        assert!(text.contains("Reversed at"), "reversed payment timestamp");
-    }
+    let text = extract_pdf_text(&bytes);
+    assert!(text.contains("Status: Reversed"), "reversed payment state");
+    assert!(
+        text.contains("Reversal reason: Wrong advance"),
+        "reversed payment reason"
+    );
+    assert!(text.contains("Reversed at"), "reversed payment timestamp");
 
     let (status, _, _) = send_raw(
         &pool,
@@ -631,12 +632,11 @@ async fn payroll_settlement_pdf_renders_reversed_payment_and_void_watermark(pool
         &format!("PAY-{:06}.pdf", seeded.settlement_doc_number),
     );
     assert!(bytes.starts_with(b"%PDF-"));
-    if let Some(text) = extract_pdf_text_if_available(&bytes) {
-        assert!(text.contains("Voided"), "voided status");
-        assert!(text.contains("VOID"), "void watermark");
-        assert!(text.contains("Entered by mistake"), "void reason rendered");
-        assert!(text.contains("Voided at"), "voided timestamp label");
-    }
+    let text = extract_pdf_text(&bytes);
+    assert!(text.contains("Voided"), "voided status");
+    assert!(text.contains("VOID"), "void watermark");
+    assert!(text.contains("Entered by mistake"), "void reason rendered");
+    assert!(text.contains("Voided at"), "voided timestamp label");
 
     let (status, headers, bytes) = send_raw(
         &pool,
@@ -652,8 +652,75 @@ async fn payroll_settlement_pdf_renders_reversed_payment_and_void_watermark(pool
         "inline",
         &format!("PAY-{:06}.pdf", seeded.settlement_doc_number),
     );
-    if let Some(text) = extract_pdf_text_if_available(&bytes) {
-        assert!(text.contains("Anulado"), "es voided status");
-        assert!(text.contains("ANULADO"), "es void watermark");
-    }
+    let text = extract_pdf_text(&bytes);
+    assert!(text.contains("Anulado"), "es voided status");
+    assert!(text.contains("ANULADO"), "es void watermark");
+}
+
+#[sqlx::test]
+async fn payroll_settlement_pdf_uses_settings_locale_when_lang_is_omitted(pool: PgPool) {
+    let (_, owner_password) =
+        seed_user_with_password(&pool, "payroll_settings_locale_owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "payroll_settings_locale_owner", &owner_password).await;
+    let seeded = seed_full_settlement(&pool, &owner_cookie, "settingslocale").await;
+
+    let (status, _, _) = send_raw(
+        &pool,
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({ "locale": "es" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "update settings locale");
+
+    let uri = format!("/api/v1/payroll/settlements/{}/pdf", seeded.settlement_id);
+    let filename = format!("PAY-{:06}.pdf", seeded.settlement_doc_number);
+
+    let (status, headers, bytes) = send_raw(&pool, "GET", &uri, Some(&owner_cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_pdf_contract(&headers, "inline", &filename);
+    assert!(bytes.starts_with(b"%PDF-"));
+    let text = extract_pdf_text(&bytes);
+    assert!(
+        text.contains("Liquidación de salarios"),
+        "settings locale must localize title"
+    );
+    assert!(
+        text.contains("Monto base: 500,00"),
+        "settings locale must localize body"
+    );
+    assert!(
+        text.contains("Comprobante interno — No válido como factura"),
+        "settings locale must localize footer notice"
+    );
+    assert!(
+        !text.contains("Payroll settlement"),
+        "must not fall back to English"
+    );
+
+    let (status, headers, bytes) = send_raw(
+        &pool,
+        "GET",
+        &format!("{uri}?lang=en"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_pdf_contract(&headers, "inline", &filename);
+    assert!(bytes.starts_with(b"%PDF-"));
+    let text = extract_pdf_text(&bytes);
+    assert!(
+        text.contains("Payroll settlement"),
+        "lang override must render English title"
+    );
+    assert!(
+        text.contains("Base amount: 500.00"),
+        "lang override must render English body"
+    );
+    assert!(
+        text.contains("Internal document — Not a tax invoice"),
+        "lang override must render English footer notice"
+    );
 }
