@@ -8204,6 +8204,103 @@
         }
       }
     },
+    "/api/v1/sales/{id}/pdf": {
+      "get": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Render a completed sale as an A4 document or an 80mm thermal ticket.",
+        "description": "Draft sales cannot be exported (`409`). Completed sales are immutable and\nrender without a draft watermark.",
+        "operationId": "sales_get_sale_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sale ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sale PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Draft sales cannot be exported as PDF.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/settings": {
       "get": {
         "tags": [
@@ -10210,6 +10307,14 @@
               "null"
             ],
             "description": "Optional free-text note about the bank data. Owner-only."
+          },
+          "document_footer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional footer printed on generated business documents.",
+            "example": "Gracias por su compra"
           },
           "email": {
             "type": [
@@ -14933,6 +15038,22 @@
           }
         }
       },
+      "PdfDisposition": {
+        "type": "string",
+        "description": "Browser handling of the generated PDF response.",
+        "enum": [
+          "inline",
+          "attachment"
+        ]
+      },
+      "PdfFormat": {
+        "type": "string",
+        "description": "Paper format for a generated PDF document.",
+        "enum": [
+          "a4",
+          "ticket80"
+        ]
+      },
       "Problem": {
         "type": "object",
         "description": "RFC 7807 error body. Same shape for every status code.",
@@ -17638,6 +17759,13 @@
             "type": "string",
             "example": "Store Owner"
           },
+          "document_footer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Gracias por su compra"
+          },
           "email": {
             "type": [
               "string",
@@ -18501,6 +18629,13 @@
               "string",
               "null"
             ]
+          },
+          "document_footer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "Gracias por su compra"
           },
           "email": {
             "type": [

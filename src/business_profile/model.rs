@@ -14,6 +14,7 @@ pub struct BusinessProfile {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub tax_id: Option<String>,
+    pub document_footer: Option<String>,
     pub bank_name: Option<String>,
     pub bank_account: Option<String>,
     pub bank_account_holder: Option<String>,
@@ -33,6 +34,7 @@ pub struct BusinessProfileData {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub tax_id: Option<String>,
+    pub document_footer: Option<String>,
     pub bank_name: Option<String>,
     pub bank_account: Option<String>,
     pub bank_account_holder: Option<String>,
@@ -48,6 +50,7 @@ impl BusinessProfileData {
             && self.phone.is_none()
             && self.email.is_none()
             && self.tax_id.is_none()
+            && self.document_footer.is_none()
             && self.bank_name.is_none()
             && self.bank_account.is_none()
             && self.bank_account_holder.is_none()
@@ -63,6 +66,23 @@ pub struct StoredLogo {
     pub content_type: String,
 }
 
+/// Public business letterhead safe to render on generated PDF documents.
+///
+/// Deliberately excludes every owner-only bank column: the projection is the
+/// single boundary document generation reads through, so bank details can
+/// never leak into a PDF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicLetterhead {
+    pub trade_name: Option<String>,
+    pub legal_name: Option<String>,
+    pub address: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub tax_id: Option<String>,
+    pub document_footer: Option<String>,
+    pub logo: Option<StoredLogo>,
+}
+
 impl From<&BusinessProfile> for BusinessProfileData {
     fn from(profile: &BusinessProfile) -> Self {
         Self {
@@ -72,6 +92,7 @@ impl From<&BusinessProfile> for BusinessProfileData {
             phone: profile.phone.clone(),
             email: profile.email.clone(),
             tax_id: profile.tax_id.clone(),
+            document_footer: profile.document_footer.clone(),
             bank_name: profile.bank_name.clone(),
             bank_account: profile.bank_account.clone(),
             bank_account_holder: profile.bank_account_holder.clone(),

@@ -31,6 +31,9 @@
 						maxlength={field.maxLength}
 						{disabled}
 					/>
+					{#if field.helperKey}
+						<p class="text-xs text-muted-foreground">{t(field.helperKey)}</p>
+					{/if}
 				</div>
 			{/each}
 		</div>

@@ -315,6 +315,17 @@ fn business_profile_path_tag_and_setup_fields_are_documented() {
         );
     }
 
+    // The configurable document footer reaches both the read contract and the
+    // partial update.
+    assert!(
+        !schemas["BusinessProfileResponse"]["properties"]["document_footer"].is_null(),
+        "BusinessProfileResponse.document_footer missing from OpenAPI schemas"
+    );
+    assert!(
+        !schemas["UpdateBusinessProfileRequest"]["properties"]["document_footer"].is_null(),
+        "UpdateBusinessProfileRequest.document_footer missing from OpenAPI schemas"
+    );
+
     // The setup contract carries the optional business fields, with the
     // contact email under its own name (SetupRequest.email is the owner user).
     let setup_props = &schemas["SetupRequest"]["properties"];
@@ -325,6 +336,7 @@ fn business_profile_path_tag_and_setup_fields_are_documented() {
         "phone",
         "business_email",
         "tax_id",
+        "document_footer",
         "bank_name",
         "bank_account",
         "bank_account_holder",
@@ -1498,4 +1510,58 @@ fn payroll_paths_schemas_tag_and_decimals_are_documented() {
             );
         }
     }
+}
+
+#[test]
+fn sales_pdf_endpoint_query_parameters_and_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let operation = paths
+        .get("/api/v1/sales/{id}/pdf")
+        .and_then(|entry| entry.get("get"))
+        .expect("missing GET /api/v1/sales/{id}/pdf");
+
+    assert_eq!(operation["operationId"], "sales_get_sale_pdf");
+    let tags = operation["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|tag| tag == "sales"),
+        "sales PDF must be tagged under sales"
+    );
+
+    let parameters = operation["parameters"].as_array().expect("parameters");
+    let query_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "query")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    for name in ["format", "disposition", "lang"] {
+        assert!(
+            query_names.contains(&name),
+            "GET /api/v1/sales/{{id}}/pdf missing query parameter {name}"
+        );
+    }
+    let path_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "path")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    assert_eq!(path_names, vec!["id"]);
+
+    for status in ["200", "400", "401", "404", "409"] {
+        assert!(
+            !operation["responses"][status].is_null(),
+            "GET /api/v1/sales/{{id}}/pdf missing {status} response"
+        );
+    }
+    assert!(
+        !operation["responses"]["200"]["content"]["application/pdf"].is_null(),
+        "200 response must document application/pdf"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(schemas["PdfFormat"]["enum"], json!(["a4", "ticket80"]));
+    assert_eq!(
+        schemas["PdfDisposition"]["enum"],
+        json!(["inline", "attachment"])
+    );
 }

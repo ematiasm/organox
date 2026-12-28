@@ -41,7 +41,9 @@
 		formatNumber,
 		t
 	} from '$lib/i18n/index.svelte.ts';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
+	import { salePdfPath } from '$lib/pdf';
 	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 
@@ -536,15 +538,25 @@
 					</div>
 				{/if}
 
-				<DialogFooter>
-					<Button
-						variant="outline"
-						size="sm"
-						href={`/operations/sales/${loaded.sale.id}/credit-note`}
-					>
-						{t('account.document.issueCreditNote')}
-					</Button>
-					<Button variant="secondary" size="sm" onclick={onClose}>{t('common.close')}</Button>
+				<DialogFooter class="flex-wrap items-center gap-2 sm:justify-between">
+					{#if loaded.sale.status === 'completed'}
+						<PdfActions
+							path={salePdfPath(loaded.sale.id)}
+							filename={formatDocNumber('sale', loaded.sale.doc_number) ?? undefined}
+							supportsTicket80
+							defaultFormat="a4"
+						/>
+					{/if}
+					<div class="flex flex-wrap items-center gap-2">
+						<Button
+							variant="outline"
+							size="sm"
+							href={`/operations/sales/${loaded.sale.id}/credit-note`}
+						>
+							{t('account.document.issueCreditNote')}
+						</Button>
+						<Button variant="secondary" size="sm" onclick={onClose}>{t('common.close')}</Button>
+					</div>
 				</DialogFooter>
 			{:else if loaded?.kind === 'credit_note'}
 				{#if loaded.note}

@@ -19,6 +19,7 @@ pub mod openapi;
 pub mod paging;
 pub mod payments;
 pub mod payroll;
+pub mod pdf;
 pub mod purchase_orders;
 pub mod purchase_returns;
 pub mod purchases;

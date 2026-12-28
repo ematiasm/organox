@@ -214,10 +214,11 @@ export const es = {
 		business: {
 			title: 'Perfil del negocio',
 			description:
-				'Datos de identidad, contacto y bancarios de la tienda. Solo el propietario puede ver o editar este perfil; los datos bancarios nunca se muestran a los encargados.',
+				'Datos de identidad, contacto, bancarios y de documentos de la tienda. Solo el propietario puede ver o editar este perfil; los datos bancarios nunca se muestran a los encargados.',
 			identity: 'Identidad',
 			contact: 'Contacto',
 			bank: 'Datos bancarios',
+			documents: 'Documentos',
 			tradeName: 'Nombre comercial',
 			legalName: 'Razón social',
 			address: 'Dirección',
@@ -228,6 +229,9 @@ export const es = {
 			bankAccount: 'CBU o alias',
 			bankAccountHolder: 'Titular de la cuenta',
 			bankNote: 'Nota bancaria',
+			documentFooter: 'Pie de página de documentos',
+			documentFooterHint:
+				'Texto opcional que se imprime al final de los documentos PDF generados (hasta 300 caracteres). El aviso estándar de comprobante interno siempre se incluye por separado.',
 			save: 'Guardar cambios',
 			saving: 'Guardando…',
 			saved: 'Perfil del negocio guardado.',
@@ -2235,5 +2239,16 @@ export const es = {
 		errorUnauthorized: 'La contraseña actual es incorrecta.',
 		errorValidation: 'La contraseña nueva no cumple los requisitos.',
 		errorGeneric: 'No se pudo cambiar la contraseña. Intenta de nuevo.'
+	},
+	pdf: {
+		print: 'Imprimir',
+		printing: 'Preparando impresión…',
+		download: 'Descargar PDF',
+		downloading: 'Descargando…',
+		formatLabel: 'Formato de papel',
+		formatA4: 'A4',
+		formatTicket80: 'Ticket 80 mm',
+		printFailed: 'No se pudo abrir la impresión del PDF.',
+		downloadFailed: 'No se pudo descargar el PDF.'
 	}
 } satisfies Messages;

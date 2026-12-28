@@ -8,6 +8,7 @@ export type BusinessFieldKey =
 	| 'phone'
 	| 'email'
 	| 'tax_id'
+	| 'document_footer'
 	| 'bank_name'
 	| 'bank_account'
 	| 'bank_account_holder'
@@ -15,11 +16,12 @@ export type BusinessFieldKey =
 
 export type BusinessValues = Record<BusinessFieldKey, string>;
 
-export type BusinessFieldSectionId = 'identity' | 'contact' | 'bank';
+export type BusinessFieldSectionId = 'identity' | 'contact' | 'bank' | 'documents';
 
 export interface BusinessFieldDescriptor {
 	key: BusinessFieldKey;
 	labelKey: MessagesKey;
+	helperKey?: MessagesKey;
 	section: BusinessFieldSectionId;
 	inputType: 'text' | 'email' | 'tel';
 	maxLength: number;
@@ -31,9 +33,10 @@ export interface BusinessFieldSectionDescriptor {
 }
 
 /**
- * The ten business-profile fields in the order and grouping the forms render
- * them: identity, then contact, then bank details. This is the single
- * definition both the System business tab and first-run setup render from.
+ * The eleven business-profile fields in the order and grouping the forms
+ * render them: identity, contact, bank details, then document settings. This
+ * is the single definition both the System business tab and first-run setup
+ * render from.
  */
 export const BUSINESS_FIELDS: BusinessFieldDescriptor[] = [
 	{
@@ -105,13 +108,22 @@ export const BUSINESS_FIELDS: BusinessFieldDescriptor[] = [
 		section: 'bank',
 		inputType: 'text',
 		maxLength: 500
+	},
+	{
+		key: 'document_footer',
+		labelKey: 'system.business.documentFooter',
+		helperKey: 'system.business.documentFooterHint',
+		section: 'documents',
+		inputType: 'text',
+		maxLength: 300
 	}
 ];
 
 export const BUSINESS_FIELD_SECTIONS: BusinessFieldSectionDescriptor[] = [
 	{ id: 'identity', labelKey: 'system.business.identity' },
 	{ id: 'contact', labelKey: 'system.business.contact' },
-	{ id: 'bank', labelKey: 'system.business.bank' }
+	{ id: 'bank', labelKey: 'system.business.bank' },
+	{ id: 'documents', labelKey: 'system.business.documents' }
 ];
 
 /** Blank values for every business field (a new or not-yet-filled profile). */

@@ -59,6 +59,9 @@ pub struct BusinessProfileResponse {
     /// Tax identification number (CUIT-like).
     #[schema(example = "30-70999888-1")]
     pub tax_id: Option<String>,
+    /// Optional footer printed on generated business documents.
+    #[schema(example = "Gracias por su compra")]
+    pub document_footer: Option<String>,
     /// Bank holding the store account. Owner-only.
     #[schema(example = "Banco Ejemplo")]
     pub bank_name: Option<String>,
@@ -84,6 +87,7 @@ impl From<BusinessProfile> for BusinessProfileResponse {
             phone: profile.phone,
             email: profile.email,
             tax_id: profile.tax_id,
+            document_footer: profile.document_footer,
             bank_name: profile.bank_name,
             bank_account: profile.bank_account,
             bank_account_holder: profile.bank_account_holder,
@@ -117,6 +121,9 @@ pub struct UpdateBusinessProfileRequest {
     #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<String>, example = "30-70999888-1")]
     pub tax_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::http::present_option")]
+    #[schema(value_type = Option<String>, example = "Gracias por su compra")]
+    pub document_footer: Option<Option<String>>,
     #[serde(default, deserialize_with = "crate::http::present_option")]
     #[schema(value_type = Option<String>, example = "Banco Ejemplo")]
     pub bank_name: Option<Option<String>>,
@@ -205,6 +212,7 @@ pub async fn update_business_profile(
             phone: body.phone.as_ref().map(|opt| opt.as_deref()),
             email: body.email.as_ref().map(|opt| opt.as_deref()),
             tax_id: body.tax_id.as_ref().map(|opt| opt.as_deref()),
+            document_footer: body.document_footer.as_ref().map(|opt| opt.as_deref()),
             bank_name: body.bank_name.as_ref().map(|opt| opt.as_deref()),
             bank_account: body.bank_account.as_ref().map(|opt| opt.as_deref()),
             bank_account_holder: body.bank_account_holder.as_ref().map(|opt| opt.as_deref()),

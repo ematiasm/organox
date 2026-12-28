@@ -1848,6 +1848,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sales/{id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Render a completed sale as an A4 document or an 80mm thermal ticket.
+         * @description Draft sales cannot be exported (`409`). Completed sales are immutable and
+         *     render without a draft watermark.
+         */
+        get: operations["sales_get_sale_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings": {
         parameters: {
             query?: never;
@@ -2413,6 +2434,11 @@ export interface components {
             bank_name?: string | null;
             /** @description Optional free-text note about the bank data. Owner-only. */
             bank_note?: string | null;
+            /**
+             * @description Optional footer printed on generated business documents.
+             * @example Gracias por su compra
+             */
+            document_footer?: string | null;
             /**
              * @description Store contact email, normalized to lowercase.
              * @example contacto@ejemplo.com
@@ -4271,6 +4297,16 @@ export interface components {
             wallet_id: string;
             wallet_name: string;
         };
+        /**
+         * @description Browser handling of the generated PDF response.
+         * @enum {string}
+         */
+        PdfDisposition: "inline" | "attachment";
+        /**
+         * @description Paper format for a generated PDF document.
+         * @enum {string}
+         */
+        PdfFormat: "a4" | "ticket80";
         /** @description RFC 7807 error body. Same shape for every status code. */
         Problem: {
             /**
@@ -5538,6 +5574,8 @@ export interface components {
             business_email?: string | null;
             /** @example Store Owner */
             display_name: string;
+            /** @example Gracias por su compra */
+            document_footer?: string | null;
             /** @example owner@example.com */
             email?: string | null;
             /** @example Don Jose SRL */
@@ -5965,6 +6003,8 @@ export interface components {
             /** @example Banco Ejemplo */
             bank_name?: string | null;
             bank_note?: string | null;
+            /** @example Gracias por su compra */
+            document_footer?: string | null;
             /** @example contacto@ejemplo.com */
             email?: string | null;
             /** @example Don Jose SRL */
@@ -12583,6 +12623,72 @@ export interface operations {
             };
             /** @description Sale or product not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sales_get_sale_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Sale ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sale PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Draft sales cannot be exported as PDF. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

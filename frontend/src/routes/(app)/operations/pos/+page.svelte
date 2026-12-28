@@ -10,9 +10,11 @@
 } from '$lib/api/client';
 	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
 	import PartyPicker from '$lib/components/party-picker.svelte';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { dueDateOverrideForComplete } from '$lib/dates';
 	import { formatCents, minCents, normalizeDecimalInput, parseCents } from '$lib/money';
 	import { formatDocNumber, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { salePdfPath } from '$lib/pdf';
 	import {
 		inStock,
 		normalizeQuantity,
@@ -51,6 +53,7 @@
 	let checkoutIdempotencyKey: string | null = null;
 	let scanInput: HTMLInputElement | undefined = $state();
 	let completed = $state<{
+		saleId: string;
 		docNumber: number;
 		paymentDocNumber: number | null;
 		total: string;
@@ -338,6 +341,7 @@
 			const creditAppliedCents = parseCents(done.credit_applied) ?? 0n;
 			const tillPayment = payments[0] ?? null;
 			completed = {
+				saleId: done.sale_id,
 				docNumber: done.doc_number,
 				paymentDocNumber: done.payment_doc_number ?? null,
 				total: done.total,
@@ -498,6 +502,13 @@
 					{t('pos.creditAppliedLine', { amount: formatMoney(completed.creditApplied) })}
 				{/if}
 				{t('pos.stockDeducted')}
+				<PdfActions
+					path={salePdfPath(completed.saleId)}
+					filename={completedDocNumber ?? undefined}
+					supportsTicket80
+					defaultFormat="ticket80"
+					compact
+				/>
 				<button type="button" onclick={() => (window.location.href = '/operations/pos')}
 					>{t('pos.newSale')}</button
 				>

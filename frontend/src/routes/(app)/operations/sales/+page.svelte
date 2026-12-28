@@ -18,6 +18,7 @@
 		TableHeader,
 		TableRow
 	} from '$lib/components/ui/table';
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { formatIsoDate } from '$lib/dates';
 	import {
 		currentLocale,
@@ -28,6 +29,7 @@
 		t,
 		tp
 	} from '$lib/i18n/index.svelte.ts';
+	import { salePdfPath } from '$lib/pdf';
 	import { cn } from '$lib/utils';
 
 	let { data } = $props();
@@ -244,6 +246,16 @@
 						inspected.operator?.display_name ?? t('common.none')
 					)}
 				</dl>
+				{#if inspected.status === 'completed'}
+					<div class="mt-3">
+						<PdfActions
+							path={salePdfPath(inspected.id)}
+							filename={docNumber ?? undefined}
+							supportsTicket80
+							defaultFormat="a4"
+						/>
+					</div>
+				{/if}
 			</SheetHeader>
 
 			<div class="grid flex-1 content-start overflow-y-auto px-5 py-4">

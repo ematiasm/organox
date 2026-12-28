@@ -46,7 +46,9 @@
 		tp
 	} from '$lib/i18n/index.svelte.ts';
 
+	import PdfActions from '$lib/components/pdf-actions.svelte';
 	import { payrollSettlementHref } from '$lib/operational-payments';
+	import { salePdfPath } from '$lib/pdf';
 
 	let { source, role }: { source: MovementDocumentSource; role?: Role } = $props();
 
@@ -175,6 +177,16 @@
 					sale.operator?.display_name ?? t('common.none')
 				)}
 			</dl>
+			{#if sale.status === 'completed'}
+				<div class="mt-3">
+					<PdfActions
+						path={salePdfPath(sale.id)}
+						filename={docNumber ?? undefined}
+						supportsTicket80
+						defaultFormat="a4"
+					/>
+				</div>
+			{/if}
 		</header>
 		<div class="grid gap-4 px-5 py-4">
 			<section>

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT trade_name, legal_name, address, phone, email, tax_id,\n               bank_name, bank_account, bank_account_holder, bank_note,\n               (logo_data IS NOT NULL) AS has_logo, updated_at\n        FROM business_profile\n        WHERE id = true\n        ",
+  "query": "\n        UPDATE business_profile\n        SET trade_name = $1,\n            legal_name = $2,\n            address = $3,\n            phone = $4,\n            email = $5,\n            tax_id = $6,\n            bank_name = $7,\n            bank_account = $8,\n            bank_account_holder = $9,\n            bank_note = $10,\n            document_footer = $11\n        WHERE id = true\n        RETURNING trade_name, legal_name, address, phone, email, tax_id,\n                  document_footer, bank_name, bank_account,\n                  bank_account_holder, bank_note,\n                  (logo_data IS NOT NULL) AS has_logo, updated_at\n        ",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "document_footer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "document_footer"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "bank_name",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "bank_account",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "bank_account_holder",
         "type_info": "Text",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "bank_note",
         "type_info": "Text",
         "origin": {
@@ -114,13 +125,13 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "has_logo",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -132,9 +143,22 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
     },
     "nullable": [
+      true,
       true,
       true,
       true,
@@ -149,5 +173,5 @@
       false
     ]
   },
-  "hash": "dd4b93a1b528909c9faf78ea7a0282de6646c7a85e4dd6844a25427878aa4bb8"
+  "hash": "1453cf626b0a5bb169487f93aef876c7ab4dd143c2a7343f8d310fe63126a190"
 }

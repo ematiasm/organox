@@ -1,0 +1,413 @@
+// Shared layout primitives for Organox PDF documents.
+
+#let field(value, key, default: none) = {
+  if value == none {
+    default
+  } else if type(value) == dictionary {
+    if key in value { value.at(key) } else { default }
+  } else {
+    default
+  }
+}
+
+#let clean(value) = {
+  if value == none {
+    none
+  } else if type(value) == str {
+    let trimmed = value.trim()
+    if trimmed == "" { none } else { trimmed }
+  } else {
+    none
+  }
+}
+
+#let label(payload, key, fallback) = {
+  let labels = field(payload, "labels", default: none)
+  let value = clean(field(labels, key, default: none))
+  if value == none { fallback } else { value }
+}
+
+#let standard-notice(payload) = {
+  let notice = clean(field(payload, "standard_notice", default: none))
+  if notice == none { "Internal document — Not a tax invoice" } else { notice }
+}
+
+#let document-footer(payload) = {
+  let direct = clean(field(payload, "document_footer", default: none))
+  if direct != none {
+    direct
+  } else {
+    let lh = field(payload, "letterhead", default: none)
+    clean(field(lh, "document_footer", default: none))
+  }
+}
+
+#let letterhead-data(payload) = {
+  let lh = field(payload, "letterhead", default: none)
+  let logo = clean(field(payload, "logo_path", default: none))
+  let trade = clean(field(lh, "trade_name", default: none))
+  let legal = clean(field(lh, "legal_name", default: none))
+  let tax = clean(field(lh, "tax_id", default: none))
+  let address = clean(field(lh, "address", default: none))
+  let phone = clean(field(lh, "phone", default: none))
+  let email = clean(field(lh, "email", default: none))
+  if logo == none and trade == none and legal == none and tax == none and address == none and phone == none and email == none {
+    none
+  } else {
+    (
+      logo: logo,
+      trade: trade,
+      legal: legal,
+      tax: tax,
+      address: address,
+      phone: phone,
+      email: email,
+    )
+  }
+}
+
+#let join-parts(parts, sep: " · ") = {
+  let kept = ()
+  for part in parts {
+    if part != none { kept.push(part) }
+  }
+  kept.join(sep, default: "")
+}
+
+#let identity-lines(data, payload, scale: 1) = {
+  let lines = ()
+  if data.trade != none {
+    lines.push(text(size: 16pt * scale, weight: "bold", data.trade))
+  }
+  if data.legal != none and data.legal != data.trade {
+    lines.push(text(size: 9.5pt * scale, fill: rgb("#4b5563"), data.legal))
+  }
+  let tax-label = label(payload, "tax_id", "Tax ID")
+  let tax-text = if data.tax != none { tax-label + ": " + data.tax } else { none }
+  let contact = join-parts((data.address, data.phone, data.email))
+  let detail = join-parts((tax-text, contact))
+  if detail != "" {
+    lines.push(text(size: 9pt * scale, fill: rgb("#374151"), detail))
+  }
+  stack(dir: ttb, spacing: 1mm * scale, ..lines)
+}
+
+#let a4-letterhead(data, payload) = {
+  let identity = identity-lines(data, payload)
+  if data.logo == none {
+    block(width: 100%, identity)
+  } else {
+    grid(
+      columns: (32mm, 1fr),
+      column-gutter: 6mm,
+      align: (left + top, left + top),
+      box(
+        width: 32mm,
+        height: 22mm,
+        align(left + top, image(data.logo, width: 32mm, height: 22mm, fit: "contain")),
+      ),
+      identity,
+    )
+  }
+  v(3.5mm)
+  line(length: 100%, stroke: 1pt + rgb("#111827"))
+}
+
+#let ticket-letterhead(data, payload) = {
+  if data.logo != none {
+    align(center, image(data.logo, width: 68mm, height: 15mm, fit: "contain"))
+    v(1.5mm)
+  }
+  align(center, identity-lines(data, payload, scale: 0.85))
+  v(2mm)
+  line(length: 100%, stroke: 0.7pt + rgb("#111827"))
+}
+
+#let doc-header(payload, compact: false) = {
+  let title = clean(field(payload, "title", default: none))
+  let docnum = clean(field(payload, "doc_number", default: none))
+  let status = clean(field(payload, "status", default: none))
+  if title == none and docnum == none and status == none {
+    return []
+  }
+  if compact {
+    align(center, [
+      #if title != none { text(size: 12pt, weight: "bold", title) }
+      #if status != none {
+        if title != none { h(2mm) }
+        text(size: 8pt, fill: rgb("#4b5563"), "[" + status + "]")
+      }
+      #if docnum != none {
+        linebreak()
+        text(size: 10pt, weight: "semibold", docnum)
+      }
+    ])
+  } else {
+    grid(
+      columns: (1fr, auto),
+      column-gutter: 6mm,
+      align: (left + bottom, right + bottom),
+      [
+        #if title != none { text(size: 18pt, weight: "bold", title) }
+        #if status != none {
+          if title != none { h(3mm) }
+          box(
+            inset: (x: 2.5mm, y: 1mm),
+            radius: 1mm,
+            stroke: 0.6pt + rgb("#6b7280"),
+            text(size: 8.5pt, fill: rgb("#374151"), status),
+          )
+        }
+      ],
+      if docnum != none {
+        box(
+          inset: (x: 3mm, y: 1.2mm),
+          radius: 1mm,
+          fill: rgb("#111827"),
+          text(size: 11pt, weight: "bold", fill: white, docnum),
+        )
+      } else { [] },
+    )
+  }
+}
+
+#let meta-grid(rows) = {
+  if rows == none { return [] }
+  let cells = ()
+  for row in rows {
+    let l = clean(field(row, "label", default: none))
+    let v = clean(field(row, "value", default: none))
+    if l != none or v != none {
+      cells.push(text(size: 8.5pt, fill: rgb("#4b5563"), if l == none { "" } else { l }))
+      cells.push(text(size: 9.5pt, if v == none { "" } else { v }))
+    }
+  }
+  if cells.len() == 0 { return [] }
+  grid(columns: (auto, 1fr), column-gutter: 5mm, row-gutter: 1.4mm, ..cells)
+}
+
+#let data-table(table-data, compact: false) = {
+  if table-data == none { return [] }
+  let columns = field(table-data, "columns", default: ())
+  let rows = field(table-data, "rows", default: ())
+  if columns.len() == 0 { return [] }
+  let aligns = ()
+  let widths = ()
+  let header = ()
+  for col in columns {
+    let a = clean(field(col, "align", default: none))
+    if a == "right" {
+      aligns.push(right)
+      widths.push(auto)
+    } else if a == "center" {
+      aligns.push(center)
+      widths.push(auto)
+    } else {
+      aligns.push(left)
+      widths.push(1fr)
+    }
+    let col-label = clean(field(col, "label", default: none))
+    header.push(text(size: if compact { 7pt } else { 8pt }, weight: "bold", if col-label == none { "" } else { col-label }))
+  }
+  let cells = ()
+  for row in rows {
+    for cell in row {
+      let value = if cell == none { "" } else { str(cell) }
+      cells.push(text(size: if compact { 7.5pt } else { 9pt }, value))
+    }
+  }
+  table(
+    columns: widths,
+    align: aligns,
+    inset: if compact { (x: 0.8mm, y: 1mm) } else { (x: 1.6mm, y: 1.6mm) },
+    stroke: (x, y) => (bottom: 0.4pt + rgb("#d1d5db")),
+    table.header(..header),
+    ..cells,
+  )
+}
+
+#let body-lines(lines, compact: false) = {
+  if lines == none { return [] }
+  let blocks = ()
+  for line in lines {
+    let value = clean(line)
+    if value != none {
+      blocks.push(par(leading: if compact { 0.45em } else { 0.6em }, value))
+    }
+  }
+  if blocks.len() == 0 { return [] }
+  stack(dir: ttb, spacing: if compact { 1.5mm } else { 2.5mm }, ..blocks)
+}
+
+#let a4-watermark-layer(word) = {
+  place(
+    center + horizon,
+    rotate(-35deg, text(size: 82pt, weight: "bold", fill: rgb("#11182722"), tracking: 5pt, word)),
+  )
+}
+
+#let ticket-watermark-layer(word) = {
+  place(
+    center + horizon,
+    rotate(-35deg, text(size: 30pt, weight: "bold", fill: rgb("#11182722"), tracking: 2pt, word)),
+  )
+}
+
+#let a4-footer(payload) = {
+  let notice = standard-notice(payload)
+  let custom = document-footer(payload)
+  let emitted = clean(field(payload, "emitted_at", default: none))
+  let issued-label = label(payload, "issued", "Issued")
+  let page-label = label(payload, "page", "Page")
+  set text(size: 8pt, fill: rgb("#4b5563"))
+  set par(leading: 0.45em)
+  line(length: 100%, stroke: 0.5pt + rgb("#9ca3af"))
+  v(1.5mm)
+  block(width: 100%, [
+    #text(weight: "semibold", notice)
+    #if custom != none {
+      linebreak()
+      text(custom)
+    }
+  ])
+  v(1mm)
+  grid(
+    columns: (1fr, auto),
+    column-gutter: 4mm,
+    align: (left, right),
+    if emitted != none { text(issued-label + ": " + emitted) } else { [] },
+    context text(
+      page-label + " " + str(counter(page).get().first()) + " / " + str(counter(page).final().first()),
+    ),
+  )
+}
+
+#let ticket-footer(payload) = {
+  let notice = standard-notice(payload)
+  let custom = document-footer(payload)
+  let emitted = clean(field(payload, "emitted_at", default: none))
+  let issued-label = label(payload, "issued", "Issued")
+  set text(size: 7pt, fill: rgb("#374151"))
+  set par(leading: 0.45em)
+  line(length: 100%, stroke: 0.5pt + rgb("#6b7280"))
+  v(1.5mm)
+  align(center, [
+    #text(notice)
+    #if custom != none {
+      linebreak()
+      text(custom)
+    }
+    #if emitted != none {
+      linebreak()
+      text(issued-label + ": " + emitted)
+    }
+  ])
+}
+
+#let a4-document(payload, body) = {
+  let watermark = clean(field(payload, "watermark", default: none))
+  let locale = clean(field(payload, "locale", default: none))
+  let lang = if locale == none { "en" } else { locale }
+
+  set page(
+    paper: "a4",
+    margin: (top: 16mm, bottom: 38mm, x: 16mm),
+    footer: a4-footer(payload),
+    footer-descent: 5mm,
+    background: if watermark == none { none } else { a4-watermark-layer(watermark) },
+  )
+  set text(
+    font: "Libertinus Serif",
+    size: 10pt,
+    fill: rgb("#111827"),
+    lang: lang,
+    features: ("tnum",),
+  )
+  set par(leading: 0.6em)
+
+  let letterhead = letterhead-data(payload)
+  if letterhead != none {
+    a4-letterhead(letterhead, payload)
+    v(4mm)
+  }
+
+  doc-header(payload)
+
+  let meta = field(payload, "meta", default: none)
+  if meta != none {
+    v(4mm)
+    meta-grid(meta)
+  }
+
+  let table-data = field(payload, "table", default: none)
+  if table-data != none {
+    v(4mm)
+    data-table(table-data)
+  }
+
+  let lines = field(payload, "body", default: none)
+  if lines != none {
+    v(4mm)
+    body-lines(lines)
+  }
+
+  if body != none {
+    v(4mm)
+    body
+  }
+}
+
+#let ticket-document(payload, body) = {
+  let watermark = clean(field(payload, "watermark", default: none))
+  let locale = clean(field(payload, "locale", default: none))
+  let lang = if locale == none { "en" } else { locale }
+
+  set page(
+    width: 80mm,
+    height: auto,
+    margin: (x: 4mm, y: 5mm),
+    background: if watermark == none { none } else { ticket-watermark-layer(watermark) },
+  )
+  set text(
+    font: "Libertinus Serif",
+    size: 8.5pt,
+    fill: rgb("#111827"),
+    lang: lang,
+    features: ("tnum",),
+  )
+  set par(leading: 0.5em)
+
+  let letterhead = letterhead-data(payload)
+  if letterhead != none {
+    ticket-letterhead(letterhead, payload)
+    v(2.5mm)
+  }
+
+  doc-header(payload, compact: true)
+
+  let meta = field(payload, "meta", default: none)
+  if meta != none {
+    v(2.5mm)
+    meta-grid(meta)
+  }
+
+  let table-data = field(payload, "table", default: none)
+  if table-data != none {
+    v(2.5mm)
+    data-table(table-data, compact: true)
+  }
+
+  let lines = field(payload, "body", default: none)
+  if lines != none {
+    v(2.5mm)
+    body-lines(lines, compact: true)
+  }
+
+  if body != none {
+    v(2.5mm)
+    body
+  }
+
+  v(4mm)
+  ticket-footer(payload)
+}

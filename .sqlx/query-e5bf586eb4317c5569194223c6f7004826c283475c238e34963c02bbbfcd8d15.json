@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT trade_name, legal_name, address, phone, email, tax_id,\n               bank_name, bank_account, bank_account_holder, bank_note,\n               (logo_data IS NOT NULL) AS has_logo, updated_at\n        FROM business_profile\n        WHERE id = true\n        FOR UPDATE\n        ",
+  "query": "\n        SELECT trade_name, legal_name, address, phone, email, tax_id,\n               document_footer, bank_name, bank_account, bank_account_holder,\n               bank_note, (logo_data IS NOT NULL) AS has_logo, updated_at\n        FROM business_profile\n        WHERE id = true\n        FOR UPDATE\n        ",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "document_footer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "business_profile",
+            "name": "document_footer"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "bank_name",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "bank_account",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "bank_account_holder",
         "type_info": "Text",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "bank_note",
         "type_info": "Text",
         "origin": {
@@ -114,13 +125,13 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "has_logo",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -145,9 +156,10 @@
       true,
       true,
       true,
+      true,
       null,
       false
     ]
   },
-  "hash": "e4e9c2550ab412ec2c7f1e4adee1ff511b6ce8756eb7d9d418ed716cfd475107"
+  "hash": "e5bf586eb4317c5569194223c6f7004826c283475c238e34963c02bbbfcd8d15"
 }

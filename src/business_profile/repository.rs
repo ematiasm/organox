@@ -3,7 +3,9 @@
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 
-use crate::business_profile::model::{BusinessProfile, BusinessProfileData, StoredLogo};
+use crate::business_profile::model::{
+    BusinessProfile, BusinessProfileData, PublicLetterhead, StoredLogo,
+};
 
 struct BusinessProfileRow {
     trade_name: Option<String>,
@@ -12,6 +14,7 @@ struct BusinessProfileRow {
     phone: Option<String>,
     email: Option<String>,
     tax_id: Option<String>,
+    document_footer: Option<String>,
     bank_name: Option<String>,
     bank_account: Option<String>,
     bank_account_holder: Option<String>,
@@ -31,6 +34,7 @@ impl From<BusinessProfileRow> for BusinessProfile {
             phone: row.phone,
             email: row.email,
             tax_id: row.tax_id,
+            document_footer: row.document_footer,
             bank_name: row.bank_name,
             bank_account: row.bank_account,
             bank_account_holder: row.bank_account_holder,
@@ -47,8 +51,8 @@ pub async fn get<'e, E: PgExecutor<'e>>(executor: E) -> Result<BusinessProfile, 
         BusinessProfileRow,
         r#"
         SELECT trade_name, legal_name, address, phone, email, tax_id,
-               bank_name, bank_account, bank_account_holder, bank_note,
-               (logo_data IS NOT NULL) AS has_logo, updated_at
+               document_footer, bank_name, bank_account, bank_account_holder,
+               bank_note, (logo_data IS NOT NULL) AS has_logo, updated_at
         FROM business_profile
         WHERE id = true
         "#
@@ -73,8 +77,8 @@ pub async fn get_for_update<'e, E: PgExecutor<'e>>(
         BusinessProfileRow,
         r#"
         SELECT trade_name, legal_name, address, phone, email, tax_id,
-               bank_name, bank_account, bank_account_holder, bank_note,
-               (logo_data IS NOT NULL) AS has_logo, updated_at
+               document_footer, bank_name, bank_account, bank_account_holder,
+               bank_note, (logo_data IS NOT NULL) AS has_logo, updated_at
         FROM business_profile
         WHERE id = true
         FOR UPDATE
@@ -108,10 +112,12 @@ pub async fn replace<'e, E: PgExecutor<'e>>(
             bank_name = $7,
             bank_account = $8,
             bank_account_holder = $9,
-            bank_note = $10
+            bank_note = $10,
+            document_footer = $11
         WHERE id = true
         RETURNING trade_name, legal_name, address, phone, email, tax_id,
-                  bank_name, bank_account, bank_account_holder, bank_note,
+                  document_footer, bank_name, bank_account,
+                  bank_account_holder, bank_note,
                   (logo_data IS NOT NULL) AS has_logo, updated_at
         "#,
         data.trade_name,
@@ -123,12 +129,61 @@ pub async fn replace<'e, E: PgExecutor<'e>>(
         data.bank_name,
         data.bank_account,
         data.bank_account_holder,
-        data.bank_note
+        data.bank_note,
+        data.document_footer
     )
     .fetch_one(executor)
     .await?;
 
     Ok(row.into())
+}
+
+struct PublicLetterheadRow {
+    trade_name: Option<String>,
+    legal_name: Option<String>,
+    address: Option<String>,
+    phone: Option<String>,
+    email: Option<String>,
+    tax_id: Option<String>,
+    document_footer: Option<String>,
+    logo_data: Option<Vec<u8>>,
+    logo_content_type: Option<String>,
+}
+
+/// Project the public business letterhead plus the stored logo, if any.
+///
+/// The SQL projection deliberately selects ONLY public identity columns and
+/// the logo blob: no `bank_*` column is read here, so document rendering can
+/// never leak owner-only bank data.
+pub async fn load_public_letterhead(pool: &sqlx::PgPool) -> Result<PublicLetterhead, sqlx::Error> {
+    let row = sqlx::query_as!(
+        PublicLetterheadRow,
+        r#"
+        SELECT trade_name, legal_name, address, phone, email, tax_id,
+               document_footer, logo_data, logo_content_type
+        FROM business_profile
+        WHERE id = true
+        "#
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let logo = match (row.logo_data, row.logo_content_type) {
+        (Some(data), Some(content_type)) => Some(StoredLogo { data, content_type }),
+        // The paired CHECK constraint makes a half-set logo impossible.
+        _ => None,
+    };
+
+    Ok(PublicLetterhead {
+        trade_name: row.trade_name,
+        legal_name: row.legal_name,
+        address: row.address,
+        phone: row.phone,
+        email: row.email,
+        tax_id: row.tax_id,
+        document_footer: row.document_footer,
+        logo,
+    })
 }
 
 struct LogoRow {

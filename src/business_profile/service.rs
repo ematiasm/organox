@@ -4,7 +4,9 @@ use sqlx::PgPool;
 
 use crate::auth::model::Role;
 use crate::auth::validation;
-use crate::business_profile::model::{BusinessProfile, BusinessProfileData, StoredLogo};
+use crate::business_profile::model::{
+    BusinessProfile, BusinessProfileData, PublicLetterhead, StoredLogo,
+};
 use crate::business_profile::repository;
 use crate::text::MAX_NOTE_LEN;
 
@@ -17,6 +19,7 @@ pub const MAX_LEGAL_NAME_LEN: usize = 200;
 pub const MAX_ADDRESS_LEN: usize = MAX_NOTE_LEN;
 pub const MAX_PHONE_LEN: usize = 40;
 pub const MAX_TAX_ID_LEN: usize = 32;
+pub const MAX_DOCUMENT_FOOTER_LEN: usize = 300;
 pub const MAX_BANK_NAME_LEN: usize = 120;
 pub const MAX_BANK_ACCOUNT_LEN: usize = 64;
 pub const MAX_BANK_ACCOUNT_HOLDER_LEN: usize = 200;
@@ -112,6 +115,7 @@ pub struct BusinessProfileInput<'a> {
     pub phone: Option<&'a str>,
     pub email: Option<&'a str>,
     pub tax_id: Option<&'a str>,
+    pub document_footer: Option<&'a str>,
     pub bank_name: Option<&'a str>,
     pub bank_account: Option<&'a str>,
     pub bank_account_holder: Option<&'a str>,
@@ -129,6 +133,7 @@ pub struct BusinessProfilePatch<'a> {
     pub phone: Option<Option<&'a str>>,
     pub email: Option<Option<&'a str>>,
     pub tax_id: Option<Option<&'a str>>,
+    pub document_footer: Option<Option<&'a str>>,
     pub bank_name: Option<Option<&'a str>>,
     pub bank_account: Option<Option<&'a str>>,
     pub bank_account_holder: Option<Option<&'a str>>,
@@ -183,6 +188,11 @@ pub fn validate_business_fields(
         phone: clean_optional("phone", input.phone, MAX_PHONE_LEN)?,
         email: clean_email(input.email)?,
         tax_id: clean_optional("tax id", input.tax_id, MAX_TAX_ID_LEN)?,
+        document_footer: clean_optional(
+            "document footer",
+            input.document_footer,
+            MAX_DOCUMENT_FOOTER_LEN,
+        )?,
         bank_name: clean_optional("bank name", input.bank_name, MAX_BANK_NAME_LEN)?,
         bank_account: clean_optional("bank account", input.bank_account, MAX_BANK_ACCOUNT_LEN)?,
         bank_account_holder: clean_optional(
@@ -247,6 +257,11 @@ pub async fn update_business_profile(
     let phone = clean_patch_field("phone", patch.phone, MAX_PHONE_LEN)?;
     let email = clean_patch_email(patch.email)?;
     let tax_id = clean_patch_field("tax id", patch.tax_id, MAX_TAX_ID_LEN)?;
+    let document_footer = clean_patch_field(
+        "document footer",
+        patch.document_footer,
+        MAX_DOCUMENT_FOOTER_LEN,
+    )?;
     let bank_name = clean_patch_field("bank name", patch.bank_name, MAX_BANK_NAME_LEN)?;
     let bank_account = clean_patch_field("bank account", patch.bank_account, MAX_BANK_ACCOUNT_LEN)?;
     let bank_account_holder = clean_patch_field(
@@ -262,6 +277,7 @@ pub async fn update_business_profile(
         && phone.is_none()
         && email.is_none()
         && tax_id.is_none()
+        && document_footer.is_none()
         && bank_name.is_none()
         && bank_account.is_none()
         && bank_account_holder.is_none()
@@ -300,6 +316,9 @@ pub async fn update_business_profile(
     if let Some(value) = tax_id {
         merged.tax_id = value;
     }
+    if let Some(value) = document_footer {
+        merged.document_footer = value;
+    }
     if let Some(value) = bank_name {
         merged.bank_name = value;
     }
@@ -333,6 +352,17 @@ async fn begin_locked(
     // interleave with a profile PATCH merge on the same singleton row.
     repository::get_for_update(&mut *tx).await?;
     Ok(tx)
+}
+
+/// Project the public business letterhead plus the stored logo, if any.
+///
+/// Used by document rendering: the projection never carries the owner-only
+/// bank columns. No role check applies because the projection itself only
+/// exposes what every generated document is allowed to print.
+pub async fn load_public_letterhead(
+    pool: &PgPool,
+) -> Result<PublicLetterhead, BusinessProfileError> {
+    Ok(repository::load_public_letterhead(pool).await?)
 }
 
 /// Fetch the stored logo, when one exists.

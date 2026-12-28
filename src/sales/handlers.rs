@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/sales/draft", post(open_draft))
         .route("/sales/{id}", get(get_sale))
+        .route("/sales/{id}/pdf", get(get_sale_pdf))
         .route("/sales/{id}/items", post(add_item))
         .route(
             "/sales/{id}/items/{product_id}",
@@ -296,6 +297,65 @@ async fn get_sale(
 ) -> Result<Json<SaleResponse>, AppError> {
     let sale = service::get(&state.pool, id).await?;
     Ok(Json(to_response(sale)))
+}
+
+/// Render a completed sale as an A4 document or an 80mm thermal ticket.
+///
+/// Draft sales cannot be exported (`409`). Completed sales are immutable and
+/// render without a draft watermark.
+#[utoipa::path(
+    get,
+    operation_id = "sales_get_sale_pdf",
+    path = "/api/v1/sales/{id}/pdf",
+    tag = "sales",
+    params(
+        ("id" = Uuid, Path, description = "Sale ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Sale PDF", content_type = "application/pdf"),
+        (status = 400, description = "Invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Not found", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 409, description = "Draft sales cannot be exported as PDF.", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_sale_pdf(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let sale = service::get(&state.pool, id).await?;
+    if sale.status == SaleStatus::Draft {
+        return Err(AppError::Conflict(
+            "Draft sales cannot be exported as PDF.".to_string(),
+        ));
+    }
+
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::sales::render_sale_pdf(&sale, &context, query.format(), Utc::now())
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, sale_id = %id, "failed to render sale PDF");
+            AppError::Internal("failed to render sale PDF".to_string())
+        })?;
+
+    let filename = sale
+        .doc_number
+        .map(|number| {
+            crate::pdf::format_doc_number(crate::pdf::DocNumberKind::Sale, number, context.locale)
+        })
+        .unwrap_or_else(|| format!("sale-{}", sale.id));
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Add a product to the draft. If already present, add the quantity.
