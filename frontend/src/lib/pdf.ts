@@ -170,6 +170,11 @@ export function expensePdfPath(expenseId: string): string {
 	return `/api/v1/expenses/${encodeURIComponent(expenseId)}/pdf`;
 }
 
+/** Build the A4 PDF API path for a payroll settlement. */
+export function payrollSettlementPdfPath(settlementId: string): string {
+	return `/api/v1/payroll/settlements/${encodeURIComponent(settlementId)}/pdf`;
+}
+
 /**
  * Whether a commercial document exposes Print/Download PDF actions. Drafts are
  * excluded on purchases and purchase orders; credit notes and purchase returns
