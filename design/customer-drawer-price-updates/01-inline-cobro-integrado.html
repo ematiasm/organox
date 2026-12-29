@@ -1,0 +1,2244 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>01 — Inline integrated collection (AccountPanel evolution)</title>
+<style>
+  :root {
+    color-scheme: dark;
+    /* Tokens from design/system.md — dark theme */
+    --background: oklch(0.165 0.014 124);
+    --foreground: oklch(0.965 0.014 124);
+    --card: oklch(0.225 0.020 124);
+    --card-foreground: oklch(0.965 0.014 124);
+    --popover: oklch(0.225 0.020 124);
+    --popover-foreground: oklch(0.965 0.014 124);
+    --primary: oklch(0.740 0.105 124);
+    --primary-foreground: oklch(0.200 0.030 124);
+    --secondary: oklch(0.285 0.024 124);
+    --secondary-foreground: oklch(0.965 0.014 124);
+    --muted: oklch(0.270 0.020 124);
+    --muted-foreground: oklch(0.760 0.032 124);
+    --accent: oklch(0.290 0.028 124);
+    --accent-foreground: oklch(0.965 0.014 124);
+    --destructive: oklch(0.680 0.135 28);
+    --border: oklch(0.950 0.030 124 / 12%);
+    --input: oklch(0.950 0.030 124 / 18%);
+    --ring: oklch(0.740 0.105 124);
+    --warn: oklch(0.750 0.105 76);
+    --brand: oklch(0.63 0.07 132);
+    --sidebar: oklch(0.195 0.018 124);
+    --sidebar-foreground: oklch(0.965 0.014 124);
+    --sidebar-primary: oklch(0.740 0.105 124);
+    --sidebar-primary-foreground: oklch(0.200 0.030 124);
+    --sidebar-accent: oklch(0.285 0.024 124);
+    --sidebar-accent-foreground: oklch(0.965 0.014 124);
+    --sidebar-border: oklch(0.950 0.030 124 / 12%);
+    --sidebar-ring: oklch(0.740 0.105 124);
+
+    --radius: 0.625rem;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    overflow: hidden;
+  }
+  button, input, select { font: inherit; }
+  button { color: inherit; }
+  [hidden] { display: none !important; }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+  .tnum { font-variant-numeric: tabular-nums; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* ---------- Backdrop: /customers page ---------- */
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template-columns: 64px 1fr;
+    opacity: 0.42;
+    pointer-events: none;
+  }
+  .rail {
+    background: var(--sidebar);
+    border-right: 1px solid var(--sidebar-border);
+    padding: 14px 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .logo-mark {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--sidebar-border);
+    background: var(--sidebar-accent);
+    display: grid;
+    place-items: center;
+    color: var(--brand);
+  }
+  .rail-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .rail-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: var(--radius-md);
+    display: grid;
+    place-items: center;
+    color: var(--sidebar-foreground);
+    opacity: 0.72;
+    background: transparent;
+    border: 1px solid transparent;
+  }
+  .rail-btn.active {
+    background: var(--sidebar-accent);
+    color: var(--sidebar-primary);
+    border-color: var(--sidebar-border);
+    opacity: 1;
+  }
+  .rail-spacer { flex: 1; }
+  .bg-main {
+    background: var(--background);
+    padding: 22px 28px;
+    min-width: 0;
+  }
+  .bg-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  .bg-title {
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    margin: 0;
+  }
+  .bg-actions { display: flex; align-items: center; gap: 8px; }
+  .bg-search {
+    height: 34px;
+    width: 240px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+    color: var(--muted-foreground);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .bg-cta {
+    height: 34px;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .bg-table {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+    overflow: hidden;
+  }
+  .bg-row {
+    display: grid;
+    grid-template-columns: 1.8fr 1.1fr 1.2fr 1fr 0.7fr;
+    gap: 12px;
+    padding: 11px 14px;
+    border-top: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--muted-foreground);
+    align-items: center;
+  }
+  .bg-row:first-child {
+    border-top: 0;
+    background: color-mix(in oklch, var(--muted) 55%, transparent);
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .bg-row.selected {
+    background: color-mix(in oklch, var(--primary) 10%, transparent);
+    color: var(--foreground);
+  }
+  .bg-name { display: flex; flex-direction: column; gap: 1px; }
+  .bg-name strong { color: var(--foreground); font-weight: 500; }
+  .bg-name span { font-size: 11px; color: var(--muted-foreground); }
+  .bg-pill {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in oklch, var(--primary) 45%, transparent);
+    background: color-mix(in oklch, var(--primary) 12%, transparent);
+    color: var(--primary);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: color-mix(in oklch, var(--background) 52%, transparent);
+    z-index: 10;
+  }
+
+  /* ---------- Artboard preview toolbar ---------- */
+  .preview-toolbar {
+    position: fixed;
+    top: 14px;
+    left: 84px;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    max-width: calc(100vw - 100px);
+    padding: 8px 10px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: 0 10px 28px color-mix(in oklch, var(--background) 80%, transparent);
+  }
+  .preview-label {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .seg {
+    display: flex;
+    gap: 3px;
+    padding: 3px;
+    border-radius: var(--radius-md);
+    background: var(--muted);
+  }
+  .seg button {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg button:hover { color: var(--foreground); background: color-mix(in oklch, var(--accent) 70%, transparent); }
+  .seg button[aria-pressed="true"] {
+    background: var(--background);
+    border-color: var(--border);
+    color: var(--foreground);
+  }
+
+  /* ---------- Drawer shell ---------- */
+  .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 600px;
+    max-width: 100vw;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    background: var(--card);
+    color: var(--card-foreground);
+    border-left: 1px solid var(--border);
+    box-shadow: -18px 0 48px color-mix(in oklch, var(--background) 78%, transparent);
+  }
+  .drawer-scroll {
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-color: var(--muted) transparent;
+  }
+
+  /* ---------- Shared bits ---------- */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 55%, transparent);
+    color: var(--foreground);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .badge-primary {
+    border-color: color-mix(in oklch, var(--primary) 45%, transparent);
+    background: color-mix(in oklch, var(--primary) 14%, transparent);
+    color: var(--primary);
+  }
+  .badge-warn {
+    border-color: color-mix(in oklch, var(--warn) 45%, transparent);
+    background: color-mix(in oklch, var(--warn) 14%, transparent);
+    color: var(--warn);
+  }
+  .badge-destructive {
+    border-color: color-mix(in oklch, var(--destructive) 45%, transparent);
+    background: color-mix(in oklch, var(--destructive) 14%, transparent);
+    color: var(--destructive);
+  }
+  .badge-outline {
+    background: transparent;
+    border-color: var(--input);
+    color: var(--muted-foreground);
+  }
+  .dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--input);
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+    color: var(--foreground);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .btn:hover { background: var(--accent); }
+  .btn-primary {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-foreground);
+    font-weight: 600;
+  }
+  .btn-primary:hover { background: color-mix(in oklch, var(--primary) 88%, var(--background)); }
+  .btn-ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted-foreground);
+    padding: 0 8px;
+  }
+  .btn-ghost:hover { color: var(--foreground); background: var(--accent); }
+  .btn-danger {
+    background: color-mix(in oklch, var(--destructive) 16%, transparent);
+    border-color: color-mix(in oklch, var(--destructive) 40%, transparent);
+    color: var(--destructive);
+  }
+  .btn-danger:hover { background: color-mix(in oklch, var(--destructive) 24%, transparent); }
+  .btn-xs { height: 26px; padding: 0 9px; font-size: 0.75rem; border-radius: var(--radius-sm); }
+  .btn[aria-expanded="true"]:not(.btn-primary) {
+    border-color: color-mix(in oklch, var(--ring) 55%, transparent);
+    background: color-mix(in oklch, var(--primary) 12%, transparent);
+  }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--primary);
+    padding: 4px 2px;
+    border-radius: var(--radius-sm);
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .link-btn:hover { color: var(--foreground); }
+  .link-btn svg { transition: transform 0.15s ease; }
+  .link-btn[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .muted-note { font-size: 0.75rem; color: var(--muted-foreground); }
+  input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    flex: none;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+
+  /* ---------- Header + details card ---------- */
+  .drawer-header {
+    padding: 16px 20px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .header-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .eyebrow {
+    margin: 0 0 2px;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .title-row h1 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+  }
+  .details-box {
+    background: color-mix(in oklch, var(--muted) 55%, var(--card));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .details-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .section-label {
+    margin: 0;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .details-actions { display: flex; align-items: center; gap: 6px; }
+  .details-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 12px;
+  }
+  .detail-item { min-width: 0; }
+  .detail-item .k {
+    display: block;
+    font-size: 0.6875rem;
+    line-height: 1.35;
+    color: var(--muted-foreground);
+  }
+  .detail-item .v {
+    display: block;
+    font-size: 0.78125rem;
+    color: var(--foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ---------- Balance hero + action toolbar ---------- */
+  .account-section {
+    padding: 14px 20px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .balance-card {
+    background: color-mix(in oklch, var(--muted) 50%, var(--card));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 14px 16px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 218px;
+    gap: 14px;
+    align-items: stretch;
+  }
+  .balance-card.no-callout { grid-template-columns: minmax(0, 1fr); }
+  .balance-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .balance-label {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .balance-value {
+    font-size: 2rem;
+    line-height: 1.1;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .balance-value.favor { color: var(--primary); }
+  .balance-sub { font-size: 0.75rem; color: var(--muted-foreground); }
+  .balance-callout {
+    background: color-mix(in oklch, var(--warn) 8%, transparent);
+    border: 1px solid color-mix(in oklch, var(--warn) 28%, transparent);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .callout-delta {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--warn);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+  }
+  .callout-meta {
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+    line-height: 1.3;
+  }
+  .callout-result {
+    margin-top: 5px;
+    padding-top: 5px;
+    border-top: 1px solid color-mix(in oklch, var(--warn) 22%, transparent);
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+    line-height: 1.35;
+  }
+  .callout-result strong {
+    display: block;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .action-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .owner-badge {
+    height: 18px;
+    padding: 0 6px;
+    font-size: 0.6875rem;
+    margin-left: 4px;
+  }
+
+  /* ---------- Batch preview panel ---------- */
+  .batch-panel {
+    background: color-mix(in oklch, var(--muted) 45%, var(--card));
+    border: 1px solid color-mix(in oklch, var(--ring) 32%, var(--border));
+    border-radius: var(--radius-lg);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .form-title {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .batch-desc {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+    line-height: 1.45;
+  }
+  .batch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: color-mix(in oklch, var(--card) 70%, transparent);
+  }
+  .batch-row label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 0.78125rem;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .batch-row .batch-meta {
+    display: block;
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+  }
+  .batch-amount {
+    font-size: 0.78125rem;
+    font-weight: 600;
+    color: var(--warn);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .batch-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 2px;
+  }
+  .batch-foot span {
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  .batch-foot strong { color: var(--foreground); font-variant-numeric: tabular-nums; }
+
+  /* ---------- Inline forms ---------- */
+  .inline-form {
+    background: color-mix(in oklch, var(--muted) 42%, var(--card));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field > label {
+    font-size: 0.71875rem;
+    color: var(--muted-foreground);
+  }
+  .input, .select {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--input);
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+    color: var(--foreground);
+    font-size: 0.8125rem;
+  }
+  .input::placeholder { color: var(--muted-foreground); opacity: 0.85; }
+  .money-wrap {
+    display: flex;
+    align-items: center;
+    height: 36px;
+    padding-left: 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--input);
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+  }
+  .money-wrap:focus-within {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+  .money-wrap .prefix {
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .money-wrap input {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--foreground);
+    padding: 0 10px 0 4px;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+  }
+  .money-wrap input:focus-visible { outline: none; }
+  .quick-fill {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in oklch, var(--primary) 35%, transparent);
+    background: transparent;
+    color: var(--primary);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .quick-fill:hover { background: color-mix(in oklch, var(--primary) 12%, transparent); }
+
+  .owner-option {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in oklch, var(--warn) 28%, var(--border));
+    border-radius: var(--radius-md);
+    background: color-mix(in oklch, var(--warn) 7%, transparent);
+  }
+  .owner-option label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 0.78125rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .owner-option input[type="checkbox"] { margin-top: 2px; }
+  .owner-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .owner-option .hint {
+    margin: 0;
+    padding-left: 24px;
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+    line-height: 1.45;
+  }
+  .owner-option .hint span { color: var(--foreground); }
+
+  /* ---------- Sales allocation ---------- */
+  .alloc-section { display: flex; flex-direction: column; gap: 8px; }
+  .alloc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .alloc-head .muted-note { font-variant-numeric: tabular-nums; }
+  .sale-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: color-mix(in oklch, var(--card) 65%, var(--muted));
+    overflow: hidden;
+  }
+  .sale-card.overdue { border-color: color-mix(in oklch, var(--destructive) 35%, var(--border)); }
+  .sale-main {
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sale-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .sale-id-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .sale-meta {
+    margin-top: 2px;
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+  }
+  .sale-amounts {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    text-align: right;
+    flex: none;
+  }
+  .sale-base-line {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    flex-wrap: wrap;
+    font-size: 0.71875rem;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .sale-today {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pill-update {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in oklch, var(--warn) 45%, transparent);
+    background: color-mix(in oklch, var(--warn) 14%, transparent);
+    color: var(--warn);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .sale-alloc-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .alloc-field { display: flex; align-items: center; gap: 6px; }
+  .alloc-field label { font-size: 0.6875rem; color: var(--muted-foreground); }
+  .alloc-money {
+    display: flex;
+    align-items: center;
+    height: 30px;
+    padding-left: 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--input);
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+  }
+  .alloc-money .prefix { font-size: 0.75rem; color: var(--muted-foreground); }
+  .alloc-money input {
+    width: 86px;
+    height: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--foreground);
+    padding: 0 8px 0 4px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    outline: none;
+  }
+  .alloc-money input:focus-visible { outline: none; }
+  .alloc-money:focus-within {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+
+  .breakdown {
+    border-top: 1px solid var(--border);
+    background: color-mix(in oklch, var(--background) 55%, transparent);
+    padding: 10px 12px;
+  }
+  .breakdown table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.71875rem;
+  }
+  .breakdown th {
+    padding: 0 0 5px;
+    text-align: right;
+    font-size: 0.65625rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .breakdown th:first-child, .breakdown td:first-child { text-align: left; }
+  .breakdown td {
+    padding: 6px 0;
+    border-top: 1px solid var(--border);
+    text-align: right;
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
+  }
+  .breakdown tbody tr td { border-top: 1px solid var(--border); }
+  .breakdown tbody tr:first-child td { border-top: 0; }
+  .item-name { font-weight: 500; color: var(--foreground); }
+  .item-meta { margin-top: 1px; font-size: 0.65625rem; color: var(--muted-foreground); }
+  .delta { color: var(--warn); font-weight: 600; white-space: nowrap; }
+  .delta.zero { color: var(--muted-foreground); font-weight: 400; }
+  .breakdown-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: 0.71875rem;
+    color: var(--muted-foreground);
+  }
+  .breakdown-foot strong {
+    color: var(--foreground);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+  .breakdown-foot .delta { font-size: 0.71875rem; }
+  .prop-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 0 0 8px;
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .prop-strip strong { color: var(--foreground); font-weight: 500; }
+  .progress {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    overflow: hidden;
+    margin-bottom: 8px;
+  }
+  .progress > span {
+    display: block;
+    width: 50%;
+    height: 100%;
+    background: var(--primary);
+  }
+  .prop-note {
+    margin: 8px 0 0;
+    font-size: 0.65625rem;
+    line-height: 1.45;
+    color: var(--muted-foreground);
+  }
+
+  /* ---------- Pre-confirm summary ---------- */
+  .summary {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .summary-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 0.78125rem;
+  }
+  .summary-row .k { color: var(--muted-foreground); }
+  .summary-row .v {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .summary-row .v.warn { color: var(--warn); }
+  .summary-row.total {
+    margin-top: 2px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+  .summary-row.total .k { color: var(--foreground); }
+  .summary-hint {
+    margin: 0;
+    font-size: 0.6875rem;
+    line-height: 1.45;
+    color: var(--muted-foreground);
+  }
+  .summary-warning {
+    margin: 0;
+    font-size: 0.6875rem;
+    line-height: 1.45;
+    color: var(--warn);
+  }
+  .summary-cta { padding-top: 4px; }
+  .summary-cta .btn { width: 100%; height: 38px; font-size: 0.875rem; }
+
+  /* ---------- Balance ledger ---------- */
+  .ledger-section {
+    padding: 16px 20px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ledger-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ledger-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: color-mix(in oklch, var(--muted) 45%, var(--card));
+    overflow: hidden;
+  }
+  .ledger-main {
+    padding: 10px 12px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .ledger-left {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .movement-icon {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+  }
+  .movement-icon.debit {
+    border-color: color-mix(in oklch, var(--warn) 35%, transparent);
+    background: color-mix(in oklch, var(--warn) 14%, transparent);
+    color: var(--warn);
+  }
+  .movement-icon.receipt {
+    border-color: color-mix(in oklch, var(--primary) 35%, transparent);
+    background: color-mix(in oklch, var(--primary) 14%, transparent);
+    color: var(--primary);
+  }
+  .movement-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .movement-meta {
+    margin-top: 2px;
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+  }
+  .movement-meta strong { color: var(--foreground); font-weight: 500; }
+  .ledger-amounts {
+    text-align: right;
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .ledger-amount { font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+  .ledger-amount.credit { color: var(--primary); }
+  .ledger-amount.debit { color: var(--warn); }
+  .ledger-sub { margin-top: 1px; font-size: 0.6875rem; color: var(--muted-foreground); white-space: nowrap; }
+  .nested-list {
+    border-top: 1px solid var(--border);
+    background: color-mix(in oklch, var(--background) 50%, transparent);
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .nested-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding-left: 9px;
+    border-left: 1px solid var(--border);
+    font-size: 0.75rem;
+  }
+  .nested-left { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+  .nested-branch { color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace; font-size: 0.75rem; }
+  .nested-meta { font-size: 0.6875rem; color: var(--muted-foreground); }
+
+  /* ---------- Narrow viewport support ---------- */
+  @media (max-width: 760px) {
+    body { overflow: hidden; }
+    .backdrop { display: none; }
+    .scrim { background: var(--background); }
+    .preview-toolbar {
+      left: 8px;
+      right: 8px;
+      top: 8px;
+      max-width: none;
+      gap: 6px;
+      padding: 6px 8px;
+    }
+    .preview-label { display: none; }
+    .seg { flex: 1; min-width: 0; }
+    .seg button { flex: 1; padding: 0 6px; font-size: 0.6875rem; }
+    .drawer {
+      top: 54px;
+      width: 100vw;
+      border-left: 0;
+      border-top: 1px solid var(--border);
+      box-shadow: none;
+    }
+    .drawer-header, .account-section, .ledger-section { padding-left: 14px; padding-right: 14px; }
+    .details-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .balance-card { grid-template-columns: minmax(0, 1fr); }
+    .form-grid { grid-template-columns: minmax(0, 1fr); }
+    .sale-top { flex-direction: column; }
+    .sale-amounts { align-items: flex-start; text-align: left; }
+    .sale-base-line { justify-content: flex-start; }
+    .sale-alloc-row { flex-wrap: wrap; }
+    .breakdown { overflow-x: auto; }
+    .summary-cta .btn { width: 100%; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+  <!-- Dimmed /customers page behind the drawer -->
+  <div class="backdrop" aria-hidden="true">
+    <div class="rail">
+      <div class="logo-mark">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M5 5l14 14M19 5L5 19" />
+        </svg>
+      </div>
+      <div class="rail-nav">
+        <div class="rail-btn" title="Dashboard">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </div>
+        <div class="rail-btn active" title="Customers">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        </div>
+        <div class="rail-btn" title="Catalog">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v2"/><path d="M3 8h18v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8z"/><path d="M10 12h4"/></svg>
+        </div>
+        <div class="rail-btn" title="Wallets">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
+        </div>
+      </div>
+      <div class="rail-spacer"></div>
+      <div class="rail-btn" title="Settings">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01A1.7 1.7 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+      </div>
+    </div>
+    <div class="bg-main">
+      <div class="bg-topbar">
+        <h1 class="bg-title">Customers</h1>
+        <div class="bg-actions">
+          <div class="bg-search">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span>Search name, CUIT or phone…</span>
+          </div>
+          <span class="bg-cta">New customer</span>
+        </div>
+      </div>
+      <div class="bg-table">
+        <div class="bg-row">
+          <span>Customer</span>
+          <span>CUIT / Tax ID</span>
+          <span>Phone</span>
+          <span>Balance</span>
+          <span>Status</span>
+        </div>
+        <div class="bg-row selected">
+          <span class="bg-name"><strong>Ferretería San Martín SRL</strong><span>ventas@sanmartin.com.ar</span></span>
+          <span class="tnum">30-71045982-4</span>
+          <span class="tnum">+54 11 4567-8901</span>
+          <span class="tnum">$ 54,000.00</span>
+          <span class="bg-pill">Active</span>
+        </div>
+        <div class="bg-row">
+          <span class="bg-name"><strong>Corralón Belgrano SRL</strong><span>compras@corralonbelgrano.com.ar</span></span>
+          <span class="tnum">30-70911234-5</span>
+          <span class="tnum">+54 11 4789-2210</span>
+          <span class="tnum">$ 128,400.00</span>
+          <span class="bg-pill">Active</span>
+        </div>
+        <div class="bg-row">
+          <span class="bg-name"><strong>Distribuidora Norte SA</strong><span>admin@distrinorte.com.ar</span></span>
+          <span class="tnum">30-69876543-2</span>
+          <span class="tnum">+54 341 555-0182</span>
+          <span class="tnum">$ 12,300.00</span>
+          <span class="bg-pill">Active</span>
+        </div>
+        <div class="bg-row">
+          <span class="bg-name"><strong>Hierros del Sur SRL</strong><span>cuentas@hierrosdelsur.com.ar</span></span>
+          <span class="tnum">30-71456789-0</span>
+          <span class="tnum">+54 291 455-3901</span>
+          <span class="tnum">$ 0.00</span>
+          <span class="bg-pill">Active</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="scrim" aria-hidden="true"></div>
+
+  <!-- Artboard state preview toolbar -->
+  <div class="preview-toolbar" role="group" aria-label="Artboard preview states">
+    <span class="preview-label">Preview state</span>
+    <div class="seg">
+      <button type="button" data-view="owes-pending" aria-pressed="true">Owes with pending update</button>
+      <button type="button" data-view="owes-clean" aria-pressed="false">Owes up-to-date</button>
+      <button type="button" data-view="in-favor" aria-pressed="false">In customer favor</button>
+    </div>
+  </div>
+
+  <!-- Customer drawer -->
+  <aside class="drawer" aria-label="Customer account drawer">
+    <div class="drawer-scroll">
+      <!-- 1. Header + Details card -->
+      <header class="drawer-header">
+        <div class="header-top">
+          <div>
+            <p class="eyebrow">Customer account · Wholesale</p>
+            <div class="title-row">
+              <h1>Ferretería San Martín SRL</h1>
+              <span class="badge badge-primary"><span class="dot" aria-hidden="true"></span>Active</span>
+            </div>
+          </div>
+          <button class="btn btn-ghost btn-xs" type="button" aria-label="Close customer drawer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="details-box">
+          <div class="details-head">
+            <h2 class="section-label">Customer details</h2>
+            <div class="details-actions">
+              <button class="btn btn-xs" type="button">Edit</button>
+              <button class="btn btn-xs btn-danger" type="button">Deactivate</button>
+            </div>
+          </div>
+          <div class="details-grid">
+            <div class="detail-item">
+              <span class="k">CUIT / Tax ID</span>
+              <span class="v tnum">30-71045982-4</span>
+            </div>
+            <div class="detail-item">
+              <span class="k">Phone</span>
+              <span class="v tnum">+54 11 4567-8901</span>
+            </div>
+            <div class="detail-item">
+              <span class="k">Payment term</span>
+              <span class="v">15 days</span>
+            </div>
+            <div class="detail-item">
+              <span class="k">Credit limit</span>
+              <span class="v tnum">$ 120,000.00</span>
+            </div>
+            <div class="detail-item">
+              <span class="k">Email</span>
+              <span class="v" title="ventas@sanmartin.com.ar">ventas@sanmartin.com.ar</span>
+            </div>
+            <div class="detail-item">
+              <span class="k">Address</span>
+              <span class="v" title="Av. Rivadavia 4820, CABA">Av. Rivadavia 4820, CABA</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- 2. Unified balance hero + actions + inline collection -->
+      <section class="account-section" aria-label="Account balance and collection">
+        <div class="balance-card" id="balanceCard">
+          <div class="balance-main">
+            <h2 class="balance-label">
+              <span>Account balance</span>
+              <span class="badge badge-warn" id="balanceStatus"><span class="dot" aria-hidden="true"></span>Customer owes</span>
+            </h2>
+            <div class="balance-value tnum" id="balanceValue">$ 54,000.00</div>
+            <div class="balance-sub" id="balanceSub">2 open sales · 1 overdue</div>
+          </div>
+          <div class="balance-callout" id="balanceCallout" aria-live="polite">
+            <div class="callout-delta" id="calloutDelta">+$ 7,500.00</div>
+            <div class="callout-meta">pending price update</div>
+            <div class="callout-result">
+              Updated total today:
+              <strong id="calloutTotal">$ 61,500.00</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-row" role="group" aria-label="Account actions">
+          <button class="btn btn-primary" id="btnCollect" type="button" aria-expanded="true" aria-controls="formCollect">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            Collect payment
+          </button>
+          <button class="btn" id="btnUpdatePrices" type="button" aria-expanded="false" aria-controls="batchPanel">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg>
+            <span id="btnUpdatePricesLabel">Update prices (+$ 7,500.00)</span>
+            <span class="badge badge-warn owner-badge">Owner</span>
+          </button>
+          <button class="btn btn-primary" id="btnRefundCredit" type="button" aria-expanded="false" aria-controls="formRefund" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+            Refund credit
+          </button>
+        </div>
+
+        <!-- Inline batch preview for Update prices -->
+        <div class="batch-panel" id="batchPanel" hidden>
+          <div class="panel-head">
+            <h2 class="form-title">Pending price update · batch preview <span class="badge badge-warn">Owner only</span></h2>
+            <button class="btn btn-xs btn-ghost" id="batchClose" type="button">Close</button>
+          </div>
+          <p class="batch-desc">Choose which open sales receive today's price update. S-0048 applies only to its 50% unpaid share. The Debit Note is emitted atomically when the receipt is recorded.</p>
+          <div>
+            <div class="batch-row">
+              <label for="batchS0042">
+                <input type="checkbox" id="batchS0042" checked />
+                <span>
+                  <span class="mono">S-0042</span> · 100% unpaid · overdue 4 days
+                  <span class="batch-meta">Portland Cement 50 kg · 2 bags</span>
+                </span>
+              </label>
+              <span class="batch-amount tnum">+$ 4,000.00</span>
+            </div>
+          </div>
+          <div>
+            <div class="batch-row">
+              <label for="batchS0048">
+                <input type="checkbox" id="batchS0048" checked />
+                <span>
+                  <span class="mono">S-0048</span> · 50% unpaid share
+                  <span class="batch-meta">Ribbed Steel Bar 10 mm + Portland Cement 50 kg</span>
+                </span>
+              </label>
+              <span class="batch-amount tnum">+$ 3,500.00</span>
+            </div>
+          </div>
+          <div class="batch-foot">
+            <span>Selected update: <strong id="batchSelectedTotal">+$ 7,500.00</strong></span>
+            <button class="btn btn-xs" id="batchDone" type="button">Done</button>
+          </div>
+        </div>
+
+        <!-- Expanded inline collect payment form -->
+        <div class="inline-form" id="formCollect">
+          <div class="panel-head">
+            <h2 class="form-title">Collect payment <span class="badge badge-outline">FIFO · oldest first</span></h2>
+            <span class="muted-note">Receipt PAY-0009</span>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="payMethod">Payment method</label>
+              <select class="select" id="payMethod">
+                <option>Cash → Main till</option>
+                <option>Bank transfer → Galicia Cta Cte</option>
+                <option>Mercado Pago → Wallet</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="amountInput">Amount</label>
+              <div class="money-wrap">
+                <span class="prefix" aria-hidden="true">$</span>
+                <input id="amountInput" type="text" inputmode="decimal" autocomplete="off" value="61,500.00" aria-describedby="summaryWarning" />
+              </div>
+              <button class="quick-fill" id="quickFill" type="button">Fill updated total ($ 61,500.00)</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="payRef">Reference</label>
+              <input class="input" id="payRef" type="text" placeholder="Transfer #, check #…" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="payNote">Note</label>
+              <input class="input" id="payNote" type="text" placeholder="Optional receipt note" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="owner-option" id="ownerOption">
+            <label for="applyUpdateCheckbox">
+              <input type="checkbox" id="applyUpdateCheckbox" checked aria-describedby="ownerOptionHint" />
+              <span class="owner-line">
+                <span id="ownerOptionLabel">Apply price update on this receipt (+$ 7,500.00)</span>
+                <span class="badge badge-warn owner-badge">Owner only</span>
+              </span>
+            </label>
+            <p class="hint" id="ownerOptionHint">Emits a Debit Note atomically with this receipt. <span id="ownerOptionBreakdown">S-0042 +$ 4,000.00 · S-0048 +$ 3,500.00</span></p>
+          </div>
+
+          <p class="summary-hint" id="noPendingHint" hidden>No pending price update is selected for this receipt. Turn on a sale in the batch preview to add a Debit Note.</p>
+
+          <!-- Open sales allocation -->
+          <div class="alloc-section">
+            <div class="alloc-head">
+              <h3 class="section-label">Open sales allocation</h3>
+              <span class="muted-note">2 open sales · FIFO</span>
+            </div>
+
+            <!-- S-0042 -->
+            <article class="sale-card overdue" data-sale="S0042" aria-label="Sale S-0042 allocation">
+              <div class="sale-main">
+                <div class="sale-top">
+                  <div>
+                    <div class="sale-id-row">
+                      <span class="mono">S-0042</span>
+                      <span class="badge badge-destructive">Overdue 4 days</span>
+                      <span class="badge badge-outline">100% unpaid</span>
+                    </div>
+                    <div class="sale-meta">Issued Nov 14, 2026 · Due Nov 21, 2026</div>
+                  </div>
+                  <div class="sale-amounts">
+                    <div class="sale-base-line">
+                      <span>Base <span id="sale-S0042-base" class="tnum">$ 20,000.00</span></span>
+                      <span class="pill-update tnum" id="sale-S0042-pill">+$ 4,000.00</span>
+                    </div>
+                    <div class="sale-today tnum"><span id="sale-S0042-today">$ 24,000.00</span> today</div>
+                  </div>
+                </div>
+                <div class="sale-alloc-row">
+                  <button class="link-btn" id="toggle-S0042" type="button" aria-expanded="true" aria-controls="break-S0042">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                    View breakdown (2 items)
+                  </button>
+                  <div class="alloc-field">
+                    <label for="alloc-S0042">Allocation</label>
+                    <div class="alloc-money">
+                      <span class="prefix" aria-hidden="true">$</span>
+                      <input id="alloc-S0042" type="text" readonly value="24,000.00" aria-label="Allocation to sale S-0042" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="breakdown" id="break-S0042">
+                <table>
+                  <caption class="sr-only">Price-update breakdown for sale S-0042</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Item</th>
+                      <th scope="col">Base</th>
+                      <th scope="col">Today</th>
+                      <th scope="col">Change</th>
+                    </tr>
+                  </thead>
+                  <tbody id="breakBody-S0042">
+                    <tr>
+                      <td>
+                        <div class="item-name">Portland Cement 50 kg</div>
+                        <div class="item-meta">2 bags · 100% unpaid</div>
+                      </td>
+                      <td class="tnum">$ 10,000.00</td>
+                      <td class="tnum" data-role="item-today">$ 12,000.00</td>
+                      <td class="tnum delta" data-role="item-delta">+$ 4,000.00</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <div class="item-name">Ribbed Steel Bar 10 mm</div>
+                        <div class="item-meta">10 bars · 100% unpaid</div>
+                      </td>
+                      <td class="tnum">$ 10,000.00</td>
+                      <td class="tnum" data-role="item-today">$ 10,000.00</td>
+                      <td class="tnum delta zero" data-role="item-delta">+$ 0.00</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div class="breakdown-foot">
+                  <span>Total due today</span>
+                  <span><strong id="breakS0042TotalToday">$ 24,000.00</strong> · <span class="delta" id="breakS0042TotalDelta">+$ 4,000.00</span></span>
+                </div>
+              </div>
+            </article>
+
+            <!-- S-0048 -->
+            <article class="sale-card" data-sale="S0048" aria-label="Sale S-0048 allocation">
+              <div class="sale-main">
+                <div class="sale-top">
+                  <div>
+                    <div class="sale-id-row">
+                      <span class="mono">S-0048</span>
+                      <span class="badge badge-outline">50% unpaid</span>
+                    </div>
+                    <div class="sale-meta">Issued Nov 19, 2026 · Due Dec 4, 2026 · Original $ 68,000.00 · Paid $ 34,000.00 (50%)</div>
+                  </div>
+                  <div class="sale-amounts">
+                    <div class="sale-base-line">
+                      <span>Base <span id="sale-S0048-base" class="tnum">$ 34,000.00</span></span>
+                      <span class="pill-update tnum" id="sale-S0048-pill">+$ 3,500.00</span>
+                    </div>
+                    <div class="sale-today tnum"><span id="sale-S0048-today">$ 37,500.00</span> today</div>
+                  </div>
+                </div>
+                <div class="sale-alloc-row">
+                  <button class="link-btn" id="toggle-S0048" type="button" aria-expanded="false" aria-controls="break-S0048">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                    View breakdown (2 items)
+                  </button>
+                  <div class="alloc-field">
+                    <label for="alloc-S0048">Allocation</label>
+                    <div class="alloc-money">
+                      <span class="prefix" aria-hidden="true">$</span>
+                      <input id="alloc-S0048" type="text" readonly value="37,500.00" aria-label="Allocation to sale S-0048" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="breakdown" id="break-S0048" hidden>
+                <div class="prop-strip">
+                  <span>Original sale <strong>$ 68,000.00</strong></span>
+                  <span>Paid <strong>$ 34,000.00 (50%)</strong></span>
+                  <span>Unpaid share <strong>50%</strong></span>
+                </div>
+                <div class="progress" role="img" aria-label="50% of the sale is already paid"><span></span></div>
+                <table>
+                  <caption class="sr-only">Proportional price-update breakdown for sale S-0048</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Item &amp; unpaid share</th>
+                      <th scope="col">Base unpaid</th>
+                      <th scope="col">Update</th>
+                      <th scope="col">Today</th>
+                    </tr>
+                  </thead>
+                  <tbody id="breakBody-S0048">
+                    <tr>
+                      <td>
+                        <div class="item-name">Ribbed Steel Bar 10 mm</div>
+                        <div class="item-meta">40 bars · 50% unpaid share of full sale $ 40,000.00</div>
+                      </td>
+                      <td class="tnum">$ 20,000.00</td>
+                      <td class="tnum delta" data-role="item-update">+$ 2,000.00</td>
+                      <td class="tnum" data-role="item-today">$ 22,000.00</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <div class="item-name">Portland Cement 50 kg</div>
+                        <div class="item-meta">4 bags · 50% unpaid share of full sale $ 28,000.00</div>
+                      </td>
+                      <td class="tnum">$ 14,000.00</td>
+                      <td class="tnum delta" data-role="item-update">+$ 1,500.00</td>
+                      <td class="tnum" data-role="item-today">$ 15,500.00</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div class="breakdown-foot">
+                  <span>Unpaid today</span>
+                  <span><strong id="breakS0048TotalToday">$ 37,500.00</strong> · <span class="delta" id="breakS0048TotalUpdate">+$ 3,500.00</span></span>
+                </div>
+                <p class="prop-note">Full sale update +$ 7,000.00 × 50% unpaid share = +$ 3,500.00. Each item's update is prorated by the same 50% unpaid share.</p>
+              </div>
+            </article>
+          </div>
+
+          <!-- Pre-confirm breakdown summary -->
+          <div class="summary">
+            <div class="summary-row">
+              <span class="k">Base debt</span>
+              <span class="v tnum" id="sumBase">$ 54,000.00</span>
+            </div>
+            <div class="summary-row">
+              <span class="k" id="sumUpdateLabel">Price update (emits DN-)</span>
+              <span class="v warn tnum" id="sumUpdate">+$ 7,500.00</span>
+            </div>
+            <div class="summary-row total">
+              <span class="k">Total to allocate</span>
+              <span class="v tnum" id="sumTotal">$ 61,500.00</span>
+            </div>
+            <p class="summary-hint" id="summaryHint">FIFO allocation: S-0042 first, then S-0048. Debit Note DN-0004 is emitted atomically with this receipt.</p>
+            <p class="summary-warning" id="summaryWarning" hidden></p>
+            <div class="summary-cta">
+              <button class="btn btn-primary" id="recordReceiptBtn" type="button">Record receipt ($ 61,500.00)</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Refund credit form (shown only in customer-favor state) -->
+        <div class="inline-form" id="formRefund" hidden>
+          <div class="panel-head">
+            <h2 class="form-title">Refund credit <span class="badge badge-primary">In customer favor</span></h2>
+            <span class="muted-note">Refundable credit: $ 8,500.00</span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="refundMethod">Payment method</label>
+              <select class="select" id="refundMethod">
+                <option>Cash ← Main till</option>
+                <option>Bank transfer ← Galicia Cta Cte</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="refundAmount">Amount</label>
+              <div class="money-wrap">
+                <span class="prefix" aria-hidden="true">$</span>
+                <input id="refundAmount" type="text" inputmode="decimal" value="8,500.00" readonly />
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="refundNote">Note</label>
+            <input class="input" id="refundNote" type="text" placeholder="Reason for refunding credit" />
+          </div>
+          <div class="summary-cta">
+            <button class="btn btn-primary" type="button">Record credit refund ($ 8,500.00)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Balance ledger -->
+      <section class="ledger-section" aria-label="Balance ledger">
+        <div class="ledger-head">
+          <h2 class="section-label" id="ledgerCount">Balance ledger · 7 movements</h2>
+          <span class="muted-note" id="ledgerMeta">2 open sales · $ 54,000.00 due</span>
+        </div>
+
+        <!-- S-0048 with partial payment -->
+        <article class="ledger-card" data-open-sale="true">
+          <div class="ledger-main">
+            <div class="ledger-left">
+              <span class="movement-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+              </span>
+              <div>
+                <div class="movement-title">
+                  <span class="mono">S-0048</span>
+                  <span class="badge">Sale</span>
+                  <span class="badge badge-outline">50% unpaid</span>
+                </div>
+                <div class="movement-meta">Nov 19, 2026 · Due Dec 4, 2026 · Partially paid</div>
+              </div>
+            </div>
+            <div class="ledger-amounts">
+              <div class="ledger-amount tnum">+$ 68,000.00</div>
+              <div class="ledger-sub tnum">Unpaid $ 34,000.00</div>
+            </div>
+          </div>
+          <div class="nested-list">
+            <div class="nested-row">
+              <div class="nested-left">
+                <span class="nested-branch" aria-hidden="true">↳</span>
+                <div>
+                  <div class="movement-title">
+                    <span class="mono">PAY-0008</span>
+                    <span class="badge badge-primary">Receipt</span>
+                  </div>
+                  <div class="nested-meta">Nov 21, 2026 · Cash → Main till · partial payment</div>
+                </div>
+              </div>
+              <div class="ledger-amounts">
+                <div class="ledger-amount credit tnum">-$ 34,000.00</div>
+                <div class="ledger-sub tnum">Unpaid $ 34,000.00</div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- S-0042 open, unpaid -->
+        <article class="ledger-card" data-open-sale="true">
+          <div class="ledger-main">
+            <div class="ledger-left">
+              <span class="movement-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+              </span>
+              <div>
+                <div class="movement-title">
+                  <span class="mono">S-0042</span>
+                  <span class="badge">Sale</span>
+                  <span class="badge badge-destructive">Overdue 4 days</span>
+                </div>
+                <div class="movement-meta">Nov 14, 2026 · Due Nov 21, 2026 · 100% unpaid</div>
+              </div>
+            </div>
+            <div class="ledger-amounts">
+              <div class="ledger-amount tnum">+$ 20,000.00</div>
+              <div class="ledger-sub tnum">Unpaid $ 20,000.00</div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Settled sale with previous Debit Note linked under its sale -->
+        <article class="ledger-card">
+          <div class="ledger-main">
+            <div class="ledger-left">
+              <span class="movement-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+              </span>
+              <div>
+                <div class="movement-title">
+                  <span class="mono">S-0039</span>
+                  <span class="badge">Sale</span>
+                  <span class="badge badge-primary">Paid</span>
+                </div>
+                <div class="movement-meta">Nov 8, 2026 · Settled Nov 18, 2026</div>
+              </div>
+            </div>
+            <div class="ledger-amounts">
+              <div class="ledger-amount tnum">+$ 12,000.00</div>
+              <div class="ledger-sub tnum">Settled</div>
+            </div>
+          </div>
+          <div class="nested-list">
+            <div class="nested-row">
+              <div class="nested-left">
+                <span class="nested-branch" aria-hidden="true">↳</span>
+                <div>
+                  <div class="movement-title">
+                    <span class="mono">DN-0003</span>
+                    <span class="badge badge-warn">Debit note</span>
+                  </div>
+                  <div class="nested-meta">Nov 12, 2026 · Price update on S-0039</div>
+                </div>
+              </div>
+              <div class="ledger-amounts">
+                <div class="ledger-amount debit tnum">+$ 2,500.00</div>
+                <div class="ledger-sub tnum">Bal $ 14,500.00</div>
+              </div>
+            </div>
+            <div class="nested-row">
+              <div class="nested-left">
+                <span class="nested-branch" aria-hidden="true">↳</span>
+                <div>
+                  <div class="movement-title">
+                    <span class="mono">PAY-0007</span>
+                    <span class="badge badge-primary">Receipt</span>
+                  </div>
+                  <div class="nested-meta">Nov 18, 2026 · Bank transfer → Galicia Cta Cte</div>
+                </div>
+              </div>
+              <div class="ledger-amounts">
+                <div class="ledger-amount credit tnum">-$ 14,500.00</div>
+                <div class="ledger-sub tnum">Bal $ 0.00</div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Credit note -->
+        <article class="ledger-card">
+          <div class="ledger-main">
+            <div class="ledger-left">
+              <span class="movement-icon receipt" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+              </span>
+              <div>
+                <div class="movement-title">
+                  <span class="mono">CN-0002</span>
+                  <span class="badge badge-outline">Credit note</span>
+                </div>
+                <div class="movement-meta">Nov 17, 2026 · Damaged unit returned (applied to S-0037)</div>
+              </div>
+            </div>
+            <div class="ledger-amounts">
+              <div class="ledger-amount credit tnum">-$ 1,200.00</div>
+              <div class="ledger-sub tnum">Credit</div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Credit entry shown only in the in-favor preview state -->
+        <article class="ledger-card" id="ledgerFavorEntry" hidden>
+          <div class="ledger-main">
+            <div class="ledger-left">
+              <span class="movement-icon receipt" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+              </span>
+              <div>
+                <div class="movement-title">
+                  <span class="mono">PAY-0009</span>
+                  <span class="badge badge-primary">Receipt</span>
+                  <span class="badge badge-primary">Unapplied credit</span>
+                </div>
+                <div class="movement-meta">Nov 24, 2026 · Cash → Main till · Overpayment kept as customer credit</div>
+              </div>
+            </div>
+            <div class="ledger-amounts">
+              <div class="ledger-amount credit tnum">-$ 8,500.00</div>
+              <div class="ledger-sub tnum">In favor $ 8,500.00</div>
+            </div>
+          </div>
+        </article>
+      </section>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var $ = function (id) { return document.getElementById(id); };
+
+      var sales = {
+        S0042: {
+          id: 'S-0042',
+          share: 1,
+          fullBase: 20000,
+          fullUpdate: 4000,
+          items: [
+            { name: 'Portland Cement 50 kg', baseFull: 10000, updateFull: 4000 },
+            { name: 'Ribbed Steel Bar 10 mm', baseFull: 10000, updateFull: 0 }
+          ]
+        },
+        S0048: {
+          id: 'S-0048',
+          share: 0.5,
+          fullBase: 68000,
+          fullUpdate: 7000,
+          items: [
+            { name: 'Ribbed Steel Bar 10 mm', baseFull: 40000, updateFull: 4000 },
+            { name: 'Portland Cement 50 kg', baseFull: 28000, updateFull: 3000 }
+          ]
+        }
+      };
+
+      var state = {
+        view: 'owes-pending',
+        applyUpdate: true,
+        batch: { S0042: true, S0048: true },
+        batchOpen: false,
+        collectOpen: true,
+        refundOpen: true,
+        amountManual: false,
+        amount: 61500
+      };
+
+      function money(n) {
+        return '$ ' + Number(n).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        });
+      }
+
+      function deltaMoney(n) {
+        var sign = n >= 0 ? '+$ ' : '-$ ';
+        return sign + Math.abs(Number(n)).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        });
+      }
+
+      function inputMoney(n) {
+        return Number(n).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        });
+      }
+
+      function parseAmount(value) {
+        var cleaned = String(value).replace(/[^0-9.]/g, '');
+        if (!cleaned) return 0;
+        var parsed = parseFloat(cleaned);
+        if (!isFinite(parsed)) return 0;
+        return Math.round(parsed * 100) / 100;
+      }
+
+      function baseShare(key) { return sales[key].fullBase * sales[key].share; }
+      function updateShare(key) { return sales[key].fullUpdate * sales[key].share; }
+
+      function baseDebt() {
+        var total = 0;
+        ['S0042', 'S0048'].forEach(function (key) { total += baseShare(key); });
+        return total;
+      }
+
+      function pendingTotal() {
+        if (state.view !== 'owes-pending') return 0;
+        var total = 0;
+        ['S0042', 'S0048'].forEach(function (key) {
+          if (state.batch[key]) total += updateShare(key);
+        });
+        return total;
+      }
+
+      function effectiveUpdateTotal() {
+        if (state.view !== 'owes-pending' || !state.applyUpdate) return 0;
+        return pendingTotal();
+      }
+
+      function effectiveSaleUpdate(key) {
+        if (state.view !== 'owes-pending' || !state.applyUpdate || !state.batch[key]) return 0;
+        return updateShare(key);
+      }
+
+      function saleDueToday(key) {
+        return baseShare(key) + effectiveSaleUpdate(key);
+      }
+
+      function requiredTotal() {
+        return baseDebt() + effectiveUpdateTotal();
+      }
+
+      function selectedBreakdownText() {
+        var parts = [];
+        ['S0042', 'S0048'].forEach(function (key) {
+          if (state.batch[key]) {
+            parts.push(sales[key].id + ' ' + deltaMoney(updateShare(key)));
+          }
+        });
+        return parts.length ? parts.join(' · ') : 'No sales selected';
+      }
+
+      function syncAmount() {
+        state.amountManual = false;
+        state.amount = requiredTotal();
+      }
+
+      function render(opts) {
+        opts = opts || {};
+        var view = state.view;
+        var pending = pendingTotal();
+        var applied = effectiveUpdateTotal();
+        var base = baseDebt();
+        var totalDue = base + applied;
+        var amount = state.amountManual ? state.amount : totalDue;
+
+        // Preview toolbar
+        document.querySelectorAll('[data-view]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', btn.getAttribute('data-view') === view ? 'true' : 'false');
+        });
+
+        // Balance hero
+        var heroCard = $('balanceCard');
+        var callout = $('balanceCallout');
+        var heroValue = $('balanceValue');
+        var heroStatus = $('balanceStatus');
+        var heroSub = $('balanceSub');
+
+        if (view === 'in-favor') {
+          heroValue.textContent = money(8500);
+          heroValue.classList.add('favor');
+          heroStatus.className = 'badge badge-primary';
+          heroStatus.innerHTML = '<span class="dot" aria-hidden="true"></span>In customer favor';
+          heroSub.textContent = 'In favor · Unapplied credit available to refund';
+          callout.hidden = true;
+          heroCard.classList.add('no-callout');
+        } else {
+          heroValue.textContent = money(base);
+          heroValue.classList.remove('favor');
+          heroStatus.className = 'badge badge-warn';
+          heroStatus.innerHTML = '<span class="dot" aria-hidden="true"></span>Customer owes';
+          heroSub.textContent = view === 'owes-pending'
+            ? '2 open sales · 1 overdue'
+            : '2 open sales · prices up to date';
+          if (pending > 0) {
+            callout.hidden = false;
+            heroCard.classList.remove('no-callout');
+            $('calloutDelta').textContent = deltaMoney(pending);
+            $('calloutTotal').textContent = money(base + pending);
+          } else {
+            callout.hidden = true;
+            heroCard.classList.add('no-callout');
+          }
+        }
+
+        // Toolbar + forms visibility
+        var btnCollect = $('btnCollect');
+        var btnUpdate = $('btnUpdatePrices');
+        var btnRefund = $('btnRefundCredit');
+        var batchPanel = $('batchPanel');
+        var formCollect = $('formCollect');
+        var formRefund = $('formRefund');
+
+        if (view === 'in-favor') {
+          btnCollect.hidden = true;
+          btnUpdate.hidden = true;
+          btnRefund.hidden = false;
+          batchPanel.hidden = true;
+          formCollect.hidden = true;
+          formRefund.hidden = !state.refundOpen;
+          btnRefund.classList.toggle('btn-primary', state.refundOpen);
+          btnRefund.setAttribute('aria-expanded', state.refundOpen ? 'true' : 'false');
+        } else {
+          btnRefund.hidden = true;
+          btnCollect.hidden = false;
+          formRefund.hidden = true;
+          formCollect.hidden = !state.collectOpen;
+          btnCollect.classList.toggle('btn-primary', state.collectOpen);
+          btnCollect.setAttribute('aria-expanded', state.collectOpen ? 'true' : 'false');
+
+          if (view === 'owes-pending') {
+            btnUpdate.hidden = false;
+            $('btnUpdatePricesLabel').textContent = 'Update prices (' + deltaMoney(pending) + ')';
+            btnUpdate.setAttribute('aria-expanded', state.batchOpen ? 'true' : 'false');
+            if (state.batchOpen) {
+              batchPanel.hidden = false;
+              $('batchS0042').checked = !!state.batch.S0042;
+              $('batchS0048').checked = !!state.batch.S0048;
+              $('batchSelectedTotal').textContent = deltaMoney(pending);
+            } else {
+              batchPanel.hidden = true;
+            }
+          } else {
+            btnUpdate.hidden = true;
+            batchPanel.hidden = true;
+          }
+        }
+
+        // Owner-only price update option in the collect form
+        var ownerOption = $('ownerOption');
+        var noPendingHint = $('noPendingHint');
+        if (view === 'owes-pending' && pending > 0) {
+          ownerOption.hidden = false;
+          noPendingHint.hidden = true;
+          $('ownerOptionLabel').textContent = 'Apply price update on this receipt (' + deltaMoney(pending) + ')';
+          $('ownerOptionBreakdown').textContent = selectedBreakdownText();
+          $('applyUpdateCheckbox').checked = !!state.applyUpdate;
+        } else {
+          ownerOption.hidden = true;
+          noPendingHint.hidden = !(view === 'owes-pending');
+        }
+
+        // Amount input + quick-fill
+        var amountInput = $('amountInput');
+        if (!opts.skipAmountInput && document.activeElement !== amountInput) {
+          amountInput.value = inputMoney(amount);
+        }
+        $('quickFill').textContent = (applied > 0 ? 'Fill updated total (' : 'Fill total (') + money(totalDue) + ')';
+
+        // FIFO allocations
+        var remaining = amount;
+        var allocations = {};
+        ['S0042', 'S0048'].forEach(function (key) {
+          var due = saleDueToday(key);
+          var alloc = Math.min(remaining > 0 ? remaining : 0, due);
+          allocations[key] = alloc;
+          remaining -= alloc;
+        });
+
+        // Sale cards + breakdowns
+        ['S0042', 'S0048'].forEach(function (key) {
+          var sale = sales[key];
+          var update = effectiveSaleUpdate(key);
+          var saleBase = baseShare(key);
+          var today = saleBase + update;
+
+          $('sale-' + key + '-base').textContent = money(saleBase);
+          var pill = $('sale-' + key + '-pill');
+          if (update > 0) {
+            pill.hidden = false;
+            pill.textContent = deltaMoney(update);
+          } else {
+            pill.hidden = true;
+          }
+          $('sale-' + key + '-today').textContent = money(today);
+          $('alloc-' + key).value = inputMoney(allocations[key]);
+
+          var rows = $('breakBody-' + key).querySelectorAll('tr');
+          sale.items.forEach(function (item, index) {
+            var row = rows[index];
+            if (!row) return;
+            var itemBase = item.baseFull * sale.share;
+            var itemUpdate = (view === 'owes-pending' && state.applyUpdate && state.batch[key])
+              ? item.updateFull * sale.share
+              : 0;
+            if (key === 'S0042') {
+              row.querySelector('[data-role="item-today"]').textContent = money(itemBase + itemUpdate);
+              var deltaCell = row.querySelector('[data-role="item-delta"]');
+              deltaCell.textContent = deltaMoney(itemUpdate);
+              deltaCell.classList.toggle('zero', itemUpdate === 0);
+            } else {
+              var updateCell = row.querySelector('[data-role="item-update"]');
+              updateCell.textContent = deltaMoney(itemUpdate);
+              updateCell.classList.toggle('zero', itemUpdate === 0);
+              row.querySelector('[data-role="item-today"]').textContent = money(itemBase + itemUpdate);
+            }
+          });
+
+          if (key === 'S0042') {
+            $('breakS0042TotalToday').textContent = money(today);
+            var totalDelta = $('breakS0042TotalDelta');
+            totalDelta.textContent = deltaMoney(update);
+            totalDelta.classList.toggle('zero', update === 0);
+          } else {
+            $('breakS0048TotalToday').textContent = money(today);
+            var totalUpdate = $('breakS0048TotalUpdate');
+            totalUpdate.textContent = deltaMoney(update);
+            totalUpdate.classList.toggle('zero', update === 0);
+          }
+        });
+
+        // Summary
+        $('sumBase').textContent = money(base);
+        var sumUpdate = $('sumUpdate');
+        sumUpdate.textContent = deltaMoney(applied);
+        sumUpdate.classList.toggle('warn', applied > 0);
+        $('sumUpdateLabel').textContent = applied > 0
+          ? 'Price update (emits DN-)'
+          : 'Price update (none emitted)';
+        $('sumTotal').textContent = money(amount);
+
+        var diff = requiredTotal() - amount;
+        var warning = $('summaryWarning');
+        if (diff > 0.005) {
+          warning.hidden = false;
+          warning.textContent = 'Receipt is below total due by ' + money(diff) + '. The remaining balance stays open.';
+        } else if (diff < -0.005) {
+          warning.hidden = false;
+          warning.textContent = 'Excess ' + money(-diff) + ' will remain as unapplied customer credit.';
+        } else {
+          warning.hidden = true;
+        }
+
+        if (view === 'owes-pending' && applied > 0) {
+          $('summaryHint').textContent = 'FIFO allocation: S-0042 first, then S-0048. Debit Note DN-0004 is emitted atomically with this receipt.';
+        } else if (view === 'owes-pending' && pending > 0 && !state.applyUpdate) {
+          $('summaryHint').textContent = 'Price update is not applied on this receipt: no Debit Note will be emitted.';
+        } else {
+          $('summaryHint').textContent = 'FIFO allocation: S-0042 first, then S-0048. No Debit Note is emitted.';
+        }
+
+        var recordBtn = $('recordReceiptBtn');
+        recordBtn.textContent = 'Record receipt (' + money(amount) + ')';
+        recordBtn.disabled = amount <= 0;
+
+        // Ledger visibility for the in-favor preview
+        document.querySelectorAll('[data-open-sale]').forEach(function (el) {
+          el.hidden = view === 'in-favor';
+        });
+        $('ledgerFavorEntry').hidden = view !== 'in-favor';
+        $('ledgerCount').textContent = view === 'in-favor'
+          ? 'Balance ledger · 5 movements'
+          : 'Balance ledger · 7 movements';
+        $('ledgerMeta').textContent = view === 'in-favor'
+          ? 'No open sales · $ 8,500.00 in favor'
+          : '2 open sales · $ 54,000.00 due';
+      }
+
+      // Preview state switch
+      document.querySelectorAll('[data-view]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var next = btn.getAttribute('data-view');
+          if (next === state.view) return;
+          state.view = next;
+          state.batchOpen = false;
+          state.collectOpen = true;
+          state.refundOpen = true;
+          state.applyUpdate = true;
+          state.batch = { S0042: true, S0048: true };
+          syncAmount();
+          render();
+        });
+      });
+
+      // Action toolbar
+      $('btnCollect').addEventListener('click', function () {
+        if (state.view === 'in-favor') return;
+        state.collectOpen = !state.collectOpen;
+        render();
+      });
+
+      $('btnUpdatePrices').addEventListener('click', function () {
+        if (state.view !== 'owes-pending') return;
+        state.batchOpen = !state.batchOpen;
+        render();
+      });
+
+      $('btnRefundCredit').addEventListener('click', function () {
+        if (state.view !== 'in-favor') return;
+        state.refundOpen = !state.refundOpen;
+        render();
+      });
+
+      // Batch preview
+      $('batchClose').addEventListener('click', function () {
+        state.batchOpen = false;
+        render();
+      });
+
+      $('batchDone').addEventListener('click', function () {
+        state.batchOpen = false;
+        render();
+      });
+
+      ['S0042', 'S0048'].forEach(function (key) {
+        $('batch' + key).addEventListener('change', function (event) {
+          state.batch[key] = event.target.checked;
+          syncAmount();
+          render();
+        });
+      });
+
+      // Owner price update checkbox
+      $('applyUpdateCheckbox').addEventListener('change', function (event) {
+        state.applyUpdate = event.target.checked;
+        syncAmount();
+        render();
+      });
+
+      // Amount input + quick-fill
+      var amountInput = $('amountInput');
+      amountInput.addEventListener('input', function (event) {
+        state.amountManual = true;
+        state.amount = parseAmount(event.target.value);
+        render({ skipAmountInput: true });
+      });
+      amountInput.addEventListener('blur', function () {
+        amountInput.value = inputMoney(state.amountManual ? state.amount : requiredTotal());
+      });
+      $('quickFill').addEventListener('click', function () {
+        syncAmount();
+        render();
+      });
+
+      // Expandable sale breakdowns
+      ['S0042', 'S0048'].forEach(function (key) {
+        var toggle = $('toggle-' + key);
+        var panel = $('break-' + key);
+        toggle.addEventListener('click', function () {
+          var expanded = toggle.getAttribute('aria-expanded') === 'true';
+          toggle.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+          panel.hidden = expanded;
+        });
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+{
+  "title": "Customer drawer — price updates and integrated collection",
+  "brief": "Evolve the customer drawer to show pending price updates as a Debit Note within a unified balance hero and an inline collect-payment flow, with FIFO allocation across open sales and clear per-sale breakdowns. Compare three directions: inline integrated collection, split checkout drawer, and two-step review with receipt preview.",
+  "artboards": [
+    {
+      "file": "01-inline-cobro-integrado.html",
+      "title": "Inline integrated collection (AccountPanel evolution)",
+      "tradeoff": "Zero navigation jump and fastest counter checkout; taller drawer scroll when breakdown tables are expanded",
+      "width": 1440,
+      "height": 960
+    },
+    {
+      "file": "02-split-cobro-desglose.html",
+      "title": "Split checkout drawer with live customer breakdown rail",
+      "tradeoff": "Side-by-side transparency for showing price increases to the customer without vertical scroll; requires wider desktop drawer (780px)",
+      "width": 1440,
+      "height": 960
+    },
+    {
+      "file": "03-dos-pasos-revision-cobro.html",
+      "title": "Two-step review & receipt drawer (Customer-facing ticket preview)",
+      "tradeoff": "Crystal-clear separation between price-update review and payment entry with a customer-facing receipt preview; adds one explicit step to checkout",
+      "width": 1440,
+      "height": 960
+    }
+  ]
+}

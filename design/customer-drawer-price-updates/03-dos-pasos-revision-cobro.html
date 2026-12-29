@@ -1,0 +1,1597 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>03 — Two-step review &amp; receipt · Customer drawer — organox</title>
+<style>
+  /* Tokens strictly from design/system.md (light column). */
+  :root {
+    color-scheme: light;
+    --background: oklch(0.987 0.014 124);
+    --foreground: oklch(0.245 0.022 124);
+    --card: oklch(0.997 0.006 124);
+    --card-foreground: oklch(0.245 0.022 124);
+    --popover: oklch(0.997 0.006 124);
+    --popover-foreground: oklch(0.245 0.022 124);
+    --primary: oklch(0.550 0.110 124);
+    --primary-foreground: oklch(0.997 0.004 124);
+    --secondary: oklch(0.945 0.028 124);
+    --secondary-foreground: oklch(0.245 0.022 124);
+    --muted: oklch(0.955 0.018 124);
+    --muted-foreground: oklch(0.490 0.033 124);
+    --accent: oklch(0.945 0.024 124);
+    --accent-foreground: oklch(0.245 0.022 124);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.905 0.022 124);
+    --input: oklch(0.905 0.022 124);
+    --ring: oklch(0.550 0.110 124);
+    --warn: oklch(0.68 0.15 70);
+    --brand: oklch(0.53 0.065 132);
+    --sidebar: oklch(0.972 0.018 124);
+    --sidebar-foreground: oklch(0.245 0.022 124);
+    --sidebar-primary: oklch(0.550 0.110 124);
+    --sidebar-primary-foreground: oklch(0.997 0.004 124);
+    --sidebar-accent: oklch(0.945 0.020 124);
+    --sidebar-accent-foreground: oklch(0.245 0.022 124);
+    --sidebar-border: oklch(0.905 0.022 124);
+    --sidebar-ring: oklch(0.550 0.110 124);
+    --radius: 0.625rem;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    height: 100vh;
+    overflow: hidden;
+  }
+  button, input, select, textarea { font: inherit; }
+  button { cursor: pointer; }
+
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; }
+  .muted { color: var(--muted-foreground); }
+
+  /* ---------- Mocked customers page behind the drawer ---------- */
+  .app-backdrop {
+    position: fixed; inset: 0;
+    display: grid; grid-template-columns: 64px minmax(0, 1fr);
+    background: var(--background); color: var(--foreground);
+  }
+  .rail {
+    background: var(--sidebar); border-right: 1px solid var(--sidebar-border);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 0.75rem 0; gap: 0.35rem;
+  }
+  .rail-brand {
+    width: 36px; height: 36px; border-radius: var(--radius-md);
+    display: grid; place-items: center; margin-bottom: 0.5rem;
+    background: color-mix(in oklch, var(--brand) 16%, transparent);
+    color: var(--brand);
+  }
+  .rail-brand svg { width: 20px; height: 20px; }
+  .rail-item {
+    width: 40px; height: 40px; border-radius: var(--radius-lg);
+    display: grid; place-items: center; color: var(--muted-foreground);
+  }
+  .rail-item.current {
+    background: color-mix(in oklch, var(--primary) 16%, transparent);
+    color: var(--foreground);
+  }
+  .rail-item svg { width: 18px; height: 18px; }
+  .rail-sep { width: 28px; height: 1px; background: var(--sidebar-border); margin: 0.35rem 0; }
+  .rail-footer { margin-top: auto; }
+  .avatar {
+    width: 34px; height: 34px; border-radius: 9999px;
+    background: var(--secondary); color: var(--secondary-foreground);
+    font-size: 0.75rem; font-weight: 600; display: grid; place-items: center;
+  }
+  .bg-main { padding: 1.5rem 2rem 2rem; min-width: 0; overflow: hidden; }
+  .bg-head h1 { margin: 0; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.015em; }
+  .bg-head p { margin: 0.25rem 0 0; max-width: 62ch; font-size: 0.875rem; color: var(--muted-foreground); }
+  .bg-toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    margin: 1.2rem 0 0.7rem; font-size: 0.8125rem; color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .bg-table-wrap {
+    border: 1px solid var(--border); border-radius: var(--radius-lg);
+    overflow: hidden; background: var(--card);
+  }
+  .bg-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+  .bg-table th {
+    text-align: left; font-size: 0.75rem; font-weight: 500;
+    color: var(--muted-foreground); padding: 0.6rem 0.85rem;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 30%, transparent);
+    white-space: nowrap;
+  }
+  .bg-table td { padding: 0.65rem 0.85rem; border-bottom: 1px solid var(--border); }
+  .bg-table tbody tr:last-child td { border-bottom: 0; }
+  .bg-table tr[data-active="true"] { background: color-mix(in oklch, var(--muted) 55%, transparent); }
+  .bg-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bg-table .strong { font-weight: 500; }
+  .bg-table .muted { color: var(--muted-foreground); }
+  .count-badge {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 0.5rem;
+    border-radius: 9999px; background: var(--secondary); color: var(--secondary-foreground);
+    font-size: 0.72rem; font-weight: 500; white-space: nowrap;
+  }
+
+  .scrim {
+    position: fixed; inset: 0; z-index: 20;
+    background: color-mix(in oklch, var(--background) 72%, transparent);
+    backdrop-filter: blur(2px);
+  }
+  .reopen-btn {
+    position: fixed; left: 50%; top: 1.5rem; transform: translateX(-50%);
+    z-index: 25;
+  }
+
+  /* ---------- Shared controls ---------- */
+  .btn {
+    font: inherit; font-size: 0.8125rem; font-weight: 500;
+    min-height: 34px; padding: 0.35rem 0.75rem; line-height: 1.25;
+    border-radius: var(--radius-md); border: 1px solid transparent;
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+    white-space: normal; text-align: center;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .btn.primary { background: var(--primary); color: var(--primary-foreground); }
+  .btn.primary:hover { background: color-mix(in oklch, var(--primary) 88%, var(--primary-foreground)); }
+  .btn.outline {
+    background: color-mix(in oklch, var(--input) 30%, transparent);
+    border-color: var(--input); color: var(--foreground);
+    box-shadow: 0 1px 2px color-mix(in oklch, var(--background) 60%, transparent);
+  }
+  .btn.outline:hover { background: var(--muted); }
+  .btn.ghost {
+    background: transparent; color: var(--muted-foreground); min-height: 30px;
+    padding: 0.25rem 0.5rem; font-size: 0.75rem;
+  }
+  .btn.ghost:hover { background: var(--muted); color: var(--foreground); }
+  .btn:focus-visible, .icon-btn:focus-visible, .seg-btn:focus-visible,
+  .step-tab:focus-visible, .reopen-btn:focus-visible {
+    outline: none; border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn.primary:disabled:hover { background: var(--primary); }
+  .btn.outline:disabled:hover { background: color-mix(in oklch, var(--input) 30%, transparent); }
+
+  .icon-btn {
+    width: 36px; height: 36px; display: inline-grid; place-items: center;
+    border-radius: var(--radius-md); border: 1px solid transparent;
+    background: transparent; color: var(--muted-foreground);
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+  .icon-btn:hover { background: var(--muted); color: var(--foreground); }
+  .icon-btn.small { width: 28px; height: 28px; }
+  .icon-btn svg { width: 16px; height: 16px; }
+  .icon-btn.small svg { width: 13px; height: 13px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 0.3rem;
+    height: 20px; padding: 0 0.5rem; border-radius: 9999px;
+    font-size: 0.75rem; font-weight: 500;
+    border: 1px solid var(--border); color: var(--foreground); white-space: nowrap;
+  }
+  .badge.active {
+    border-color: color-mix(in oklch, var(--primary) 40%, var(--border));
+    background: color-mix(in oklch, var(--primary) 10%, var(--card));
+  }
+  .badge .dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--primary); }
+  .owner-tag {
+    display: inline-flex; align-items: center;
+    font-size: 0.625rem; font-weight: 600; line-height: 1;
+    text-transform: uppercase; letter-spacing: 0.05em;
+    padding: 0.18rem 0.38rem; border-radius: 9999px;
+    background: color-mix(in oklch, var(--warn) 18%, var(--card));
+    border: 1px solid color-mix(in oklch, var(--warn) 45%, var(--border));
+    color: var(--foreground); white-space: nowrap;
+  }
+
+  .segmented {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 3px; border-radius: var(--radius-md);
+    background: var(--muted); border: 1px solid var(--border);
+  }
+  .seg-btn {
+    border: 1px solid transparent; background: transparent;
+    color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500;
+    border-radius: var(--radius-sm); padding: 0.25rem 0.55rem; min-height: 26px;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--foreground); }
+  .seg-btn.active {
+    background: var(--card); color: var(--foreground);
+    border-color: var(--border);
+    box-shadow: 0 1px 2px color-mix(in oklch, var(--background) 60%, transparent);
+  }
+
+  /* ---------- Floating customer drawer ---------- */
+  .sheet {
+    position: fixed; top: 0.5rem; right: 0.5rem; bottom: 0.5rem;
+    width: min(600px, calc(100vw - 1rem));
+    z-index: 30;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 20px 44px -12px color-mix(in oklch, var(--background) 88%, transparent);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .sheet:focus { outline: none; }
+
+  .sheet-head {
+    flex: none;
+    padding: 0.9rem 3.1rem 0.85rem 1.15rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .head-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; padding-right: 0.4rem; }
+  .head-row h1 { margin: 0; font-size: 1.0625rem; font-weight: 600; letter-spacing: -0.01em; }
+  .sheet-close { position: absolute; top: 0.6rem; right: 0.55rem; z-index: 2; }
+
+  details.details { margin-top: 0.4rem; }
+  details.details summary {
+    list-style: none; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 0.3rem;
+    font-size: 0.75rem; font-weight: 500; color: var(--muted-foreground);
+    border-radius: var(--radius-sm); padding: 0.15rem 0.25rem;
+  }
+  details.details summary::-webkit-details-marker { display: none; }
+  details.details summary:hover { color: var(--foreground); }
+  details.details summary:focus-visible {
+    outline: none; box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+  details.details summary svg { width: 12px; height: 12px; transition: transform 0.12s ease; }
+  details.details[open] summary svg { transform: rotate(180deg); }
+  .details-grid {
+    margin: 0.45rem 0 0;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.4rem 0.9rem;
+    padding: 0.55rem 0.65rem;
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: color-mix(in oklch, var(--muted) 32%, transparent);
+  }
+  .detail-pair { display: grid; gap: 0.05rem; min-width: 0; }
+  .detail-pair dt {
+    font-size: 0.68rem; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--muted-foreground); line-height: 1.35;
+  }
+  .detail-pair dd {
+    margin: 0; font-size: 0.78rem; font-weight: 500; line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .sheet-body {
+    flex: 1; min-height: 0; overflow-y: auto;
+    padding: 0.9rem 1.15rem 1.15rem;
+    display: grid; align-content: start; gap: 0.85rem;
+  }
+
+  /* ---------- Unified balance card ---------- */
+  .balance-wrap { display: grid; gap: 0.55rem; }
+  .balance-card {
+    border: 1px solid var(--border); border-radius: var(--radius-lg);
+    background: var(--card);
+    padding: 0.7rem 0.8rem;
+    display: grid; gap: 0.55rem;
+  }
+  .balance-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+  .kpi-label { font-size: 0.72rem; color: var(--muted-foreground); }
+  .kpi-value {
+    font-size: 1.5rem; font-weight: 650; line-height: 1.2;
+    letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+    margin-top: 0.1rem;
+  }
+  .kpi-sub { font-size: 0.72rem; color: var(--muted-foreground); margin-top: 0.1rem; }
+
+  .warn-bar {
+    display: flex; align-items: center; gap: 0.45rem;
+    padding: 0.45rem 0.55rem;
+    border-radius: var(--radius-md);
+    border: 1px solid color-mix(in oklch, var(--warn) 45%, var(--border));
+    background: color-mix(in oklch, var(--warn) 12%, var(--card));
+    color: var(--foreground);
+    font-size: 0.75rem; line-height: 1.4;
+  }
+  .warn-bar strong { font-weight: 650; font-variant-numeric: tabular-nums; }
+  .warn-dot { width: 7px; height: 7px; border-radius: 9999px; background: var(--warn); flex: none; }
+  .warn-bar .arrow { color: var(--muted-foreground); }
+  .warn-bar[data-muted="true"] {
+    border-color: var(--border);
+    background: color-mix(in oklch, var(--muted) 55%, var(--card));
+    color: var(--muted-foreground);
+  }
+  .warn-bar[data-muted="true"] .warn-dot { background: var(--muted-foreground); }
+
+  .action-row { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+  .action-row .btn { min-height: 34px; }
+
+  /* ---------- Collection flow ---------- */
+  .flow {
+    border: 1px solid var(--border); border-radius: var(--radius-lg);
+    background: var(--card); overflow: hidden;
+  }
+  .flow-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;
+    padding: 0.45rem 0.5rem 0.45rem 0.6rem;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 35%, transparent);
+  }
+  .stepper { display: flex; align-items: center; gap: 0.3rem; flex: 1; min-width: 0; }
+  .step-tab {
+    display: inline-flex; align-items: center; gap: 0.4rem;
+    padding: 0.3rem 0.45rem; border-radius: var(--radius-md);
+    border: 1px solid transparent; background: transparent;
+    color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500;
+    min-width: 0; text-align: left; line-height: 1.25;
+  }
+  .step-tab:hover { color: var(--foreground); }
+  .step-tab.active {
+    background: var(--popover); color: var(--foreground);
+    border-color: var(--border);
+    box-shadow: 0 1px 2px color-mix(in oklch, var(--background) 60%, transparent);
+  }
+  .step-num {
+    width: 20px; height: 20px; border-radius: 9999px; flex: none;
+    display: grid; place-items: center;
+    background: var(--muted); color: var(--muted-foreground);
+    font-size: 0.68rem; font-weight: 600;
+  }
+  .step-tab.active .step-num { background: var(--primary); color: var(--primary-foreground); }
+  .step-tab.done .step-num {
+    background: color-mix(in oklch, var(--primary) 18%, var(--card));
+    color: var(--primary);
+  }
+  .step-connector { flex: 1; height: 1px; min-width: 8px; background: var(--border); }
+
+  .flow-panel { padding: 0.7rem; display: grid; gap: 0.6rem; }
+
+  .owner-toggle {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.6rem;
+    align-items: start;
+    padding: 0.6rem 0.7rem;
+    border-radius: var(--radius-md);
+    border: 1px solid color-mix(in oklch, var(--primary) 32%, var(--border));
+    background: color-mix(in oklch, var(--primary) 7%, var(--card));
+    cursor: pointer;
+  }
+  .owner-toggle input[type="checkbox"] {
+    appearance: none; -webkit-appearance: none;
+    margin: 0.12rem 0 0; width: 18px; height: 18px; flex: none;
+    border-radius: 5px; border: 1.5px solid color-mix(in oklch, var(--primary) 55%, var(--border));
+    background: var(--card); display: grid; place-items: center; cursor: pointer;
+  }
+  .owner-toggle input[type="checkbox"]:checked { background: var(--primary); border-color: var(--primary); }
+  .owner-toggle input[type="checkbox"]:checked::after {
+    content: ""; width: 4px; height: 8px;
+    border: solid var(--primary-foreground); border-width: 0 2px 2px 0;
+    transform: rotate(45deg) translate(-0.5px, -1px);
+  }
+  .owner-toggle input[type="checkbox"]:focus-visible {
+    outline: none; border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+  .owner-toggle input[type="checkbox"]:disabled { opacity: 0.6; cursor: not-allowed; }
+  .owner-toggle:has(input:disabled) { cursor: default; }
+  .owner-toggle:has(input:disabled) .toggle-title { color: var(--muted-foreground); }
+  .toggle-content { display: grid; gap: 0.1rem; min-width: 0; }
+  .toggle-title {
+    display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;
+    font-size: 0.8125rem; font-weight: 600; line-height: 1.3;
+  }
+  .toggle-sub { font-size: 0.72rem; color: var(--muted-foreground); line-height: 1.4; }
+
+  .sale-list { display: grid; gap: 0.55rem; }
+  .sale-card {
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: var(--background); overflow: hidden;
+  }
+  .sale-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 0.7rem; padding: 0.5rem 0.65rem;
+  }
+  .sale-title { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+  .sale-title .mono { font-weight: 600; }
+  .sale-date { font-size: 0.72rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .sale-total { text-align: right; flex: none; }
+  .sale-due { font-size: 0.9375rem; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; }
+  .sale-delta { font-size: 0.7rem; font-weight: 600; color: var(--primary); font-variant-numeric: tabular-nums; line-height: 1.3; }
+  .product-lines { list-style: none; margin: 0; padding: 0 0.65rem; border-top: 1px dashed var(--border); }
+  .product-line {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem;
+    padding: 0.42rem 0; font-size: 0.75rem;
+  }
+  .product-line + .product-line { border-top: 1px solid color-mix(in oklch, var(--border) 65%, transparent); }
+  .p-info { display: grid; gap: 0.08rem; min-width: 0; }
+  .p-name { font-weight: 500; overflow-wrap: anywhere; }
+  .p-meta { font-size: 0.71rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .p-meta .old { text-decoration: line-through; }
+  .p-meta .new { color: var(--foreground); font-weight: 600; }
+  .p-delta {
+    font-size: 0.75rem; font-weight: 600; color: var(--primary);
+    font-variant-numeric: tabular-nums; white-space: nowrap; flex: none;
+  }
+  .p-delta .muted { font-weight: 500; font-size: 0.71rem; }
+  .sale-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+    flex-wrap: wrap;
+    padding: 0.4rem 0.65rem;
+    border-top: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 28%, transparent);
+    font-size: 0.71rem; color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .sale-foot strong { color: var(--foreground); font-weight: 600; }
+
+  .flow-foot { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+  .flow-foot .btn.primary { flex: 1 1 auto; }
+  .flow-foot .btn.outline { flex: none; }
+
+  /* Step 2 */
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; }
+  .field { display: grid; gap: 0.2rem; min-width: 0; }
+  .field label { font-size: 0.72rem; color: var(--muted-foreground); font-weight: 500; }
+  .input {
+    width: 100%; min-height: 34px; border-radius: var(--radius-md);
+    border: 1px solid var(--input); background: transparent;
+    color: var(--foreground); padding: 0.3rem 0.55rem; font-size: 0.8125rem;
+    box-shadow: 0 1px 2px color-mix(in oklch, var(--background) 60%, transparent);
+  }
+  select.input { appearance: auto; }
+  .input:focus-visible {
+    outline: none; border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+  .input:disabled { opacity: 0.6; cursor: not-allowed; }
+  .money-wrap { position: relative; }
+  .money-wrap .currency {
+    position: absolute; left: 0.55rem; top: 50%; transform: translateY(-50%);
+    font-size: 0.8125rem; color: var(--muted-foreground); pointer-events: none;
+  }
+  .money-wrap .input { padding-left: 1.35rem; font-variant-numeric: tabular-nums; }
+
+  .alloc-card {
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: var(--background); overflow: hidden;
+  }
+  .alloc-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+    padding: 0.42rem 0.6rem; border-bottom: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 32%, transparent);
+    font-size: 0.72rem; font-weight: 600;
+  }
+  .alloc-head .muted { font-weight: 400; font-size: 0.7rem; }
+  .alloc-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+    padding: 0.42rem 0.6rem; font-size: 0.75rem;
+  }
+  .alloc-row + .alloc-row { border-top: 1px solid color-mix(in oklch, var(--border) 65%, transparent); }
+  .alloc-id { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; min-width: 0; }
+  .alloc-note { color: var(--muted-foreground); font-size: 0.7rem; }
+  .alloc-amount { display: flex; align-items: baseline; gap: 0.35rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .alloc-amount strong { font-weight: 600; }
+  .alloc-amount span { color: var(--muted-foreground); font-size: 0.7rem; }
+  .alloc-credit { background: color-mix(in oklch, var(--primary) 7%, transparent); }
+
+  .flow-status {
+    margin: 0 0.7rem 0.7rem;
+    padding: 0.5rem 0.6rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 40%, transparent);
+    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+    font-size: 0.75rem; line-height: 1.4;
+  }
+  .flow-status[data-tone="success"] {
+    border-color: color-mix(in oklch, var(--primary) 40%, var(--border));
+    background: color-mix(in oklch, var(--primary) 8%, var(--card));
+  }
+  .flow-status[data-tone="error"] {
+    border-color: color-mix(in oklch, var(--destructive) 45%, var(--border));
+    background: color-mix(in oklch, var(--destructive) 8%, var(--card));
+    color: var(--destructive);
+  }
+  .flow-status .btn { flex: none; min-height: 26px; font-size: 0.72rem; padding: 0.15rem 0.5rem; }
+
+  /* ---------- Ledger below ---------- */
+  .ledger-section { display: grid; gap: 0.5rem; }
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
+  .section-title { margin: 0; font-size: 0.875rem; font-weight: 600; }
+  .section-count { font-size: 0.72rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ledger-list { display: grid; gap: 0.45rem; }
+  .ledger-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: var(--card);
+  }
+  .ledger-left { display: grid; gap: 0.12rem; min-width: 0; }
+  .ledger-item .sale-title .badge { height: 18px; font-size: 0.68rem; padding: 0 0.42rem; }
+  .ledger-item .sale-meta { font-size: 0.71rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .ledger-amount { font-size: 0.9375rem; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ledger-amount.is-zero { color: var(--muted-foreground); font-weight: 500; }
+
+  /* ---------- Floating receipt preview beside the drawer ---------- */
+  .receipt-dock {
+    position: fixed; top: 1.25rem;
+    right: calc(0.5rem + 600px + 1rem);
+    width: 360px; z-index: 30;
+    display: grid; gap: 0.55rem;
+  }
+  .receipt-dock-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 0.6rem;
+  }
+  .receipt-dock-head h2 { margin: 0; font-size: 0.875rem; font-weight: 600; }
+  .dock-sub { margin: 0.05rem 0 0; font-size: 0.72rem; color: var(--muted-foreground); }
+
+  .paper {
+    position: relative; justify-self: end;
+    background: var(--card); color: var(--card-foreground);
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    box-shadow: 0 16px 36px -18px color-mix(in oklch, var(--background) 80%, transparent);
+    padding: 0.95rem 1rem;
+    font-size: 0.72rem; line-height: 1.45;
+  }
+  .paper[data-format="80mm"] {
+    width: 300px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .paper[data-format="a4"] {
+    width: 360px;
+    font-family: var(--font-sans);
+    padding: 1.05rem 1.15rem;
+  }
+  .paper-issuer { display: grid; gap: 0.05rem; text-align: center; }
+  .issuer-name { font-size: 0.82rem; font-weight: 700; letter-spacing: 0.01em; }
+  .issuer-meta { font-size: 0.66rem; color: var(--muted-foreground); }
+  .paper-rule { border-top: 1px solid var(--border); margin: 0.55rem 0; }
+  .paper-rule.dashed { border-top-style: dashed; }
+  .paper-meta { display: grid; gap: 0.16rem; }
+  .paper-meta > div { display: flex; justify-content: space-between; gap: 0.5rem; }
+  .paper-meta span { color: var(--muted-foreground); }
+  .paper-meta strong { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+  .paper-block { display: grid; gap: 0.28rem; }
+  .paper-subhead {
+    font-size: 0.68rem; font-weight: 600; color: var(--muted-foreground);
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .paper-row { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; }
+  .paper-row .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .paper-row.small { font-size: 0.68rem; color: var(--muted-foreground); }
+  .paper-row.small .num { color: var(--muted-foreground); }
+  .paper-row.add { align-items: flex-start; padding: 0.18rem 0; }
+  .paper-row.add + .paper-row.add { border-top: 1px dashed color-mix(in oklch, var(--border) 70%, transparent); }
+  .paper-row.add .num { color: var(--primary); font-weight: 600; }
+  .paper-item { display: grid; gap: 0.04rem; min-width: 0; }
+  .paper-item > span { overflow-wrap: anywhere; }
+  .paper-item small { font-size: 0.65rem; color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .paper[data-format="a4"] .paper-item { display: flex; align-items: baseline; gap: 0.4rem; flex-wrap: wrap; }
+  .paper-row.total-soft {
+    margin-top: 0.18rem; padding-top: 0.28rem;
+    border-top: 1px solid var(--border); font-weight: 600;
+  }
+  .paper-row.grand {
+    margin-top: 0.2rem; padding-top: 0.3rem;
+    border-top: 1px solid var(--input);
+    font-size: 0.82rem; font-weight: 700;
+  }
+  .paper-alloc { display: grid; gap: 0.18rem; }
+  .paper-foot { margin-top: 0.65rem; display: grid; gap: 0.4rem; place-items: center; }
+  .barcode {
+    width: 72%; height: 24px;
+    background: repeating-linear-gradient(
+      90deg,
+      var(--foreground) 0 2px, transparent 2px 4px,
+      var(--foreground) 4px 5px, transparent 5px 8px,
+      var(--foreground) 8px 11px, transparent 11px 13px
+    );
+    opacity: 0.82;
+  }
+  .paper-thanks { font-size: 0.66rem; color: var(--muted-foreground); text-align: center; }
+  .paid-stamp {
+    position: absolute; top: 42%; right: 0.9rem;
+    transform: rotate(-12deg);
+    padding: 0.22rem 0.55rem;
+    border: 2px solid var(--primary); border-radius: var(--radius-sm);
+    color: var(--primary); background: color-mix(in oklch, var(--card) 82%, transparent);
+    font-size: 0.95rem; font-weight: 800; letter-spacing: 0.12em;
+    font-family: var(--font-sans);
+  }
+  .paper[data-format="a4"] .paper-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.2rem 0.9rem; }
+  .paper[data-format="a4"] .paper-issuer { text-align: left; }
+  .paper[data-format="a4"] .paper-foot { place-items: end; }
+  .paper[data-format="a4"] .paper-thanks { text-align: right; }
+
+  @media (max-width: 1180px) {
+    .receipt-dock { display: none; }
+  }
+  @media (max-width: 720px) {
+    .app-backdrop { grid-template-columns: 1fr; }
+    .rail { display: none; }
+    .bg-main { padding: 1rem; }
+    .sheet-head { padding: 0.85rem 3.1rem 0.8rem 1rem; }
+    .sheet-body { padding: 0.8rem 1rem 1rem; }
+    .details-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .form-grid { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important;
+      animation: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+  <!-- Mocked /customers page behind the drawer -->
+  <div class="app-backdrop" id="backdrop" aria-hidden="true" inert>
+    <div class="rail" aria-hidden="true">
+      <div class="rail-brand">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
+      </div>
+      <span class="rail-item" title="Point of sale">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="17" cy="20" r="1.5"/><path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h9.8a1 1 0 0 0 1-.8L21 7H6"/></svg>
+      </span>
+      <span class="rail-item" title="Sales">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 3h16v18l-3-2-3 2-2-2-2 2-3-2-3 2z"/><path d="M8 8h8M8 12h6"/></svg>
+      </span>
+      <div class="rail-sep"></div>
+      <span class="rail-item current" title="Customers">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19"/><circle cx="10" cy="7.5" r="3"/><path d="M20 19v-1.5a3.5 3.5 0 0 0-2.6-3.4M15.5 4.7a3 3 0 0 1 0 5.6"/></svg>
+      </span>
+      <span class="rail-item" title="Products">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+      </span>
+      <span class="rail-item" title="Suppliers">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7.5" cy="17.5" r="1.5"/><circle cx="17.5" cy="17.5" r="1.5"/></svg>
+      </span>
+      <div class="rail-footer"><div class="avatar" aria-hidden="true">AD</div></div>
+    </div>
+
+    <main class="bg-main">
+      <div class="bg-head">
+        <h1>Customers</h1>
+        <p>Customer accounts with open balances and credit. Open an account to review price updates, collect payment, and issue receipts.</p>
+      </div>
+      <div class="bg-toolbar">
+        <span>1–4 of 86 customers</span>
+        <span>Page 1 of 18</span>
+      </div>
+      <div class="bg-table-wrap">
+        <table class="bg-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Document</th>
+              <th>Email</th>
+              <th>Status</th>
+              <th class="num">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-active="true">
+              <td class="strong">Ferretería San Martín SRL</td>
+              <td class="muted">30-71246789-4</td>
+              <td class="muted">accounts@ferreteriasanmartin.com.ar</td>
+              <td><span class="count-badge">Active</span></td>
+              <td class="num strong">$ 54,000.00</td>
+            </tr>
+            <tr>
+              <td class="strong">Mercado Norte SRL</td>
+              <td class="muted">30-70981234-1</td>
+              <td class="muted">pagos@mercadonorte.com.ar</td>
+              <td><span class="count-badge">Active</span></td>
+              <td class="num">$ 18,750.00</td>
+            </tr>
+            <tr>
+              <td class="strong">Corralón Los Álamos</td>
+              <td class="muted">30-71555092-6</td>
+              <td class="muted">admin@losalamos.com.ar</td>
+              <td><span class="count-badge">Active</span></td>
+              <td class="num muted">$ 0.00</td>
+            </tr>
+            <tr>
+              <td class="strong">Obra Belgrano SRL</td>
+              <td class="muted">30-71120044-9</td>
+              <td class="muted">compras@obrabelgrano.com.ar</td>
+              <td><span class="count-badge">Active</span></td>
+              <td class="num">$ 42,300.00</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+
+  <div class="scrim" id="scrim"></div>
+  <button class="btn primary reopen-btn" id="reopen-btn" type="button" hidden>Open customer drawer</button>
+
+  <!-- Floating miniature receipt preview (desktop) -->
+  <aside class="receipt-dock" id="receipt-dock" aria-labelledby="preview-heading">
+    <div class="receipt-dock-head">
+      <div>
+        <h2 id="preview-heading">Receipt preview</h2>
+        <p class="dock-sub">What the customer receives</p>
+      </div>
+      <div class="segmented" role="group" aria-label="Receipt format">
+        <button class="seg-btn active" type="button" data-format="80mm" aria-pressed="true">80mm</button>
+        <button class="seg-btn" type="button" data-format="a4" aria-pressed="false">A4</button>
+      </div>
+    </div>
+
+    <div class="paper" id="paper" data-format="80mm">
+      <div class="paper-issuer">
+        <div class="issuer-name">Organox Distribuidora</div>
+        <div class="issuer-meta">Av. Rivadavia 8420 · CABA</div>
+        <div class="issuer-meta">CUIT 30-71122334-5 · Main branch</div>
+      </div>
+      <div class="paper-rule dashed"></div>
+      <div class="paper-meta">
+        <div><span>Customer</span><strong>Ferretería San Martín SRL</strong></div>
+        <div><span>Date</span><strong>09/03/26, 11:42</strong></div>
+        <div><span>Receipt</span><strong class="mono">PAY-0019</strong></div>
+        <div><span>Debit note</span><strong class="mono" id="paper-dn">DN-0008</strong></div>
+      </div>
+      <div class="paper-rule dashed"></div>
+      <div class="paper-block">
+        <div class="paper-row"><span>Original sale balance</span><span class="num">$ 54,000.00</span></div>
+        <div class="paper-subhead" id="paper-dn-head">Price adjustment · DN-0008</div>
+        <div id="paper-adjustments">
+          <div class="paper-row add">
+            <span class="paper-item"><span>Portland Cement 50 kg</span><small>2 bags · $ 10,000.00 → $ 12,000.00</small></span>
+            <span class="num">+$ 4,000.00</span>
+          </div>
+          <div class="paper-row add">
+            <span class="paper-item"><span>Ceramic Adhesive 30 kg</span><small>5 bags · $ 1,200.00 → $ 1,600.00</small></span>
+            <span class="num">+$ 2,000.00</span>
+          </div>
+          <div class="paper-row add">
+            <span class="paper-item"><span>Ribbed Steel Bar 10 mm</span><small>4 units · 50% unpaid · $ 6,000.00 → $ 6,750.00</small></span>
+            <span class="num">+$ 1,500.00</span>
+          </div>
+        </div>
+        <div class="paper-row total-soft"><span>Adjusted balance</span><span class="num" id="paper-adjusted">$ 61,500.00</span></div>
+      </div>
+      <div class="paper-rule"></div>
+      <div class="paper-block">
+        <div class="paper-row"><span>Paid today · PAY-0019</span><span class="num" id="paper-paid">$ 61,500.00</span></div>
+        <div class="paper-row small"><span>Method</span><span class="num" id="paper-method">Cash → Main till</span></div>
+        <div class="paper-row small" id="paper-note-row" hidden><span>Note</span><span class="num" id="paper-note"></span></div>
+        <div class="paper-row grand"><span>Remaining balance</span><span class="num" id="paper-remaining">$ 0.00</span></div>
+      </div>
+      <div class="paper-rule dashed"></div>
+      <div class="paper-alloc">
+        <div class="paper-subhead">Applied to open sales</div>
+        <div id="paper-alloc-list">
+          <div class="paper-row small"><span>S-0042</span><span class="num">$ 36,000.00</span></div>
+          <div class="paper-row small"><span>S-0048</span><span class="num">$ 25,500.00</span></div>
+        </div>
+      </div>
+      <div class="paper-foot">
+        <div class="barcode" aria-hidden="true"></div>
+        <div class="paper-thanks">Thank you · Keep this receipt</div>
+      </div>
+      <div class="paid-stamp" id="paid-stamp" hidden>PAID</div>
+    </div>
+  </aside>
+
+  <!-- Customer drawer -->
+  <aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="customer-name" tabindex="-1">
+    <header class="sheet-head">
+      <div class="head-row">
+        <h1 id="customer-name">Ferretería San Martín SRL</h1>
+        <span class="badge active"><span class="dot" aria-hidden="true"></span>Active</span>
+      </div>
+      <button class="icon-btn sheet-close" id="close-drawer" type="button" aria-label="Close customer drawer">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+
+      <details class="details">
+        <summary>
+          Customer details
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <dl class="details-grid">
+          <div class="detail-pair"><dt>Document</dt><dd>30-71246789-4</dd></div>
+          <div class="detail-pair"><dt>Email</dt><dd>accounts@ferreteriasanmartin.com.ar</dd></div>
+          <div class="detail-pair"><dt>Phone</dt><dd>+54 11 4523-8890</dd></div>
+          <div class="detail-pair"><dt>Credit limit</dt><dd>$ 80,000.00</dd></div>
+          <div class="detail-pair"><dt>Address</dt><dd>Av. Rivadavia 9420, CABA</dd></div>
+          <div class="detail-pair"><dt>Customer since</dt><dd>14/08/25</dd></div>
+        </dl>
+      </details>
+    </header>
+
+    <div class="sheet-body">
+      <!-- Single unified balance card -->
+      <section class="balance-wrap" aria-labelledby="balance-label">
+        <div class="balance-card">
+          <div class="balance-top">
+            <div>
+              <div class="kpi-label" id="balance-label">Balance</div>
+              <div class="kpi-value" id="balance-value">$ 54,000.00</div>
+              <div class="kpi-sub" id="balance-sub">Customer owes</div>
+            </div>
+            <div class="segmented" role="group" aria-label="Balance state demo">
+              <button class="seg-btn active" type="button" data-balance-state="owes" aria-pressed="true">Owes</button>
+              <button class="seg-btn" type="button" data-balance-state="favor" aria-pressed="false">In favor</button>
+            </div>
+          </div>
+          <div class="warn-bar" id="warn-bar" data-muted="false">
+            <span class="warn-dot" aria-hidden="true"></span>
+            <span id="warn-text">Price list changed since last settlement: <strong>+$ 7,500.00</strong> <span class="arrow" aria-hidden="true">→</span> <strong>$ 61,500.00</strong> today</span>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button class="btn primary" id="btn-collect" type="button">Collect payment</button>
+          <button class="btn outline" id="btn-update-prices" type="button">
+            Update prices only
+            <span class="owner-tag">Owner</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Two-step collection flow -->
+      <section class="flow" id="flow" aria-label="Collection flow">
+        <div class="flow-head">
+          <div class="stepper" role="tablist" aria-label="Collection steps">
+            <button class="step-tab active" id="step-tab-1" type="button" role="tab" aria-selected="true" aria-controls="step-panel-1">
+              <span class="step-num">1</span>
+              <span class="step-label">Review price updates</span>
+            </button>
+            <span class="step-connector" aria-hidden="true"></span>
+            <button class="step-tab" id="step-tab-2" type="button" role="tab" aria-selected="false" aria-controls="step-panel-2">
+              <span class="step-num">2</span>
+              <span class="step-label">Payment &amp; receipt</span>
+            </button>
+          </div>
+          <button class="icon-btn small" id="close-flow" type="button" aria-label="Close collection flow">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+
+        <!-- Step 1 -->
+        <div class="flow-panel" id="step-panel-1" role="tabpanel" aria-labelledby="step-tab-1">
+          <label class="owner-toggle">
+            <input type="checkbox" id="price-toggle" checked />
+            <span class="toggle-content">
+              <span class="toggle-title">
+                Apply price updates on unpaid sales <span class="owner-tag">Owner</span>
+              </span>
+              <span class="toggle-sub" id="toggle-sub">+$ 7,500.00 across 2 open sales · new balance $ 61,500.00</span>
+            </span>
+          </label>
+
+          <div class="sale-list" id="sale-list">
+            <article class="sale-card">
+              <div class="sale-head">
+                <div>
+                  <div class="sale-title">
+                    <span class="mono">S-0042</span>
+                    <span class="badge">100% unpaid</span>
+                    <span class="sale-date">02/03/26</span>
+                  </div>
+                </div>
+                <div class="sale-total">
+                  <div class="sale-due">$ 36,000.00</div>
+                  <div class="sale-delta">+$ 6,000.00</div>
+                </div>
+              </div>
+              <ul class="product-lines">
+                <li class="product-line">
+                  <span class="p-info">
+                    <span class="p-name">Portland Cement 50 kg</span>
+                    <span class="p-meta">2 bags · <span class="old">$ 10,000.00</span> → <strong class="new">$ 12,000.00</strong></span>
+                  </span>
+                  <span class="p-delta">+$ 4,000.00</span>
+                </li>
+                <li class="product-line">
+                  <span class="p-info">
+                    <span class="p-name">Ceramic Adhesive 30 kg</span>
+                    <span class="p-meta">5 bags · <span class="old">$ 1,200.00</span> → <strong class="new">$ 1,600.00</strong></span>
+                  </span>
+                  <span class="p-delta">+$ 2,000.00</span>
+                </li>
+              </ul>
+              <div class="sale-foot">
+                <span>100% unpaid · base due $ 30,000.00</span>
+                <span>Updated due <strong>$ 36,000.00</strong></span>
+              </div>
+            </article>
+
+            <article class="sale-card">
+              <div class="sale-head">
+                <div>
+                  <div class="sale-title">
+                    <span class="mono">S-0048</span>
+                    <span class="badge">50% unpaid</span>
+                    <span class="sale-date">28/02/26</span>
+                  </div>
+                </div>
+                <div class="sale-total">
+                  <div class="sale-due">$ 25,500.00</div>
+                  <div class="sale-delta">+$ 1,500.00</div>
+                </div>
+              </div>
+              <ul class="product-lines">
+                <li class="product-line">
+                  <span class="p-info">
+                    <span class="p-name">Ribbed Steel Bar 10 mm</span>
+                    <span class="p-meta">4 units · 2 unpaid · <span class="old">$ 6,000.00</span> → <strong class="new">$ 6,750.00</strong></span>
+                  </span>
+                  <span class="p-delta">+$ 1,500.00</span>
+                </li>
+              </ul>
+              <div class="sale-foot">
+                <span>50% unpaid · base due $ 24,000.00</span>
+                <span>Updated due <strong>$ 25,500.00</strong></span>
+              </div>
+            </article>
+          </div>
+
+          <div class="flow-foot">
+            <button class="btn primary" id="btn-continue" type="button">Continue to payment ($ 61,500.00) →</button>
+            <button class="btn ghost" id="btn-dn-only" type="button">Apply updates without collecting (Emit DN- only)</button>
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="flow-panel" id="step-panel-2" role="tabpanel" aria-labelledby="step-tab-2" hidden>
+          <div class="form-grid">
+            <div class="field">
+              <label for="pay-method">Payment method → wallet</label>
+              <select id="pay-method" class="input">
+                <option>Cash → Main till</option>
+                <option>Transfer → Banco Galicia</option>
+                <option>Card → Mercado Pago</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pay-amount">Amount</label>
+              <div class="money-wrap">
+                <span class="currency" aria-hidden="true">$</span>
+                <input id="pay-amount" class="input" type="text" inputmode="decimal" value="61500.00" />
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="pay-note">Reference / note</label>
+            <input id="pay-note" class="input" type="text" placeholder="Optional reference or receipt note" />
+          </div>
+
+          <div class="alloc-card">
+            <div class="alloc-head">
+              <span>Auto-FIFO allocations</span>
+              <span class="muted" id="alloc-rule">Oldest unpaid first</span>
+            </div>
+            <div id="alloc-list">
+              <div class="alloc-row">
+                <div class="alloc-id"><span class="mono">S-0042</span><span class="alloc-note">100% covered</span></div>
+                <div class="alloc-amount"><strong>$ 36,000.00</strong><span>of $ 36,000.00</span></div>
+              </div>
+              <div class="alloc-row">
+                <div class="alloc-id"><span class="mono">S-0048</span><span class="alloc-note">100% covered</span></div>
+                <div class="alloc-amount"><strong>$ 25,500.00</strong><span>of $ 25,500.00</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flow-foot">
+            <button class="btn outline" id="btn-back" type="button">← Back</button>
+            <button class="btn primary" id="btn-confirm" type="button">Confirm &amp; issue receipt</button>
+          </div>
+        </div>
+
+        <div class="flow-status" id="flow-status" hidden role="status" aria-live="polite">
+          <span id="flow-status-text"></span>
+          <button class="btn outline" id="btn-undo" type="button" hidden>Undo</button>
+        </div>
+      </section>
+
+      <!-- Clean ledger below -->
+      <section class="ledger-section" aria-labelledby="ledger-title">
+        <div class="section-head">
+          <h2 class="section-title" id="ledger-title">Open sales</h2>
+          <span class="section-count" id="ledger-count">2 open · $ 54,000.00 due</span>
+        </div>
+        <div class="ledger-list" id="ledger-list">
+          <article class="ledger-item">
+            <div class="ledger-left">
+              <div class="sale-title">
+                <span class="mono">S-0042</span>
+                <span class="badge">100% unpaid</span>
+              </div>
+              <div class="sale-meta">02/03/26 · Due $ 30,000.00</div>
+            </div>
+            <div class="ledger-amount">$ 30,000.00</div>
+          </article>
+          <article class="ledger-item">
+            <div class="ledger-left">
+              <div class="sale-title">
+                <span class="mono">S-0048</span>
+                <span class="badge">50% unpaid</span>
+              </div>
+              <div class="sale-meta">28/02/26 · Due $ 24,000.00</div>
+            </div>
+            <div class="ledger-amount">$ 24,000.00</div>
+          </article>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const BASE_BALANCE = 54000;
+      const PRICE_DELTA = 7500;
+      const FAVOR_BALANCE = 8000;
+
+      const SALES = [
+        {
+          id: 'S-0042',
+          date: '02/03/26',
+          unpaidPct: 100,
+          baseDue: 30000,
+          delta: 6000,
+          products: [
+            { name: 'Portland Cement 50 kg', qty: '2 bags', from: 10000, to: 12000, delta: 4000 },
+            { name: 'Ceramic Adhesive 30 kg', qty: '5 bags', from: 1200, to: 1600, delta: 2000 }
+          ]
+        },
+        {
+          id: 'S-0048',
+          date: '28/02/26',
+          unpaidPct: 50,
+          baseDue: 24000,
+          delta: 1500,
+          products: [
+            { name: 'Ribbed Steel Bar 10 mm', qty: '4 units · 2 unpaid', from: 6000, to: 6750, delta: 1500 }
+          ]
+        }
+      ];
+
+      const state = {
+        priceApplied: true,
+        step: 1,
+        balanceView: 'owes',
+        amount: 61500,
+        amountEdited: false,
+        method: 'Cash → Main till',
+        note: '',
+        committed: false,
+        receiptIssued: false,
+        dnOnly: false,
+        flowOpen: true,
+        previewFormat: '80mm',
+        drawerOpen: true
+      };
+
+      const fmt = new Intl.NumberFormat('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+      const money = (n) => (n < 0 ? '-$ ' : '$ ') + fmt.format(Math.abs(n));
+      const plainAmount = (n) => fmt.format(n).replace(/,/g, '');
+      const parseAmount = (raw) => {
+        const cleaned = String(raw).replace(/[^0-9.-]/g, '');
+        const n = parseFloat(cleaned);
+        return Number.isFinite(n) ? Math.max(n, 0) : 0;
+      };
+      const $ = (id) => document.getElementById(id);
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      function baseRows() {
+        return SALES.map((s) => ({ ...s, appliedDelta: 0, due: s.baseDue }));
+      }
+      function updatedRows() {
+        return SALES.map((s) => ({ ...s, appliedDelta: s.delta, due: s.baseDue + s.delta }));
+      }
+      function currentRows() {
+        return state.priceApplied ? updatedRows() : baseRows();
+      }
+      function totals() {
+        const rows = currentRows();
+        const totalDue = rows.reduce((sum, r) => sum + r.due, 0);
+        const balanceToday = BASE_BALANCE + (state.priceApplied ? PRICE_DELTA : 0);
+        return { rows, totalDue, balanceToday };
+      }
+      function allocate(amount, rows) {
+        let left = Math.max(amount, 0);
+        const out = rows.map((r) => {
+          const paid = Math.min(left, r.due);
+          left -= paid;
+          return { ...r, paid, remaining: r.due - paid };
+        });
+        return { rows: out, overpay: left };
+      }
+
+      function renderBalance() {
+        const valueEl = $('balance-value');
+        const subEl = $('balance-sub');
+        const warnBar = $('warn-bar');
+        const warnText = $('warn-text');
+
+        if (state.balanceView === 'favor') {
+          valueEl.textContent = money(FAVOR_BALANCE);
+          subEl.textContent = 'Customer credit (in favor)';
+          warnBar.dataset.muted = 'true';
+          warnText.textContent = 'No open sales are pending a price update in this credit balance.';
+          return;
+        }
+
+        warnBar.dataset.muted = 'false';
+        let shown = BASE_BALANCE;
+        let sub = 'Customer owes';
+
+        if (state.committed) {
+          const rows = currentRows();
+          if (state.receiptIssued) {
+            const alloc = allocate(state.amount, rows);
+            shown = alloc.rows.reduce((sum, r) => sum + r.remaining, 0);
+            sub = shown === 0 ? 'Settled in full' : 'Customer owes after payment';
+          } else {
+            shown = rows.reduce((sum, r) => sum + r.due, 0);
+            sub = 'Customer owes after price update';
+          }
+        }
+
+        valueEl.textContent = money(shown);
+        subEl.textContent = sub;
+
+        if (!state.committed) {
+          warnText.innerHTML = 'Price list changed since last settlement: <strong>+$ 7,500.00</strong> <span class="arrow" aria-hidden="true">→</span> <strong>$ 61,500.00</strong> today';
+        } else if (state.receiptIssued) {
+          warnText.textContent = 'Receipt PAY-0019 issued · price update DN-0008 applied.';
+        } else if (state.dnOnly) {
+          warnText.textContent = 'Debit note DN-0008 issued: +$ 7,500.00 applied to open sales.';
+        }
+      }
+
+      function renderBalanceSeg() {
+        document.querySelectorAll('[data-balance-state]').forEach((btn) => {
+          const active = btn.dataset.balanceState === state.balanceView;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+      }
+
+      function renderSaleCards() {
+        const rows = totals().rows;
+        $('sale-list').innerHTML = rows.map((s) => {
+          const updatedDue = s.baseDue + s.appliedDelta;
+          const lines = s.products.map((p) => `
+            <li class="product-line">
+              <span class="p-info">
+                <span class="p-name">${p.name}</span>
+                <span class="p-meta">${p.qty} · <span class="old">${money(p.from)}</span> <span aria-hidden="true">→</span> <strong class="new">${money(p.to)}</strong></span>
+              </span>
+              <span class="p-delta">${state.priceApplied ? '+' + money(p.delta) : '<span class="muted">not applied</span>'}</span>
+            </li>`).join('');
+          const deltaLabel = s.appliedDelta ? '+' + money(s.appliedDelta) : 'price updates off';
+          return `
+            <article class="sale-card">
+              <div class="sale-head">
+                <div>
+                  <div class="sale-title">
+                    <span class="mono">${s.id}</span>
+                    <span class="badge">${s.unpaidPct}% unpaid</span>
+                    <span class="sale-date">${s.date}</span>
+                  </div>
+                </div>
+                <div class="sale-total">
+                  <div class="sale-due">${money(updatedDue)}</div>
+                  <div class="sale-delta">${deltaLabel}</div>
+                </div>
+              </div>
+              <ul class="product-lines">${lines}</ul>
+              <div class="sale-foot">
+                <span>${s.unpaidPct}% unpaid · base due ${money(s.baseDue)}</span>
+                <span>Updated due <strong>${money(updatedDue)}</strong></span>
+              </div>
+            </article>`;
+        }).join('');
+      }
+
+      function renderFlowLabels() {
+        const t = totals();
+        if (state.priceApplied) {
+          $('toggle-sub').textContent = `+${money(PRICE_DELTA)} across 2 open sales · new balance ${money(t.balanceToday)}`;
+        } else {
+          $('toggle-sub').textContent = `Price updates skipped · balance stays ${money(BASE_BALANCE)}`;
+        }
+        $('btn-continue').textContent = `Continue to payment (${money(t.totalDue)}) →`;
+        $('btn-confirm').textContent = state.receiptIssued ? 'Receipt issued ✓' : 'Confirm & issue receipt';
+      }
+
+      function renderAllocations() {
+        const t = totals();
+        const alloc = allocate(state.amount, t.rows);
+        const rowsHtml = alloc.rows.map((r) => {
+          const pct = r.due > 0 ? Math.round((r.paid / r.due) * 100) : 0;
+          const note = r.paid > 0 ? `${pct}% covered` : 'awaiting payment';
+          return `
+            <div class="alloc-row">
+              <div class="alloc-id"><span class="mono">${r.id}</span><span class="alloc-note">${note}</span></div>
+              <div class="alloc-amount"><strong>${money(r.paid)}</strong><span>of ${money(r.due)}</span></div>
+            </div>`;
+        }).join('');
+        const creditHtml = alloc.overpay > 0 ? `
+          <div class="alloc-row alloc-credit">
+            <div class="alloc-id"><span>Customer credit</span><span class="alloc-note">overpayment</span></div>
+            <div class="alloc-amount"><strong>${money(alloc.overpay)}</strong><span>in favor</span></div>
+          </div>` : '';
+        $('alloc-list').innerHTML = rowsHtml + creditHtml;
+      }
+
+      function renderReceipt() {
+        const t = totals();
+        const applied = state.priceApplied;
+
+        $('paper-dn').textContent = applied ? 'DN-0008' : '—';
+        $('paper-dn-head').hidden = !applied;
+        $('paper-adjustments').hidden = !applied;
+        if (applied) {
+          const products = SALES.flatMap((s) => s.products);
+          $('paper-adjustments').innerHTML = products.map((p) => `
+            <div class="paper-row add">
+              <span class="paper-item">
+                <span>${p.name}</span>
+                <small>${p.qty} · ${money(p.from)} → ${money(p.to)}</small>
+              </span>
+              <span class="num">+${money(p.delta)}</span>
+            </div>`).join('');
+        }
+
+        const adjusted = t.totalDue;
+        const dnOnlyPreview = state.dnOnly && !state.receiptIssued;
+        const paid = dnOnlyPreview ? 0 : state.amount;
+        const alloc = allocate(paid, t.rows);
+        const remaining = alloc.rows.reduce((sum, r) => sum + r.remaining, 0);
+
+        $('paper-adjusted').textContent = money(adjusted);
+        $('paper-paid').textContent = dnOnlyPreview ? '—' : money(paid);
+        $('paper-remaining').textContent = money(remaining);
+        $('paper-method').textContent = dnOnlyPreview ? 'No payment collected' : state.method;
+
+        const noteRow = $('paper-note-row');
+        if (state.note.trim()) {
+          noteRow.hidden = false;
+          $('paper-note').textContent = state.note.trim();
+        } else {
+          noteRow.hidden = true;
+          $('paper-note').textContent = '';
+        }
+
+        let allocHtml = alloc.rows.map((r) => `
+          <div class="paper-row small">
+            <span>${r.id}${r.paid > 0 ? '' : ' · unpaid'}</span>
+            <span class="num">${money(r.paid)}</span>
+          </div>`).join('');
+        if (alloc.overpay > 0) {
+          allocHtml += `
+            <div class="paper-row small">
+              <span>Credit in favor</span>
+              <span class="num">${money(alloc.overpay)}</span>
+            </div>`;
+        }
+        $('paper-alloc-list').innerHTML = allocHtml;
+        $('paid-stamp').hidden = !state.receiptIssued;
+      }
+
+      function renderLedger() {
+        const committedRows = currentRows();
+        const alloc = state.receiptIssued ? allocate(state.amount, committedRows) : null;
+        let totalRemaining = 0;
+
+        $('ledger-list').innerHTML = committedRows.map((s, i) => {
+          const baseDue = state.committed ? s.due : SALES[i].baseDue;
+          let paid = 0;
+          let due = baseDue;
+          if (state.committed && alloc) {
+            paid = alloc.rows[i].paid;
+            due = alloc.rows[i].remaining;
+          }
+          totalRemaining += due;
+
+          let badge = `${SALES[i].unpaidPct}% unpaid`;
+          if (state.committed && alloc && due === 0 && baseDue > 0) badge = 'Paid';
+          else if (state.committed && alloc && paid > 0) badge = 'Partially paid';
+          else if (state.committed) badge = `${SALES[i].unpaidPct}% unpaid · updated`;
+
+          const metaParts = [SALES[i].date];
+          if (paid > 0) metaParts.push(`Paid ${money(paid)}`);
+          metaParts.push(`Due ${money(due)}`);
+          return `
+            <article class="ledger-item">
+              <div class="ledger-left">
+                <div class="sale-title">
+                  <span class="mono">${s.id}</span>
+                  <span class="badge">${badge}</span>
+                </div>
+                <div class="sale-meta">${metaParts.join(' · ')}</div>
+              </div>
+              <div class="ledger-amount${due === 0 ? ' is-zero' : ''}">${money(due)}</div>
+            </article>`;
+        }).join('');
+
+        $('ledger-count').textContent = totalRemaining === 0
+          ? 'No open balance'
+          : `2 open · ${money(totalRemaining)} due`;
+      }
+
+      function renderFlowOpen() {
+        $('flow').hidden = !state.flowOpen;
+      }
+
+      function updateStepper() {
+        const tabs = [$('step-tab-1'), $('step-tab-2')];
+        tabs.forEach((tab, idx) => {
+          const n = idx + 1;
+          const active = state.step === n;
+          tab.classList.toggle('active', active);
+          tab.setAttribute('aria-selected', String(active));
+          tab.tabIndex = active ? 0 : -1;
+          tab.classList.toggle('done', n === 1 && (state.step === 2 || state.committed));
+        });
+        $('step-panel-1').hidden = state.step !== 1;
+        $('step-panel-2').hidden = state.step !== 2;
+      }
+
+      function syncFormControls() {
+        const toggle = $('price-toggle');
+        toggle.checked = state.priceApplied;
+        toggle.disabled = state.committed;
+
+        const amountInput = $('pay-amount');
+        if (document.activeElement !== amountInput) amountInput.value = plainAmount(state.amount);
+        amountInput.disabled = state.receiptIssued;
+
+        const method = $('pay-method');
+        method.value = state.method;
+        method.disabled = state.receiptIssued;
+
+        const note = $('pay-note');
+        if (document.activeElement !== note) note.value = state.note;
+        note.disabled = state.receiptIssued;
+
+        $('btn-dn-only').disabled = state.committed || !state.priceApplied;
+        $('btn-confirm').disabled = state.receiptIssued;
+      }
+
+      function applyPreviewFormat() {
+        $('paper').dataset.format = state.previewFormat;
+        document.querySelectorAll('.seg-btn[data-format]').forEach((btn) => {
+          const active = btn.dataset.format === state.previewFormat;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+      }
+
+      function renderAll() {
+        const t = totals();
+        if (!state.amountEdited && !state.receiptIssued) state.amount = t.totalDue;
+        renderBalance();
+        renderBalanceSeg();
+        renderSaleCards();
+        renderFlowLabels();
+        renderAllocations();
+        renderReceipt();
+        renderLedger();
+        renderFlowOpen();
+        updateStepper();
+        syncFormControls();
+        applyPreviewFormat();
+      }
+
+      function setStatus(message, tone) {
+        const box = $('flow-status');
+        if (!message) {
+          box.hidden = true;
+          $('flow-status-text').textContent = '';
+          $('btn-undo').hidden = true;
+          return;
+        }
+        box.hidden = false;
+        box.dataset.tone = tone || 'info';
+        $('flow-status-text').textContent = message;
+        $('btn-undo').hidden = !(state.committed || state.receiptIssued);
+      }
+
+      function setStep(step, options) {
+        const opts = options || {};
+        state.step = step;
+        renderAll();
+        if (opts.focusTab) {
+          $(step === 1 ? 'step-tab-1' : 'step-tab-2').focus();
+          return;
+        }
+        if (opts.focusPanel === false) return;
+        const panel = step === 1 ? $('step-panel-1') : $('step-panel-2');
+        const first = panel.querySelector('input, select, textarea, button');
+        if (first) first.focus({ preventScroll: true });
+      }
+
+      function confirmReceipt() {
+        if (state.receiptIssued) return;
+        if (!(state.amount > 0)) {
+          setStatus('Enter a payment amount greater than $ 0.00 before issuing the receipt.', 'error');
+          $('pay-amount').focus();
+          return;
+        }
+        const rows = currentRows();
+        const alloc = allocate(state.amount, rows);
+        const remaining = alloc.rows.reduce((sum, r) => sum + r.remaining, 0);
+        const credit = alloc.overpay > 0 ? ` · ${money(alloc.overpay)} credit in favor` : '';
+
+        state.committed = true;
+        state.receiptIssued = true;
+        state.dnOnly = false;
+        state.step = 2;
+        setStatus(`Receipt PAY-0019 issued · ${money(state.amount)} received · remaining balance ${money(remaining)}${credit}.`, 'success');
+        renderAll();
+      }
+
+      function applyDnOnly() {
+        if (state.committed || !state.priceApplied) return;
+        state.committed = true;
+        state.dnOnly = true;
+        if (!state.amountEdited) state.amount = totals().totalDue;
+        setStatus('Debit note DN-0008 issued · +$ 7,500.00 applied to open sales. No payment collected.', 'success');
+        renderAll();
+      }
+
+      function resetDemo() {
+        state.priceApplied = true;
+        state.step = 1;
+        state.balanceView = 'owes';
+        state.amount = BASE_BALANCE + PRICE_DELTA;
+        state.amountEdited = false;
+        state.method = 'Cash → Main till';
+        state.note = '';
+        state.committed = false;
+        state.receiptIssued = false;
+        state.dnOnly = false;
+        state.flowOpen = true;
+        setStatus('', 'info');
+        renderAll();
+      }
+
+      function closeDrawer() {
+        state.drawerOpen = false;
+        $('sheet').hidden = true;
+        $('receipt-dock').hidden = true;
+        $('scrim').hidden = true;
+        $('reopen-btn').hidden = false;
+        $('backdrop').removeAttribute('inert');
+        $('backdrop').removeAttribute('aria-hidden');
+        $('reopen-btn').focus();
+      }
+
+      function openDrawer() {
+        state.drawerOpen = true;
+        $('sheet').hidden = false;
+        $('receipt-dock').hidden = false;
+        $('scrim').hidden = false;
+        $('reopen-btn').hidden = true;
+        $('backdrop').setAttribute('aria-hidden', 'true');
+        $('backdrop').setAttribute('inert', '');
+        $('sheet').focus({ preventScroll: true });
+      }
+
+      /* ---------- Events ---------- */
+      $('price-toggle').addEventListener('change', (e) => {
+        if (state.committed) {
+          e.target.checked = state.priceApplied;
+          return;
+        }
+        state.priceApplied = e.target.checked;
+        if (!state.amountEdited) state.amount = totals().totalDue;
+        renderAll();
+      });
+
+      $('btn-continue').addEventListener('click', () => setStep(2));
+      $('btn-back').addEventListener('click', () => setStep(1));
+      $('btn-dn-only').addEventListener('click', applyDnOnly);
+      $('btn-confirm').addEventListener('click', confirmReceipt);
+      $('btn-undo').addEventListener('click', resetDemo);
+
+      $('step-tab-1').addEventListener('click', () => setStep(1, { focusPanel: false }));
+      $('step-tab-2').addEventListener('click', () => setStep(2, { focusPanel: false }));
+      [$('step-tab-1'), $('step-tab-2')].forEach((tab) => {
+        tab.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            setStep(2, { focusPanel: false, focusTab: true });
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            setStep(1, { focusPanel: false, focusTab: true });
+          }
+        });
+      });
+
+      $('pay-amount').addEventListener('input', (e) => {
+        state.amountEdited = true;
+        state.amount = parseAmount(e.target.value);
+        if ($('flow-status').dataset.tone === 'error') setStatus('', 'info');
+        renderAllocations();
+        renderReceipt();
+      });
+      $('pay-amount').addEventListener('blur', (e) => {
+        e.target.value = plainAmount(state.amount);
+      });
+
+      $('pay-method').addEventListener('change', (e) => {
+        state.method = e.target.value;
+        renderReceipt();
+      });
+      $('pay-note').addEventListener('input', (e) => {
+        state.note = e.target.value;
+        renderReceipt();
+      });
+
+      document.querySelectorAll('[data-balance-state]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.balanceView = btn.dataset.balanceState;
+          renderBalance();
+          renderBalanceSeg();
+        });
+      });
+
+      document.querySelectorAll('.seg-btn[data-format]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.previewFormat = btn.dataset.format;
+          applyPreviewFormat();
+        });
+      });
+
+      $('close-flow').addEventListener('click', () => {
+        state.flowOpen = false;
+        renderAll();
+        $('btn-collect').focus();
+      });
+
+      $('btn-collect').addEventListener('click', () => {
+        state.flowOpen = true;
+        state.step = 1;
+        renderAll();
+        $('flow').scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest' });
+        $('step-tab-1').focus({ preventScroll: true });
+      });
+
+      $('btn-update-prices').addEventListener('click', () => {
+        state.flowOpen = true;
+        state.step = 1;
+        renderAll();
+        $('price-toggle').focus({ preventScroll: true });
+      });
+
+      $('close-drawer').addEventListener('click', closeDrawer);
+      $('reopen-btn').addEventListener('click', openDrawer);
+      $('scrim').addEventListener('click', closeDrawer);
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && state.drawerOpen) closeDrawer();
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
