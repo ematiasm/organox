@@ -20,6 +20,7 @@ mod credit_notes;
 mod customer_accounts;
 mod customers;
 mod db_invariants;
+mod debit_notes_pricing;
 mod deploy;
 mod e2e_workflow;
 mod expense_categories;

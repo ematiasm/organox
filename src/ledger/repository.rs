@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use super::model::{
     AccountLock, IdempotentEntry, JournalEntrySource, JournalEntryType, JournalLineKind,
-    LedgerAccountKind, NewAllocation, NewJournalEntry, NewJournalLine, NewReversal, PartyBalance,
-    PostedEntry, PostingSide, ReversalError, ReversalOutcome, TrialBalanceAccountRow,
+    LedgerAccountKind, NewAllocation, NewJournalEntry, NewJournalLine, NewReversal, OpenChargeLine,
+    PartyBalance, PostedEntry, PostingSide, ReversalError, ReversalOutcome, TrialBalanceAccountRow,
     TrialBalanceReport,
 };
 use crate::accounts::UnappliedEntry;
@@ -69,43 +69,47 @@ pub async fn post_entry(
         sale_id,
         purchase_id,
         credit_note_id,
+        debit_note_id,
         purchase_return_id,
         expense_id,
         payroll_settlement_id,
     ) = match entry.source {
-        JournalEntrySource::None => (None, None, None, None, None, None),
-        JournalEntrySource::Sale(id) => (Some(id), None, None, None, None, None),
-        JournalEntrySource::Purchase(id) => (None, Some(id), None, None, None, None),
-        JournalEntrySource::CreditNote(id) => (None, None, Some(id), None, None, None),
-        JournalEntrySource::PurchaseReturn(id) => (None, None, None, Some(id), None, None),
-        JournalEntrySource::Expense(id) => (None, None, None, None, Some(id), None),
-        JournalEntrySource::PayrollSettlement(id) => (None, None, None, None, None, Some(id)),
+        JournalEntrySource::None => (None, None, None, None, None, None, None),
+        JournalEntrySource::Sale(id) => (Some(id), None, None, None, None, None, None),
+        JournalEntrySource::Purchase(id) => (None, Some(id), None, None, None, None, None),
+        JournalEntrySource::CreditNote(id) => (None, None, Some(id), None, None, None, None),
+        JournalEntrySource::DebitNote(id) => (None, None, None, Some(id), None, None, None),
+        JournalEntrySource::PurchaseReturn(id) => (None, None, None, None, Some(id), None, None),
+        JournalEntrySource::Expense(id) => (None, None, None, None, None, Some(id), None),
+        JournalEntrySource::PayrollSettlement(id) => (None, None, None, None, None, None, Some(id)),
     };
 
-    let header = sqlx::query!(
+    let header: (i64, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         r#"
         INSERT INTO journal_entries
-            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id, expense_id,
-             payroll_settlement_id, reverses_entry_id, idempotency_scope, idempotency_key,
-             idempotency_hash, note, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            (id, entry_type, sale_id, purchase_id, credit_note_id, purchase_return_id,
+             debit_note_id, expense_id, payroll_settlement_id, reverses_entry_id,
+             idempotency_scope, idempotency_key, idempotency_hash, note, created_by)
+        VALUES ($1, $2::journal_entry_type, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                $14, $15)
         RETURNING seq, posted_at
         "#,
-        entry.id,
-        entry.entry_type as JournalEntryType,
-        sale_id,
-        purchase_id,
-        credit_note_id,
-        purchase_return_id,
-        expense_id,
-        payroll_settlement_id,
-        entry.reverses_entry_id,
-        entry.idempotency_scope,
-        entry.idempotency_key,
-        entry.idempotency_hash,
-        entry.note,
-        entry.created_by,
     )
+    .bind(entry.id)
+    .bind(entry.entry_type.as_str())
+    .bind(sale_id)
+    .bind(purchase_id)
+    .bind(credit_note_id)
+    .bind(purchase_return_id)
+    .bind(debit_note_id)
+    .bind(expense_id)
+    .bind(payroll_settlement_id)
+    .bind(entry.reverses_entry_id)
+    .bind(entry.idempotency_scope)
+    .bind(entry.idempotency_key)
+    .bind(entry.idempotency_hash)
+    .bind(entry.note)
+    .bind(entry.created_by)
     .fetch_one(&mut *conn)
     .await?;
 
@@ -134,8 +138,8 @@ pub async fn post_entry(
 
     Ok(PostedEntry {
         id: entry.id,
-        seq: header.seq,
-        posted_at: header.posted_at,
+        seq: header.0,
+        posted_at: header.1,
     })
 }
 
@@ -574,6 +578,60 @@ where
     .await?;
 
     Ok(row.map(|r| (r.id, r.charged, r.allocated)))
+}
+
+/// Open `charge` lines for a sale's customer AR account, including the
+/// original sale charge and every active linked debit-note charge, ordered
+/// deterministically by `(je.seq ASC, jl.line_no ASC)`.
+pub async fn open_charge_lines_for_sale<'e, E>(
+    executor: E,
+    sale_id: Uuid,
+) -> Result<Vec<OpenChargeLine>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    sqlx::query_as::<_, OpenChargeLine>(
+        r#"
+        SELECT jl.id AS line_id,
+               je.id AS entry_id,
+               je.entry_type AS entry_type,
+               je.debit_note_id AS debit_note_id,
+               (jl.debit + jl.credit)::numeric(14,2) AS charged,
+               COALESCE(a.allocated, 0)::numeric(14,2) AS allocated,
+               ((jl.debit + jl.credit) - COALESCE(a.allocated, 0))::numeric(14,2) AS outstanding,
+               je.seq AS seq,
+               jl.line_no AS line_no
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        LEFT JOIN debit_notes dn ON dn.id = je.debit_note_id
+        LEFT JOIN LATERAL (
+            SELECT SUM(la.amount) AS allocated
+            FROM ledger_allocations la
+            JOIN journal_lines src ON src.id = la.source_line_id
+            WHERE la.target_line_id = jl.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = src.entry_id
+              )
+        ) a ON TRUE
+        WHERE jl.line_kind = 'charge'
+          AND (
+              (je.entry_type = 'sale_completion' AND je.sale_id = $1)
+              OR (je.entry_type = 'debit_note' AND dn.sale_id = $1)
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
+          AND (jl.debit + jl.credit) - COALESCE(a.allocated, 0) > 0
+        ORDER BY je.seq ASC, jl.line_no ASC
+        "#,
+    )
+    .bind(sale_id)
+    .fetch_all(executor)
+    .await
 }
 
 /// Look up the `charge` line for a completed purchase on an AP account,

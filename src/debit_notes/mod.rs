@@ -1,0 +1,6 @@
+//! Debit notes: append-only price updates for unpaid customer sales.
+//!
+//! The pricing module owns the pure proportional revaluation math and the
+//! read-only preview loaders backed by the live ledger and catalog.
+
+pub mod pricing;
