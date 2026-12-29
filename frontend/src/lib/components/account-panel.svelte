@@ -651,6 +651,12 @@
 		methods.find((m) => m.id === refundPaymentMethodId) ?? null
 	);
 	const amountCents = $derived(amount.trim() === '' ? null : parseCents(amount));
+	const amountError = $derived.by(() => {
+		if (amount.trim() === '') return null;
+		if (amountCents === null) return t('validation.decimal', { decimals: 2 });
+		if (amountCents <= 0n) return t('account.amountPositive');
+		return null;
+	});
 	const refundAmountCents = $derived(refundAmount.trim() === '' ? null : parseCents(refundAmount));
 	const refundableCents = $derived(
 		account ? maxRefundableCents(account.balance, account.available_credit) : 0n
@@ -761,9 +767,14 @@
 		for (const remaining of openById.values()) {
 			openAfterManual += remaining;
 		}
-		const overflow = amountCents !== null && !invalid && total > amountCents ? total - amountCents : 0n;
+		const overflow =
+			amountCents !== null && amountCents > 0n && !invalid && total > amountCents
+				? total - amountCents
+				: 0n;
 		const remainder =
-			amountCents !== null && !invalid && amountCents > total ? amountCents - total : 0n;
+			amountCents !== null && amountCents > 0n && !invalid && amountCents > total
+				? amountCents - total
+				: 0n;
 		const autoFifo = remainder < openAfterManual ? remainder : openAfterManual;
 		const creditSurplus = remainder > openAfterManual ? remainder - openAfterManual : 0n;
 		return { total, invalid, overflow, autoFifo, creditSurplus };
@@ -1037,7 +1048,7 @@
 	async function submitPrimary(event: SubmitEvent) {
 		event.preventDefault();
 		if (hasPriceUpdateFlow && collectionStep === 1) return;
-		if (submitting || !selectedMethod || !amount.trim()) return;
+		if (submitting || !selectedMethod || amountCents === null || amountCents <= 0n) return;
 
 		primaryError = null;
 		lastOutcome = null;
@@ -1788,6 +1799,9 @@
 							disabled={submitting}
 							class="tabular-nums"
 						/>
+						{#if amountError}
+							<p class="text-xs text-destructive" role="alert">{amountError}</p>
+						{/if}
 					</div>
 				</div>
 
@@ -1907,7 +1921,7 @@
 									})}
 								{/if}
 							</span>
-							{#if amountCents !== null && !allocationSummary.invalid}
+							{#if amountCents !== null && amountCents > 0n && !allocationSummary.invalid}
 								{#if allocationSummary.overflow > 0n}
 									<span class="text-destructive">
 										{t('account.exceedsAmount', {
@@ -1954,7 +1968,7 @@
 						<Button
 							type="submit"
 							size="sm"
-							disabled={submitting || !selectedMethod || !amount.trim()}
+							disabled={submitting || !selectedMethod || amountCents === null || amountCents <= 0n}
 						>
 							{submitting
 								? t('account.recording')

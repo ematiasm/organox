@@ -1236,7 +1236,7 @@ export const es = {
 		fillExactTotal: 'Completar el total exacto ({total})',
 		splitPayment: '+ Dividir el pago',
 		zeroTotal:
-			'El total es 0.00: esta compra se completa sin registrar movimientos de billetera.',
+			'El total es {amount}: esta compra se completa sin registrar movimientos de billetera.',
 		coveredByAccount: 'Cubierto por la cuenta del proveedor: no hace falta pagar en billetera.',
 		selectPaymentMethod: 'Elige un método de pago…',
 		paymentMethod: 'Método de pago',
@@ -1495,6 +1495,7 @@ export const es = {
 		allocated: 'Asignado: {amount}',
 		autoOldestFirst: 'Automático, más antiguo primero: {amount}',
 		exceedsAmount: 'Supera el monto en {amount}',
+		amountPositive: 'El monto debe ser mayor a cero.',
 		availableCreditLine: 'Crédito disponible: {amount}',
 		remainingAutoAllocated: 'El resto se asigna automáticamente, más antiguo primero',
 		runningBalance: 'Saldo {amount}',

@@ -1000,7 +1000,7 @@
 				</div>
 				<div class="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
 					<span class="truncate text-[0.74rem]">
-						{draftShortDate}{#if draft.due_date} · {t('purchases.dueOn', {
+						{draftShortDate}{#if draft.due_date}{' · '}{t('purchases.dueOn', {
 								date: formatIsoDate(draft.due_date, currentLocale(), { includeYear: false })
 							})}{/if} · {tp('common.itemCount', draft.item_count)}
 					</span>
@@ -1141,7 +1141,7 @@
 								<div class="mt-1.5 grid gap-1 border-t border-border/60 pt-1.5">
 									<div class="flex items-center justify-between gap-2">
 										<span class="text-[0.72rem] text-muted-foreground">
-											{formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
+											{formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date}{' · '}{t('purchases.dueOn', {
 												date: formatIsoDate(purchase.due_date, currentLocale(), { includeYear: false })
 											})}{/if}
 										</span>
@@ -1738,7 +1738,7 @@
 					{:else if !draft.supplier_id || !selectedSupplier || totalCents === 0n}
 						<p class="text-xs text-muted-foreground">
 							{totalCents === 0n
-								? t('purchases.zeroTotal')
+								? t('purchases.zeroTotal', { amount: formatMoney(0n) })
 								: t('purchases.selectSupplierToUseAccount')}
 						</p>
 					{:else}
@@ -1823,7 +1823,9 @@
 					</div>
 
 					{#if totalCents === 0n}
-						<p class="text-xs text-muted-foreground">{t('purchases.zeroTotal')}</p>
+						<p class="text-xs text-muted-foreground">
+							{t('purchases.zeroTotal', { amount: formatMoney(0n) })}
+						</p>
 					{:else}
 						<div class="grid gap-2">
 							{#each paymentRows as row (row.key)}
@@ -2025,10 +2027,9 @@
 							</Badge>
 						</div>
 						<SheetDescription class="text-xs text-muted-foreground">
-							{formatIsoDate(inspected.purchase_date, currentLocale())}{#if inspected.due_date}
-								· {t('purchases.dueOn', {
-									date: formatIsoDate(inspected.due_date, currentLocale())
-								})}{/if}
+							{formatIsoDate(inspected.purchase_date, currentLocale())}{#if inspected.due_date}{' · '}{t('purchases.dueOn', {
+								date: formatIsoDate(inspected.due_date, currentLocale())
+							})}{/if}
 						</SheetDescription>
 					</div>
 					<div class="flex-none text-right">

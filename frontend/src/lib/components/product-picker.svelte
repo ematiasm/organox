@@ -18,7 +18,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { createCatalogSearch } from '$lib/catalog-search.svelte.ts';
-	import { t, tp } from '$lib/i18n/index.svelte.ts';
+	import { formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { moveHighlight } from '$lib/picker.ts';
 	import { posRows, type PosRow } from '$lib/pos.ts';
 
@@ -79,9 +79,9 @@
 	 * filled, so a product with no stock must stay selectable. */
 	function stockLabel(product: Product): string {
 		if (product.stock === null || product.stock === undefined) return t('common.none');
-		return Number(product.stock) > 0
-			? tp('common.unitCount', Number(product.stock))
-			: t('pos.outOfStockBadge');
+		if (Number(product.stock) <= 0) return t('pos.outOfStockBadge');
+		const quantity = formatNumber(Number(product.stock), { maximumFractionDigits: 3 });
+		return `${quantity} ${product.unit.code}`;
 	}
 
 	function pick(product: Product) {
