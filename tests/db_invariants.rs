@@ -7157,6 +7157,52 @@ async fn seed_debit_note_with_item(
     (note_id, item_id)
 }
 
+async fn seed_receipt_payment_line(
+    pool: &PgPool,
+    actor: Uuid,
+    ar_account: Uuid,
+    wallet_account: Uuid,
+    method_id: Uuid,
+    amount: Decimal,
+) -> Uuid {
+    let entry_id = Uuid::now_v7();
+    let cash_line_id = Uuid::now_v7();
+    let payment_line_id = Uuid::now_v7();
+    let mut tx = pool.begin().await.expect("begin receipt line seed");
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)\n         VALUES ($1, 'receipt', $2)",
+    )
+    .bind(entry_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert receipt entry");
+    sqlx::query(
+        "INSERT INTO journal_lines\n            (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id)\n         VALUES ($1, $2, 1, $3, 'cash_leg', $5, 0.00, $4)",
+    )
+    .bind(cash_line_id)
+    .bind(entry_id)
+    .bind(wallet_account)
+    .bind(method_id)
+    .bind(amount)
+    .execute(&mut *tx)
+    .await
+    .expect("insert receipt cash line");
+    sqlx::query(
+        "INSERT INTO journal_lines\n            (id, entry_id, line_no, account_id, line_kind, debit, credit, counterpart_line_id)\n         VALUES ($1, $2, 2, $3, 'payment', 0.00, $5, $4)",
+    )
+    .bind(payment_line_id)
+    .bind(entry_id)
+    .bind(ar_account)
+    .bind(cash_line_id)
+    .bind(amount)
+    .execute(&mut *tx)
+    .await
+    .expect("insert receipt payment line");
+    tx.commit().await.expect("commit receipt lines");
+    payment_line_id
+}
+
 async fn seed_debit_note_entry(
     pool: &PgPool,
     actor: Uuid,
@@ -7403,6 +7449,94 @@ async fn debit_notes_and_items_are_append_only(pool: PgPool) {
             .execute(&pool)
             .await
             .expect_err("debit_note_items must be append-only");
+        assert!(
+            err.to_string().contains("append-only"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn receipt_emitted_debit_notes_is_append_only_and_validates_receipt_lines(pool: PgPool) {
+    let actor = seed_actor(&pool, "receipt-bridge-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer_a, ar_a) = seed_customer_with_account(&pool, "Alice").await;
+    let (_customer_b, ar_b) = seed_customer_with_account(&pool, "Bob").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer_a,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (_, charge_line) = seed_sale_completion_entry(&pool, actor, sale, ar_a, dec!(100.00)).await;
+    let (debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer_a,
+        dec!(20.00),
+    )
+    .await;
+    let (_wallet_id, wallet_account, method_id) =
+        seed_wallet_and_method_with_account(&pool, "Cash", "Cash Method").await;
+    let receipt_line_a =
+        seed_receipt_payment_line(&pool, actor, ar_a, wallet_account, method_id, dec!(100.00))
+            .await;
+    let receipt_line_b =
+        seed_receipt_payment_line(&pool, actor, ar_b, wallet_account, method_id, dec!(100.00))
+            .await;
+
+    let err = sqlx::query(
+        "INSERT INTO receipt_emitted_debit_notes (receipt_line_id, debit_note_id) VALUES ($1, $2)",
+    )
+    .bind(charge_line)
+    .bind(debit_note)
+    .execute(&pool)
+    .await
+    .expect_err("non-payment line must be rejected");
+    assert!(
+        err.to_string().contains("payment"),
+        "unexpected error: {err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO receipt_emitted_debit_notes (receipt_line_id, debit_note_id) VALUES ($1, $2)",
+    )
+    .bind(receipt_line_b)
+    .bind(debit_note)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched customer payment line must be rejected");
+    assert!(
+        err.to_string().contains("customer does not match"),
+        "unexpected error: {err}"
+    );
+
+    sqlx::query(
+        "INSERT INTO receipt_emitted_debit_notes (receipt_line_id, debit_note_id) VALUES ($1, $2)",
+    )
+    .bind(receipt_line_a)
+    .bind(debit_note)
+    .execute(&pool)
+    .await
+    .expect("matching customer payment line must be accepted");
+
+    for sql in [
+        "UPDATE receipt_emitted_debit_notes SET created_at = now()\n         WHERE receipt_line_id = $1 AND debit_note_id = $2",
+        "DELETE FROM receipt_emitted_debit_notes\n         WHERE receipt_line_id = $1 AND debit_note_id = $2",
+    ] {
+        let err = sqlx::query(sql)
+            .bind(receipt_line_a)
+            .bind(debit_note)
+            .execute(&pool)
+            .await
+            .expect_err("receipt_emitted_debit_notes must be append-only");
         assert!(
             err.to_string().contains("append-only"),
             "unexpected error: {err}"

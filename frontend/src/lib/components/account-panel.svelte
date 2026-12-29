@@ -820,8 +820,7 @@
 
 	function isPartiallyPaid(doc: OpenDocument): boolean {
 		const allocated = parseCents(doc.allocated) ?? 0n;
-		const cancelled = parseCents(doc.cancelled) ?? 0n;
-		return allocated > 0n || cancelled > 0n;
+		return allocated > 0n;
 	}
 
 	function isNonZero(value: string): boolean {

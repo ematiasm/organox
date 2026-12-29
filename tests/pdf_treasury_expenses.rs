@@ -2034,3 +2034,212 @@ async fn customer_receipt_pdf_shows_debit_note_allocations_and_price_breakdown(p
         }
     }
 }
+
+#[sqlx::test]
+async fn partial_receipt_pdf_shows_emitted_debit_note_price_breakdown(pool: PgPool) {
+    let (owner_id, password) =
+        seed_user_with_password(&pool, "partial_receipt_dn_pdf_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "partial_receipt_dn_pdf_owner", &password).await;
+    let customer_id =
+        seed_customer(&pool, CUSTOMER_NAME, CUSTOMER_TAX_ID, Some(dec!(50000.00))).await;
+    let product_id = catalog::create_product(
+        &pool,
+        CreateProductInput {
+            kind: ProductKind::Product,
+            sku: Some("BAG-PARTIAL-PDF".to_string()),
+            barcode: None,
+            name: "Bags Partial PDF".to_string(),
+            description: None,
+            cost: None,
+            price: Some(dec!(125.00)),
+            markup_percent: None,
+            min_stock: None,
+            max_stock: None,
+        },
+    )
+    .await
+    .expect("create product");
+    catalog::record_movement(
+        &pool,
+        RecordMovementInput {
+            product_id,
+            reason: MovementReason::Purchase,
+            quantity: dec!(20),
+            unit_cost: None,
+            note: None,
+            actor_id: owner_id,
+        },
+    )
+    .await
+    .expect("record stock");
+    let method_id =
+        seed_wallet_and_method(&pool, "Partial Receipt Wallet", "Partial Receipt Method").await;
+
+    let (sale_id, _) = sales::open_draft(&pool, owner_id).await.expect("open sale");
+    sales::set_customer(&pool, sale_id, Some(customer_id))
+        .await
+        .expect("set customer");
+    sales::add_item(&pool, sale_id, product_id, dec!(2))
+        .await
+        .expect("add item");
+    sales::complete_with_on_account(&pool, sale_id, owner_id, &[], dec!(250.00))
+        .await
+        .expect("complete sale on account");
+    let sale_doc_number: i64 = sqlx::query_scalar("SELECT doc_number FROM sales WHERE id = $1")
+        .bind(sale_id)
+        .fetch_one(&pool)
+        .await
+        .expect("sale doc number");
+
+    sqlx::query("UPDATE products SET price = $2 WHERE id = $1")
+        .bind(product_id)
+        .bind(dec!(147.50))
+        .execute(&pool)
+        .await
+        .expect("update product price");
+
+    let (status, _, _) = send_raw(
+        &pool,
+        "PATCH",
+        "/api/v1/settings",
+        Some(&cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "immediately",
+            "unpaid_sale_price_update_direction": "up_only",
+            "unpaid_sale_price_update_allow_waive": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "configure price updates");
+
+    let (status, _, bytes) = send_raw(
+        &pool,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method_id,
+            "amount": "100.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "collect partial receipt with emitted debit note"
+    );
+    let receipt = parse_json(&bytes);
+    assert_eq!(receipt["balance"], "195.00");
+    let receipt_id = receipt["receipt_id"].as_str().expect("receipt id");
+    let payment_doc_number = receipt["doc_number"].as_i64().expect("payment doc number");
+    let dn_doc_number = receipt["emitted_debit_notes"][0]["doc_number"]
+        .as_i64()
+        .expect("debit note doc number");
+    let uri = format!("/api/v1/customers/{customer_id}/receipts/{receipt_id}/pdf");
+
+    let cases = [
+        (
+            "A4 en",
+            "",
+            "inline",
+            "PAY-",
+            "Customer receipt",
+            "S-",
+            "DN-",
+            "Price updates breakdown",
+            "Unpaid share: 100% — Total: 45.00",
+            "2 unit",
+            "125.00 → 147.50",
+            "Delta: 45.00",
+        ),
+        (
+            "ticket80 en",
+            "?format=ticket80",
+            "inline",
+            "PAY-",
+            "Customer receipt",
+            "S-",
+            "DN-",
+            "Price updates breakdown",
+            "Unpaid share: 100% — Total: 45.00",
+            "2 unit",
+            "125.00 → 147.50",
+            "Delta: 45.00",
+        ),
+        (
+            "A4 es",
+            "?lang=es",
+            "inline",
+            "PAG-",
+            "Cobro a cliente",
+            "V-",
+            "ND-",
+            "Detalle de actualizaciones de precio",
+            "Parte impaga: 100% — Total: 45,00",
+            "2 unit",
+            "125,00 → 147,50",
+            "Diferencia: 45,00",
+        ),
+        (
+            "ticket80 es",
+            "?lang=es&format=ticket80&disposition=attachment",
+            "attachment",
+            "PAG-",
+            "Cobro a cliente",
+            "V-",
+            "ND-",
+            "Detalle de actualizaciones de precio",
+            "Parte impaga: 100% — Total: 45,00",
+            "2 unit",
+            "125,00 → 147,50",
+            "Diferencia: 45,00",
+        ),
+    ];
+
+    for (
+        label,
+        query,
+        disposition,
+        payment_prefix,
+        title,
+        sale_prefix,
+        dn_prefix,
+        breakdown_title,
+        unpaid_line,
+        quantity_line,
+        price_line,
+        delta_line,
+    ) in cases
+    {
+        let (status, headers, bytes) =
+            send_raw(&pool, "GET", &format!("{uri}{query}"), Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK, "{label} receipt PDF");
+        assert_pdf_contract(
+            &headers,
+            disposition,
+            &format!("{payment_prefix}{payment_doc_number}.pdf"),
+        );
+        assert!(bytes.starts_with(b"%PDF-"), "{label} must return a PDF");
+        if let Some(text) = extract_pdf_text_if_available(&bytes) {
+            let expected = [
+                title.to_string(),
+                format!("{sale_prefix}{sale_doc_number}"),
+                format!("{dn_prefix}{dn_doc_number} ({sale_prefix}{sale_doc_number})"),
+                breakdown_title.to_string(),
+                unpaid_line.to_string(),
+                "Bags Partial PDF".to_string(),
+                quantity_line.to_string(),
+                price_line.to_string(),
+                delta_line.to_string(),
+            ];
+            for expected in &expected {
+                assert!(
+                    text.contains(expected.as_str()),
+                    "{label} receipt PDF must contain {expected:?}; got:\n{text}"
+                );
+            }
+        }
+    }
+}

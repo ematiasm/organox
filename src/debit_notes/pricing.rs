@@ -104,6 +104,13 @@ pub struct CustomerPriceUpdatePreview {
     pub sales: Vec<SalePriceUpdatePreview>,
 }
 
+struct EffectiveItem<'a> {
+    input: &'a SalePricingItemInput,
+    new_unit_price: Decimal,
+    base_line: Decimal,
+    now_line: Decimal,
+}
+
 struct ChangedItem<'a> {
     input: &'a SalePricingItemInput,
     new_unit_price: Decimal,
@@ -156,7 +163,7 @@ pub fn compute_sale_price_update(
         }
     }
 
-    let mut effective_items: Vec<(&SalePricingItemInput, Decimal)> = Vec::new();
+    let mut effective_items: Vec<EffectiveItem<'_>> = Vec::new();
     let mut v_base = Decimal::ZERO;
     let mut v_now = Decimal::ZERO;
     for item in &input.items {
@@ -169,11 +176,16 @@ pub fn compute_sale_price_update(
             }
             UnpaidSalePriceUpdateDirection::Both => item.current_catalog_price.max(Decimal::ZERO),
         };
-        let base_line = item.net_quantity.checked_mul(item.baseline_unit_price)?;
-        let now_line = item.net_quantity.checked_mul(new_unit_price)?;
+        let base_line = round_money(item.net_quantity.checked_mul(item.baseline_unit_price)?);
+        let now_line = round_money(item.net_quantity.checked_mul(new_unit_price)?);
         v_base = v_base.checked_add(base_line)?;
         v_now = v_now.checked_add(now_line)?;
-        effective_items.push((item, new_unit_price));
+        effective_items.push(EffectiveItem {
+            input: item,
+            new_unit_price,
+            base_line,
+            now_line,
+        });
     }
     if effective_items.is_empty() || v_base <= Decimal::ZERO {
         return None;
@@ -201,16 +213,15 @@ pub fn compute_sale_price_update(
     }
 
     let mut changed: Vec<ChangedItem<'_>> = Vec::new();
-    for (item, new_unit_price) in effective_items {
-        let price_delta = new_unit_price.checked_sub(item.baseline_unit_price)?;
-        let weight = item.net_quantity.checked_mul(price_delta)?;
+    for item in effective_items {
+        let weight = item.now_line.checked_sub(item.base_line)?;
         if weight.is_zero() {
             continue;
         }
-        let floor = -item.prior_line_effective_subtotal.max(Decimal::ZERO);
+        let floor = -item.input.prior_line_effective_subtotal.max(Decimal::ZERO);
         changed.push(ChangedItem {
-            input: item,
-            new_unit_price,
+            input: item.input,
+            new_unit_price: item.new_unit_price,
             weight,
             floor,
             delta: Decimal::ZERO,
@@ -950,6 +961,43 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn fractional_quantity_rounds_each_line_before_computing_delta() {
+        let preview = compute_sale_price_update(
+            &sale(
+                vec![item(10, dec!(1.5), dec!(33.33), dec!(33.34), dec!(50.00))],
+                dec!(50.00),
+            ),
+            &immediate(UnpaidSalePriceUpdateDirection::UpOnly),
+            today(),
+        )
+        .expect("eligible preview");
+
+        assert_eq!(preview.baseline_basket_total, dec!(50.00));
+        assert_eq!(preview.new_basket_total, dec!(50.01));
+        assert_eq!(preview.total_delta, dec!(0.01));
+        assert_eq!(preview.items.len(), 1);
+        assert_eq!(preview.items[0].delta_amount, dec!(0.01));
+        assert_eq!(
+            preview.open_outstanding.checked_add(preview.total_delta),
+            Some(dec!(50.01))
+        );
+    }
+
+    #[test]
+    fn unchanged_rounded_line_emits_no_phantom_debit_note() {
+        let preview = compute_sale_price_update(
+            &sale(
+                vec![item(10, dec!(0.5), dec!(33.33), dec!(33.34), dec!(16.67))],
+                dec!(16.67),
+            ),
+            &immediate(UnpaidSalePriceUpdateDirection::UpOnly),
+            today(),
+        );
+
+        assert_eq!(preview, None);
     }
 
     #[test]

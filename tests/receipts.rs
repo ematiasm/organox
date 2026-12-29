@@ -2376,3 +2376,84 @@ async fn receipt_detail_shows_debit_note_allocations_and_price_adjustments(pool:
     assert_eq!(open[0]["charged"], "240.00");
     assert_eq!(open[0]["outstanding"], "240.00");
 }
+
+#[sqlx::test]
+async fn partial_receipt_detail_shows_emitted_debit_note_price_adjustments(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Partial DN").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-PART-DN", dec!(125.00)).await;
+    let sale = seed_priced_sale(&pool, customer, product, dec!(2), dec!(125.00), 0).await;
+    set_product_price(&pool, product, dec!(147.50)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let (status, receipt) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "100.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "partial receipt: {receipt}");
+    assert_eq!(receipt["balance"], "195.00");
+    assert_eq!(receipt["allocations"][0]["sale_id"], sale.to_string());
+    assert_eq!(receipt["allocations"][0]["outstanding"], "195.00");
+    let dn_id = receipt["emitted_debit_notes"][0]["id"]
+        .as_str()
+        .expect("emitted debit note id")
+        .to_string();
+    assert_eq!(receipt["emitted_debit_notes"][0]["total"], "45.00");
+    assert_eq!(receipt["emitted_debit_notes"][0]["doc_number"], 1);
+    let receipt_id = receipt["receipt_id"].as_str().unwrap();
+
+    let (status, detail) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "detail: {detail}");
+
+    let allocations = detail["allocations"].as_array().unwrap();
+    assert_eq!(
+        allocations.len(),
+        1,
+        "only the sale charge was allocated: {detail}"
+    );
+    assert!(allocations[0]["debit_note_id"].is_null());
+    assert_eq!(allocations[0]["sale_id"], sale.to_string());
+    assert_eq!(allocations[0]["amount"], "100.00");
+
+    let adjustments = detail["price_adjustments"].as_array().unwrap();
+    assert_eq!(
+        adjustments.len(),
+        1,
+        "emitted DN bridge must be loaded: {detail}"
+    );
+    let adj = &adjustments[0];
+    assert_eq!(adj["id"], dn_id);
+    assert_eq!(adj["doc_number"], 1);
+    assert_eq!(adj["sale_id"], sale.to_string());
+    assert!(adj["sale_doc_number"].is_i64());
+    assert_eq!(adj["unpaid_ratio"], "1.000000");
+    assert_eq!(adj["total"], "45.00");
+    let items = adj["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["product_name"], "Bags");
+    assert_eq!(items[0]["sku"], "BAG-PART-DN");
+    assert_eq!(items[0]["unit_code"], "unit");
+    assert_eq!(items[0]["net_quantity"], "2");
+    assert_eq!(items[0]["previous_unit_price"], "125.00");
+    assert_eq!(items[0]["new_unit_price"], "147.50");
+    assert_eq!(items[0]["delta_amount"], "45.00");
+}

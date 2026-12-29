@@ -851,18 +851,28 @@ pub async fn find_receipt_detail_in(
                dn.total
         FROM debit_notes dn
         JOIN sales s ON s.id = dn.sale_id
-        WHERE EXISTS (
-            SELECT 1
-            FROM journal_entries je
-            JOIN journal_lines jl ON jl.entry_id = je.id AND jl.line_kind = 'charge'
-            JOIN ledger_allocations a ON a.target_line_id = jl.id
-            WHERE je.debit_note_id = dn.id
-              AND a.source_line_id = $1
-        )
+        WHERE dn.customer_id = $2
+          AND (
+              EXISTS (
+                  SELECT 1
+                  FROM journal_entries je
+                  JOIN journal_lines jl ON jl.entry_id = je.id AND jl.line_kind = 'charge'
+                  JOIN ledger_allocations a ON a.target_line_id = jl.id
+                  WHERE je.debit_note_id = dn.id
+                    AND a.source_line_id = $1
+              )
+              OR EXISTS (
+                  SELECT 1
+                  FROM receipt_emitted_debit_notes redn
+                  WHERE redn.debit_note_id = dn.id
+                    AND redn.receipt_line_id = $1
+              )
+          )
         ORDER BY dn.doc_number ASC
         "#,
     )
     .bind(receipt_id)
+    .bind(customer_id)
     .fetch_all(&mut *conn)
     .await?;
 

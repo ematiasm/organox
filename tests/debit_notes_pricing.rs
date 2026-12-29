@@ -873,3 +873,96 @@ async fn decrease_debit_note_allocates_price_credit_and_reversal_restores_open_c
     let sale = reopened.sales.first().expect("sale after reversal");
     assert_eq!(sale.total_delta, dec!(-40.00));
 }
+
+#[sqlx::test]
+async fn fractional_quantity_rounds_line_subtotals_consistently_in_preview(pool: PgPool) {
+    let (actor, pw) = seed_owner(&pool).await;
+    let product = seed_product(&pool, actor, "Bulk", dec!(33.33)).await;
+    sqlx::query("UPDATE products SET unit_id = (SELECT id FROM product_units WHERE code = 'kg') WHERE id = $1")
+        .bind(product)
+        .execute(&pool)
+        .await
+        .expect("set product unit to kg");
+    let router = app(pool.clone());
+    let cookie = login(&router, "owner", &pw).await;
+    let customer = create_customer(&router, &cookie, "Fractional Quantity").await;
+    complete_sale(
+        &router,
+        &cookie,
+        customer,
+        product,
+        "1.5",
+        json!([]),
+        "50.00",
+    )
+    .await;
+    set_price(&pool, product, dec!(33.34)).await;
+
+    let (status, settings) = send(
+        &router,
+        "PATCH",
+        "/api/v1/settings",
+        Some(&cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "immediately",
+            "unpaid_sale_price_update_direction": "up_only",
+            "unpaid_sale_price_update_allow_waive": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enable price updates: {settings}");
+
+    let (status, account) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "account preview: {account}");
+    let pending = account["pending_price_updates"].as_array().unwrap();
+    assert_eq!(pending.len(), 1, "one eligible preview: {account}");
+    let sale = &pending[0];
+    assert_eq!(sale["open_outstanding"], "50.00");
+    assert_eq!(sale["baseline_basket_total"], "50.00");
+    assert_eq!(sale["new_basket_total"], "50.01");
+    assert_eq!(sale["delta_total"], "0.01");
+    assert_eq!(sale["updated_outstanding"], "50.01");
+    assert_eq!(sale["items"][0]["delta_amount"], "0.01");
+}
+
+#[sqlx::test]
+async fn fractional_quantity_unchanged_rounded_line_has_no_preview(pool: PgPool) {
+    let (actor, pw) = seed_owner(&pool).await;
+    let product = seed_product(&pool, actor, "Half Unit", dec!(33.33)).await;
+    sqlx::query("UPDATE products SET unit_id = (SELECT id FROM product_units WHERE code = 'kg') WHERE id = $1")
+        .bind(product)
+        .execute(&pool)
+        .await
+        .expect("set product unit to kg");
+    let router = app(pool.clone());
+    let cookie = login(&router, "owner", &pw).await;
+    let customer = create_customer(&router, &cookie, "Unchanged Rounded Line").await;
+    complete_sale(
+        &router,
+        &cookie,
+        customer,
+        product,
+        "0.5",
+        json!([]),
+        "16.67",
+    )
+    .await;
+    set_price(&pool, product, dec!(33.34)).await;
+
+    let preview = preview_customer_price_updates(&pool, customer, &up_only(), business_today())
+        .await
+        .expect("preview");
+    assert!(
+        preview.sales.is_empty(),
+        "no phantom price update: {preview:?}"
+    );
+    assert_eq!(preview.total_delta, dec!(0.00));
+}

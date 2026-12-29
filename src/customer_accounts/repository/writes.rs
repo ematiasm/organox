@@ -484,12 +484,33 @@ pub async fn record_receipt(
 
     Ok(RecordedReceipt {
         entry_id: payment_line_id,
+        payment_line_id,
         wallet_movement_id: cash_line_id,
         operational_payment_id: recorded_payment.id,
         doc_number: recorded_payment.doc_number,
         reference_number,
         allocated_sale_ids,
     })
+}
+
+/// Link a receipt's AR `payment` line to every debit note emitted atomically
+/// while recording that receipt.
+pub async fn link_receipt_emitted_debit_notes(
+    tx: &mut Transaction<'_, Postgres>,
+    receipt_line_id: Uuid,
+    debit_note_ids: &[Uuid],
+) -> Result<(), RepoError> {
+    for &debit_note_id in debit_note_ids {
+        sqlx::query(
+            "INSERT INTO receipt_emitted_debit_notes (receipt_line_id, debit_note_id)
+             VALUES ($1, $2)",
+        )
+        .bind(receipt_line_id)
+        .bind(debit_note_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Record an explicit customer credit refund as one atomic double-entry
