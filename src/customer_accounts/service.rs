@@ -541,6 +541,17 @@ pub async fn collect_with_options(
     )
     .await?;
 
+    let emitted_debit_note_ids: Vec<Uuid> = emitted_debit_notes
+        .iter()
+        .map(|detail| detail.note.id)
+        .collect();
+    repository::link_receipt_emitted_debit_notes(
+        &mut tx,
+        recorded.payment_line_id,
+        &emitted_debit_note_ids,
+    )
+    .await?;
+
     let (balance, available_credit, allocations) = position_with_outstanding(
         &mut tx,
         customer_id,

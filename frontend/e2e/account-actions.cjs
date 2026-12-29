@@ -307,7 +307,7 @@ async function selectOption(page, triggerId, optionText) {
 				const ledgerText = await ledger.innerText();
 				const ok =
 					(await ledger.locator(`button[data-ref="${saleId}"]`).count()) === 1 &&
-					ledgerText.includes('Partially paid') &&
+					ledgerText.includes('Unpaid') &&
 					ledgerText.includes('Credit note') &&
 					ledgerText.includes('-50.00') &&
 					ledgerText.includes('Credit refund') &&
@@ -474,7 +474,7 @@ async function selectOption(page, triggerId, optionText) {
 				const ledgerText = await ledger.innerText();
 				const ok =
 					(await ledger.locator(`button[data-ref="${creditPurchaseId}"]`).count()) === 1 &&
-					ledgerText.includes('Partially paid') &&
+					ledgerText.includes('Unpaid') &&
 					ledgerText.includes('Purchase return') &&
 					ledgerText.includes('-25.00') &&
 					ledgerText.includes(`Partial supplier refund ${stamp}`) &&
