@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind,
+    AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind, ReceiptDetail,
     ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding, StatementOrder,
 };
 use crate::customer_accounts::service::{self, CollectedReceipt, ReceiptsError, RefundedCredit};
@@ -77,6 +77,13 @@ pub struct CollectReceiptRequest {
     #[schema(max_length = 120)]
     pub reference_number: Option<String>,
     pub note: Option<String>,
+    /// Whether pending unpaid-sale price updates are applied atomically with
+    /// this receipt. Defaults to `true`; an owner may waive them with `false`.
+    pub apply_price_updates: Option<bool>,
+    /// Optional concurrency guard: the exact sum of the debit notes emitted by
+    /// this receipt. A mismatch rolls the whole collection back.
+    #[schema(value_type = Option<String>, example = "40.00")]
+    pub expected_price_adjustment_total: Option<String>,
 }
 
 /// One allocated sale with what it still owes after the receipt.
@@ -111,6 +118,19 @@ pub struct ReceiptResponse {
     #[schema(value_type = String, example = "90.00")]
     pub available_credit: String,
     pub allocations: Vec<ReceiptAllocationResponse>,
+    /// Debit notes emitted atomically by this receipt.
+    pub emitted_debit_notes: Vec<EmittedDebitNoteResponse>,
+}
+
+/// One debit note emitted atomically by a receipt.
+#[derive(Serialize, ToSchema)]
+pub struct EmittedDebitNoteResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub sale_id: Uuid,
+    pub sale_doc_number: Option<i64>,
+    #[schema(value_type = String, example = "40.00")]
+    pub total: String,
 }
 
 /// A credit refund: money handed back to a customer who holds usable credit.
@@ -212,11 +232,17 @@ pub struct AccountStatementEntryResponse {
     #[schema(value_type = String, example = "150.00")]
     pub running_balance: String,
     pub sale_id: Option<Uuid>,
+    /// Sequential document number of the originating sale, when applicable.
+    pub sale_doc_number: Option<i64>,
     pub credit_note_id: Option<Uuid>,
-    /// Sequential document number of the originating sale (`sale_charge`),
-    /// credit note (`credit_note`, `return_refund`), operational payment
-    /// (`receipt`, `credit_refund`), or reversed document (`reversal`); `null`
-    /// for legacy baseline entries lacking a `payments` header.
+    /// Debit note whose ledger entry produced this line, when applicable.
+    pub debit_note_id: Option<Uuid>,
+    /// Sequential human-readable document number of the debit note.
+    pub debit_note_doc_number: Option<i64>,
+    /// Sequential document number of the originating sale (`sale_charge`,
+    /// `debit_note`, `price_credit`), credit note (`credit_note`,
+    /// `return_refund`), operational payment (`receipt`, `credit_refund`),
+    /// or reversed document (`reversal`); `null` for legacy baseline entries.
     pub doc_number: Option<i64>,
     /// Unified operational payment header id (`payments.id`) for cash-paired
     /// lines (`receipt`, `return_refund`, `credit_refund`) or reversals of
@@ -231,6 +257,13 @@ pub struct AccountStatementEntryResponse {
     /// Journal entry id offset by this contra-entry reversal, or `null` for
     /// original posting lines.
     pub reverses_entry_id: Option<Uuid>,
+    /// Journal entry id of the contra-entry reversal, when this entry was
+    /// reversed by one.
+    pub reversal_entry_id: Option<Uuid>,
+    /// Timestamp when the contra-entry reversal was posted.
+    pub reversed_at: Option<DateTime<Utc>>,
+    /// Reason recorded on the contra-entry reversal.
+    pub reversal_reason: Option<String>,
     /// Public operator attribution for the user who recorded the entry.
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -253,6 +286,44 @@ pub struct OutstandingSaleResponse {
     pub allocated: String,
     #[schema(value_type = String, example = "100.00")]
     pub outstanding: String,
+}
+
+/// One product line in a pending unpaid-sale price-update preview.
+#[derive(Serialize, ToSchema)]
+pub struct PendingPriceUpdateItemResponse {
+    pub sale_item_id: Uuid,
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub sku: Option<String>,
+    pub unit_code: String,
+    #[schema(value_type = String, example = "2")]
+    pub net_quantity: String,
+    #[schema(value_type = String, example = "100.00")]
+    pub previous_unit_price: String,
+    #[schema(value_type = String, example = "120.00")]
+    pub new_unit_price: String,
+    #[schema(value_type = String, example = "40.00")]
+    pub delta_amount: String,
+}
+
+/// Live price-update preview for one open sale.
+#[derive(Serialize, ToSchema)]
+pub struct PendingPriceUpdateResponse {
+    pub sale_id: Uuid,
+    pub sale_doc_number: Option<i64>,
+    #[schema(value_type = String, example = "200.00")]
+    pub open_outstanding: String,
+    #[schema(value_type = String, example = "1.000000")]
+    pub unpaid_ratio: String,
+    #[schema(value_type = String, example = "200.00")]
+    pub baseline_basket_total: String,
+    #[schema(value_type = String, example = "240.00")]
+    pub new_basket_total: String,
+    #[schema(value_type = String, example = "40.00")]
+    pub delta_total: String,
+    #[schema(value_type = String, example = "240.00")]
+    pub updated_outstanding: String,
+    pub items: Vec<PendingPriceUpdateItemResponse>,
 }
 
 /// Complete account statement for one customer: entries in the requested
@@ -278,6 +349,11 @@ pub struct CustomerAccountResponse {
     pub entries_total: i64,
     /// Sales with `outstanding > 0`, oldest first.
     pub outstanding_sales: Vec<OutstandingSaleResponse>,
+    /// Sum of live pending price-update deltas (`"0.00"` when disabled or none).
+    #[schema(value_type = String, example = "40.00")]
+    pub pending_price_update_total: String,
+    /// Live per-sale pending price-update previews.
+    pub pending_price_updates: Vec<PendingPriceUpdateResponse>,
 }
 
 /// One allocation inside the receipt write log.
@@ -286,9 +362,43 @@ pub struct ReceiptLogAllocationResponse {
     pub sale_id: Uuid,
     /// Sequential human-readable document number of the allocated sale.
     pub sale_doc_number: Option<i64>,
+    /// Debit note whose charge line was allocated, when applicable.
+    pub debit_note_id: Option<Uuid>,
+    /// Sequential human-readable document number of that debit note.
+    pub debit_note_doc_number: Option<i64>,
     #[schema(value_type = String, example = "50.00")]
     pub amount: String,
     pub created_at: DateTime<Utc>,
+}
+
+/// One frozen price-update line shown on a receipt's allocated debit note.
+#[derive(Serialize, ToSchema)]
+pub struct ReceiptPriceAdjustmentItemResponse {
+    pub product_name: String,
+    pub sku: Option<String>,
+    pub unit_code: String,
+    #[schema(value_type = String, example = "2")]
+    pub net_quantity: String,
+    #[schema(value_type = String, example = "100.00")]
+    pub previous_unit_price: String,
+    #[schema(value_type = String, example = "120.00")]
+    pub new_unit_price: String,
+    #[schema(value_type = String, example = "40.00")]
+    pub delta_amount: String,
+}
+
+/// One debit note allocated by a receipt, with its frozen line breakdown.
+#[derive(Serialize, ToSchema)]
+pub struct ReceiptPriceAdjustmentResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub sale_id: Uuid,
+    pub sale_doc_number: Option<i64>,
+    #[schema(value_type = String, example = "1.000000")]
+    pub unpaid_ratio: String,
+    #[schema(value_type = String, example = "40.00")]
+    pub total: String,
+    pub items: Vec<ReceiptPriceAdjustmentItemResponse>,
 }
 
 /// One collection entry returned by `GET /customers/{id}/receipts`.
@@ -325,6 +435,9 @@ pub struct ReceiptLogResponse {
     /// Public operator attribution for the user who recorded the entry.
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
+    /// Frozen price-adjustment breakdown of every debit note allocated by this
+    /// receipt (detail endpoint; empty on list rows).
+    pub price_adjustments: Vec<ReceiptPriceAdjustmentResponse>,
 }
 
 /// Open sale debt split into aging buckets from each sale's `completed_at`
@@ -403,9 +516,11 @@ pub struct ReceivablesResponse {
          content_type = "application/problem+json"),
         (status = 401, description = "No session", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
+        (status = 403, description = "A non-owner attempted to waive pending price updates", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
         (status = 404, description = "Unknown customer, or an allocation names an unknown sale", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Busy customer account, or a reused idempotency key (different payload or another entry kind)", body = crate::openapi::Problem,
+        (status = 409, description = "Busy customer account, a reused idempotency key, a disallowed waiver, or an expected price-adjustment total mismatch", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Unknown or inactive payment method, a non-positive, too precise or too large amount, or allocations beyond what the sales owe", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -423,7 +538,20 @@ async fn collect_receipt(
         .map(|allocation| (allocation.sale_id, allocation.amount))
         .collect();
 
-    let collected = service::collect(
+    let expected_price_adjustment_total = match body
+        .expected_price_adjustment_total
+        .as_deref()
+        .map(str::trim)
+    {
+        Some(raw) => Some(raw.parse::<Decimal>().map_err(|_| {
+            AppError::Validation(
+                "expected_price_adjustment_total must be a valid decimal".to_string(),
+            )
+        })?),
+        None => None,
+    };
+
+    let collected = service::collect_with_options(
         &state.pool,
         id,
         service::CollectInput {
@@ -434,6 +562,11 @@ async fn collect_receipt(
             reference_number: body.reference_number.as_deref(),
             note: body.note.as_deref(),
             actor: user.id(),
+        },
+        service::CollectOptions {
+            apply_price_updates: body.apply_price_updates,
+            expected_price_adjustment_total,
+            can_manage_settings: user.role().can_manage_settings(),
         },
     )
     .await?;
@@ -609,10 +742,10 @@ async fn get_receipt(
     _user: AuthUser,
     AppPath((id, receipt_id)): AppPath<(Uuid, Uuid)>,
 ) -> Result<Json<ReceiptLogResponse>, AppError> {
-    let Some(receipt) = service::get_receipt(&state.pool, id, receipt_id).await? else {
+    let Some(receipt) = service::get_receipt_detail(&state.pool, id, receipt_id).await? else {
         return Err(AppError::NotFound);
     };
-    Ok(Json(to_receipt_log(receipt)))
+    Ok(Json(to_receipt_detail_response(receipt)))
 }
 
 /// Render one customer receipt as an A4 document or an 80mm thermal ticket.
@@ -747,6 +880,17 @@ fn to_response(collected: CollectedReceipt) -> ReceiptResponse {
                 outstanding: format_money(outstanding),
             })
             .collect(),
+        emitted_debit_notes: collected
+            .emitted_debit_notes
+            .into_iter()
+            .map(|detail| EmittedDebitNoteResponse {
+                id: detail.note.id,
+                doc_number: detail.note.doc_number,
+                sale_id: detail.note.sale_id,
+                sale_doc_number: detail.note.sale_doc_number,
+                total: format_money(detail.note.total),
+            })
+            .collect(),
     }
 }
 
@@ -771,7 +915,10 @@ fn to_statement_entry(item: AccountStatementEntry) -> AccountStatementEntryRespo
         amount: format_money(item.entry.amount),
         running_balance: format_money(item.running_balance),
         sale_id: item.entry.sale_id,
+        sale_doc_number: item.entry.sale_doc_number,
         credit_note_id: item.entry.credit_note_id,
+        debit_note_id: item.entry.debit_note_id,
+        debit_note_doc_number: item.entry.debit_note_doc_number,
         doc_number: item.entry.doc_number,
         operational_payment_id: item.entry.operational_payment_id,
         reference_number: item.entry.reference_number,
@@ -779,6 +926,9 @@ fn to_statement_entry(item: AccountStatementEntry) -> AccountStatementEntryRespo
         note: item.entry.note,
         is_reversed: item.entry.is_reversed,
         reverses_entry_id: item.entry.reverses_entry_id,
+        reversal_entry_id: item.entry.reversal_entry_id,
+        reversed_at: item.entry.reversed_at,
+        reversal_reason: item.entry.reversal_reason,
         operator: item.entry.operator,
         created_at: item.entry.created_at,
     }
@@ -794,6 +944,50 @@ fn to_outstanding_sale(sale: SaleOutstanding) -> OutstandingSaleResponse {
         cancelled: format_money(sale.cancelled),
         allocated: format_money(sale.allocated),
         outstanding: format_money(sale.outstanding),
+    }
+}
+
+fn format_ratio(value: Decimal) -> String {
+    format!("{:.6}", value.round_dp(6))
+}
+
+fn to_pending_item_response(
+    item: crate::debit_notes::pricing::SalePriceUpdateItem,
+) -> PendingPriceUpdateItemResponse {
+    PendingPriceUpdateItemResponse {
+        sale_item_id: item.sale_item_id,
+        product_id: item.product_id,
+        product_name: item.product_name,
+        sku: item.sku,
+        unit_code: item.unit_code,
+        net_quantity: crate::money::format_quantity(item.net_quantity),
+        previous_unit_price: format_money(item.previous_unit_price),
+        new_unit_price: format_money(item.new_unit_price),
+        delta_amount: format_money(item.delta_amount),
+    }
+}
+
+fn to_pending_price_update_response(
+    sale: crate::debit_notes::pricing::SalePriceUpdatePreview,
+) -> PendingPriceUpdateResponse {
+    let updated_outstanding = sale
+        .open_outstanding
+        .checked_add(sale.total_delta)
+        .unwrap_or(sale.total_delta);
+    PendingPriceUpdateResponse {
+        sale_id: sale.sale_id,
+        sale_doc_number: sale.doc_number,
+        open_outstanding: format_money(sale.open_outstanding),
+        unpaid_ratio: format_ratio(sale.unpaid_ratio),
+        baseline_basket_total: format_money(sale.baseline_basket_total),
+        new_basket_total: format_money(sale.new_basket_total),
+        delta_total: format_money(sale.total_delta),
+        updated_outstanding: format_money(updated_outstanding),
+        items: sale
+            .items
+            .into_iter()
+            .map(to_pending_item_response)
+            .collect(),
     }
 }
 
@@ -814,6 +1008,12 @@ fn to_account_response(statement: AccountStatement) -> CustomerAccountResponse {
             .into_iter()
             .map(to_outstanding_sale)
             .collect(),
+        pending_price_update_total: format_money(statement.pending_price_update_total),
+        pending_price_updates: statement
+            .pending_price_updates
+            .into_iter()
+            .map(to_pending_price_update_response)
+            .collect(),
     }
 }
 
@@ -833,6 +1033,8 @@ fn to_receipt_log(item: ReceiptLogItem) -> ReceiptLogResponse {
             .map(|alloc| ReceiptLogAllocationResponse {
                 sale_id: alloc.sale_id,
                 sale_doc_number: alloc.sale_doc_number,
+                debit_note_id: None,
+                debit_note_doc_number: None,
                 amount: format_money(alloc.amount),
                 created_at: alloc.created_at,
             })
@@ -845,6 +1047,68 @@ fn to_receipt_log(item: ReceiptLogItem) -> ReceiptLogResponse {
         reversal_reason: item.reversal_reason,
         operator: item.operator,
         created_at: item.created_at,
+        price_adjustments: Vec::new(),
+    }
+}
+
+fn to_receipt_detail_response(detail: ReceiptDetail) -> ReceiptLogResponse {
+    let ReceiptDetail {
+        receipt,
+        allocations,
+        price_adjustments,
+    } = detail;
+    ReceiptLogResponse {
+        receipt_id: receipt.entry_id,
+        wallet_movement_id: receipt.wallet_movement_id,
+        operational_payment_id: receipt.operational_payment_id,
+        doc_number: receipt.doc_number,
+        wallet_id: receipt.wallet_id,
+        payment_method_id: receipt.payment_method_id,
+        amount: format_money(receipt.amount),
+        allocated_total: format_money(receipt.allocated_total),
+        allocations: allocations
+            .into_iter()
+            .map(|alloc| ReceiptLogAllocationResponse {
+                sale_id: alloc.sale_id,
+                sale_doc_number: alloc.sale_doc_number,
+                debit_note_id: alloc.debit_note_id,
+                debit_note_doc_number: alloc.debit_note_doc_number,
+                amount: format_money(alloc.amount),
+                created_at: alloc.created_at,
+            })
+            .collect(),
+        reference_number: receipt.reference_number,
+        note: receipt.note,
+        is_reversed: receipt.is_reversed,
+        reversal_entry_id: receipt.reversal_entry_id,
+        reversed_at: receipt.reversed_at,
+        reversal_reason: receipt.reversal_reason,
+        operator: receipt.operator,
+        created_at: receipt.created_at,
+        price_adjustments: price_adjustments
+            .into_iter()
+            .map(|adjustment| ReceiptPriceAdjustmentResponse {
+                id: adjustment.id,
+                doc_number: adjustment.doc_number,
+                sale_id: adjustment.sale_id,
+                sale_doc_number: adjustment.sale_doc_number,
+                unpaid_ratio: format_ratio(adjustment.unpaid_ratio),
+                total: format_money(adjustment.total),
+                items: adjustment
+                    .items
+                    .into_iter()
+                    .map(|item| ReceiptPriceAdjustmentItemResponse {
+                        product_name: item.product_name,
+                        sku: item.sku,
+                        unit_code: item.unit_code,
+                        net_quantity: crate::money::format_quantity(item.net_quantity),
+                        previous_unit_price: format_money(item.previous_unit_price),
+                        new_unit_price: format_money(item.new_unit_price),
+                        delta_amount: format_money(item.delta_amount),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -903,7 +1167,12 @@ impl From<ReceiptsError> for AppError {
             | ReceiptsError::IdempotencyKeyMissing
             | ReceiptsError::IdempotencyKeyTooLong
             | ReceiptsError::Validation(_) => AppError::Validation(err.to_string()),
+            ReceiptsError::Forbidden => AppError::Forbidden,
+            ReceiptsError::WaiveNotAllowed | ReceiptsError::PriceAdjustmentMismatch { .. } => {
+                AppError::Conflict(err.to_string())
+            }
             ReceiptsError::Internal(repo) => AppError::Internal(repo.to_string()),
+            ReceiptsError::InternalText(message) => AppError::Internal(message),
         }
     }
 }
