@@ -233,6 +233,8 @@ pub struct Problem {
         crate::settings::model::AppLocale,
         crate::settings::model::AppTimeFormat,
         crate::settings::model::OrderSupplierFallback,
+        crate::settings::model::UnpaidSalePriceUpdateTiming,
+        crate::settings::model::UnpaidSalePriceUpdateDirection,
         crate::settings::handlers::SettingsResponse,
         crate::settings::handlers::UpdateSettingsRequest,
         crate::business_profile::handlers::BusinessProfileResponse,

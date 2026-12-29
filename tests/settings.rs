@@ -529,6 +529,262 @@ async fn patch_rejects_invalid_order_supplier_fallback_with_422(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn unpaid_sale_price_update_defaults_updates_and_is_owner_only(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let (_, manager_pw) = seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+    let manager_cookie = login_cookie(&pool, "manager", &manager_pw).await;
+
+    // Both roles can read the disabled-by-default configuration.
+    for cookie in [&owner_cookie, &manager_cookie] {
+        let (status, _, body) = send(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/settings",
+            Some(cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["unpaid_sale_price_update_enabled"], false);
+        assert_eq!(body["unpaid_sale_price_update_timing"], "immediately");
+        assert_eq!(body["unpaid_sale_price_update_direction"], "up_only");
+        assert_eq!(body["unpaid_sale_price_update_allow_waive"], true);
+    }
+
+    // Managers can never update any price-update setting.
+    let (status, content_type, _) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&manager_cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "after_due_date",
+            "unpaid_sale_price_update_direction": "both",
+            "unpaid_sale_price_update_allow_waive": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(content_type.starts_with("application/problem+json"));
+
+    let (status, _, readback) = send(
+        app(pool.clone()),
+        "GET",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(readback["unpaid_sale_price_update_enabled"], false);
+    assert_eq!(readback["unpaid_sale_price_update_timing"], "immediately");
+    assert_eq!(readback["unpaid_sale_price_update_direction"], "up_only");
+    assert_eq!(readback["unpaid_sale_price_update_allow_waive"], true);
+
+    // Partial PATCH of the enabled flag leaves the other price-update fields untouched.
+    let (status, _, partial) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({ "unpaid_sale_price_update_enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(partial["unpaid_sale_price_update_enabled"], true);
+    assert_eq!(partial["unpaid_sale_price_update_timing"], "immediately");
+    assert_eq!(partial["unpaid_sale_price_update_direction"], "up_only");
+    assert_eq!(partial["unpaid_sale_price_update_allow_waive"], true);
+    assert_eq!(partial["timezone"], "UTC");
+
+    // Every accepted timing and direction is persisted and readable by managers too.
+    for timing in ["after_due_date", "immediately"] {
+        let (status, _, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            Some(json!({ "unpaid_sale_price_update_timing": timing })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "timing {timing} must be accepted");
+        assert_eq!(body["unpaid_sale_price_update_timing"], timing);
+        assert_eq!(body["unpaid_sale_price_update_enabled"], true);
+    }
+
+    for direction in ["both", "up_only"] {
+        let (status, _, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            Some(json!({ "unpaid_sale_price_update_direction": direction })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "direction {direction} must be accepted"
+        );
+        assert_eq!(body["unpaid_sale_price_update_direction"], direction);
+        assert_eq!(body["unpaid_sale_price_update_enabled"], true);
+    }
+
+    // Full update persists all four fields together without touching unrelated settings.
+    let (status, _, full) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": false,
+            "unpaid_sale_price_update_timing": "after_due_date",
+            "unpaid_sale_price_update_direction": "both",
+            "unpaid_sale_price_update_allow_waive": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(full["unpaid_sale_price_update_enabled"], false);
+    assert_eq!(full["unpaid_sale_price_update_timing"], "after_due_date");
+    assert_eq!(full["unpaid_sale_price_update_direction"], "both");
+    assert_eq!(full["unpaid_sale_price_update_allow_waive"], false);
+    assert_eq!(full["timezone"], "UTC");
+
+    // Empty PATCH is a no-op preserving updated_at and the persisted values.
+    let (status, _, noop) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(noop["updated_at"], full["updated_at"]);
+    assert_eq!(noop["unpaid_sale_price_update_enabled"], false);
+    assert_eq!(noop["unpaid_sale_price_update_timing"], "after_due_date");
+    assert_eq!(noop["unpaid_sale_price_update_direction"], "both");
+    assert_eq!(noop["unpaid_sale_price_update_allow_waive"], false);
+
+    let (status, _, readback) = send(
+        app(pool),
+        "GET",
+        "/api/v1/settings",
+        Some(&manager_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(readback["unpaid_sale_price_update_enabled"], false);
+    assert_eq!(
+        readback["unpaid_sale_price_update_timing"],
+        "after_due_date"
+    );
+    assert_eq!(readback["unpaid_sale_price_update_direction"], "both");
+    assert_eq!(readback["unpaid_sale_price_update_allow_waive"], false);
+}
+
+#[sqlx::test]
+async fn patch_rejects_invalid_unpaid_sale_price_update_enums_with_422(pool: PgPool) {
+    let (_, owner_pw) = seed_user_with_password(&pool, "owner", Role::Owner).await;
+    let owner_cookie = login_cookie(&pool, "owner", &owner_pw).await;
+
+    let (status, _, baseline) = send(
+        app(pool.clone()),
+        "PATCH",
+        "/api/v1/settings",
+        Some(&owner_cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "after_due_date",
+            "unpaid_sale_price_update_direction": "both",
+            "unpaid_sale_price_update_allow_waive": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for bad in [
+        "",
+        "   ",
+        "immediate",
+        "on_due_date",
+        "due_date",
+        "after_due",
+    ] {
+        let (status, content_type, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            Some(json!({
+                "unpaid_sale_price_update_timing": bad,
+                "unpaid_sale_price_update_enabled": false
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad timing {bad:?} must return 422, got {body}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+
+        let (status, _, readback) = send(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            readback["unpaid_sale_price_update_timing"],
+            "after_due_date"
+        );
+        assert_eq!(readback["unpaid_sale_price_update_enabled"], true);
+        assert_eq!(readback["updated_at"], baseline["updated_at"]);
+    }
+
+    for bad in ["", "   ", "up", "up-only", "both_ways", "increase_only"] {
+        let (status, content_type, body) = send(
+            app(pool.clone()),
+            "PATCH",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            Some(json!({
+                "unpaid_sale_price_update_direction": bad,
+                "unpaid_sale_price_update_allow_waive": true
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bad direction {bad:?} must return 422, got {body}"
+        );
+        assert!(content_type.starts_with("application/problem+json"));
+
+        let (status, _, readback) = send(
+            app(pool.clone()),
+            "GET",
+            "/api/v1/settings",
+            Some(&owner_cookie),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(readback["unpaid_sale_price_update_direction"], "both");
+        assert_eq!(readback["unpaid_sale_price_update_allow_waive"], false);
+        assert_eq!(readback["updated_at"], baseline["updated_at"]);
+    }
+}
+
+#[sqlx::test]
 async fn business_today_reflects_configured_timezone(pool: PgPool) {
     // Pacific/Kiritimati (UTC+14) and Pacific/Niue (UTC-11) are 25 hours apart,
     // so their local calendar dates always differ by at least 1 day.
