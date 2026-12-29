@@ -4,12 +4,14 @@
 		ApiError,
 		type AccountStatementEntry,
 		type CreditNote,
+		type DebitNote,
 		type OutstandingPurchase,
 		type OutstandingSale,
 		type PaymentMethod,
 		type Purchase,
 		type PurchaseReturn,
 		type ReceiptLog,
+		type Role,
 		type Sale,
 		type SupplierAccountStatementEntry,
 		type SupplierPaymentLog
@@ -45,11 +47,13 @@
 	import { formatIsoDate, isOverdueDate, todayInTimezone } from '$lib/dates';
 	import {
 		commercialPdfPath,
+		customerDebitNotePdfPath,
 		customerReceiptPdfPath,
 		isCommercialPdfAvailable,
 		salePdfPath,
 		supplierPaymentPdfPath
 	} from '$lib/pdf';
+	import { formatUnpaidPercent } from '$lib/price-updates';
 	import { currentTimezone } from '$lib/settings.svelte.ts';
 	import type { MessagesKey } from '$lib/i18n/en.ts';
 
@@ -72,6 +76,7 @@
 	type LoadedDocument =
 		| { kind: 'sale'; sale: Sale; openSale: OutstandingSale | null }
 		| { kind: 'credit_note'; note: CreditNote | null; saleId: string; saleDocNumber: number | null }
+		| { kind: 'debit_note'; note: DebitNote | null }
 		| { kind: 'receipt'; receipt: ReceiptLog | null; methodName: string | null; walletName: string | null }
 		| { kind: 'purchase'; purchase: Purchase; openPurchase: OutstandingPurchase | null }
 		| {
@@ -90,10 +95,12 @@
 
 	let {
 		target,
+		role = null,
 		onClose,
 		onMutated
 	}: {
 		target: AccountDocumentTarget | null;
+		role?: Role | null;
 		onClose: () => void;
 		onMutated?: () => void | Promise<void>;
 	} = $props();
@@ -102,12 +109,13 @@
 	let loadError = $state<string | null>(null);
 	let loaded = $state<LoadedDocument | null>(null);
 	let loadSeq = 0;
-	let reverseKind = $state<'credit_note' | 'purchase_return' | null>(null);
+	let reverseKind = $state<'credit_note' | 'purchase_return' | 'debit_note' | null>(null);
 
 	const headerReversed = $derived.by(() => {
 		if (!target) return false;
 		if (target.entry.is_reversed) return true;
 		if (loaded?.kind === 'credit_note' && loaded.note?.is_reversed) return true;
+		if (loaded?.kind === 'debit_note' && loaded.note?.is_reversed) return true;
 		if (loaded?.kind === 'purchase_return' && loaded.ret?.is_reversed) return true;
 		if (loaded?.kind === 'receipt' && loaded.receipt?.is_reversed) return true;
 		if (loaded?.kind === 'supplier_payment' && loaded.payment?.is_reversed) return true;
@@ -145,6 +153,22 @@
 				throw new Error(reversalFailure(error));
 			}
 			loaded = { ...loaded, ret: updated };
+		} else if (
+			reverseKind === 'debit_note' &&
+			loaded?.kind === 'debit_note' &&
+			loaded.note &&
+			target !== null &&
+			target.party === 'customer'
+		) {
+			let updated: DebitNote;
+			try {
+				updated = await api.reverseCustomerDebitNote(target.customerId, loaded.note.id, {
+					reason
+				});
+			} catch (error) {
+				throw new Error(reversalFailure(error));
+			}
+			loaded = { ...loaded, note: updated };
 		} else {
 			return;
 		}
@@ -206,6 +230,28 @@
 							doc?.kind === 'sale' ? doc.sale.doc_number : e.doc_number
 						)
 					};
+				case 'debit_note':
+					return {
+						title: t('account.document.debitNoteTitle'),
+						subtitle: t('account.document.debitNoteSubtitle', {
+							when: formatDateTime(e.created_at)
+						}),
+						docNumber: formatDocNumber(
+							'debit_note',
+							e.debit_note_doc_number ?? e.doc_number
+						)
+					};
+				case 'price_credit':
+					return {
+						title: t('account.document.priceCreditTitle'),
+						subtitle: t('account.document.priceCreditSubtitle', {
+							when: formatDateTime(e.created_at)
+						}),
+						docNumber: formatDocNumber(
+							'debit_note',
+							e.debit_note_doc_number ?? e.doc_number
+						)
+					};
 				case 'credit_note':
 					return {
 						title: t('account.document.creditNoteTitle'),
@@ -256,7 +302,11 @@
 							when: formatDateTime(e.created_at)
 						}),
 						docNumber: formatDocNumber(
-							e.credit_note_id ? 'credit_note' : 'payment',
+							e.credit_note_id
+								? 'credit_note'
+								: e.debit_note_id
+									? 'debit_note'
+									: 'payment',
 							e.doc_number
 						)
 					};
@@ -357,6 +407,10 @@
 						saleId: e.sale_id,
 						saleDocNumber: summary.sale_doc_number ?? null
 					};
+				} else if ((e.kind === 'debit_note' || e.kind === 'price_credit') && e.debit_note_id) {
+					const note = await api.getCustomerDebitNote(current.customerId, e.debit_note_id);
+					if (seq !== loadSeq) return;
+					loaded = { kind: 'debit_note', note };
 				} else if (e.kind === 'receipt') {
 					// One lookup by id: the log is bounded, so a receipt older than the
 					// newest page is not in the collection at all.
@@ -704,6 +758,177 @@
 					</Button>
 					<Button variant="secondary" size="sm" onclick={onClose}>{t('common.close')}</Button>
 				</DialogFooter>
+			{:else if loaded?.kind === 'debit_note'}
+				{#if loaded.note}
+					<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-3">
+						<div>
+							<dt class="text-[11px] text-muted-foreground">
+								{t('account.document.debitNoteTotal')}
+							</dt>
+							<dd class="font-semibold tabular-nums">{formatMoney(loaded.note.total)}</dd>
+						</div>
+						<div>
+							<dt class="text-[11px] text-muted-foreground">{t('account.document.ledgerEffect')}</dt>
+							<dd class="font-medium tabular-nums">{signedMoney(target.entry.amount)}</dd>
+						</div>
+						<div>
+							<dt class="text-[11px] text-muted-foreground">
+								{t('account.document.runningBalance')}
+							</dt>
+							<dd class="font-medium tabular-nums">
+								{formatMoney(target.entry.running_balance)}
+							</dd>
+						</div>
+						{#if loaded.note.sale_doc_number}
+							{@const originSale = formatDocNumber('sale', loaded.note.sale_doc_number)}
+							{#if originSale}
+								<div>
+									<dt class="text-[11px] text-muted-foreground">
+										{t('account.document.saleDocNumber')}
+									</dt>
+									<dd>
+										<a
+											href={salePdfPath(loaded.note.sale_id)}
+											target="_blank"
+											rel="noopener"
+											class="font-mono font-medium underline-offset-2 hover:underline"
+										>
+											{originSale}
+										</a>
+									</dd>
+								</div>
+							{/if}
+						{/if}
+						<div>
+							<dt class="text-[11px] text-muted-foreground">
+								{t('account.document.unpaidPercent')}
+							</dt>
+							<dd class="font-medium tabular-nums">
+								{formatUnpaidPercent(loaded.note.unpaid_ratio)}%
+							</dd>
+						</div>
+						<div>
+							<dt class="text-[11px] text-muted-foreground">
+								{t('account.document.baselineBasketTotal')}
+							</dt>
+							<dd class="font-medium tabular-nums">
+								{formatMoney(loaded.note.baseline_basket_total)}
+							</dd>
+						</div>
+						<div>
+							<dt class="text-[11px] text-muted-foreground">
+								{t('account.document.newBasketTotal')}
+							</dt>
+							<dd class="font-medium tabular-nums">
+								{formatMoney(loaded.note.new_basket_total)}
+							</dd>
+						</div>
+						{#if loaded.note.operator ?? target.entry.operator}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('common.operator')}</dt>
+								<dd>{(loaded.note.operator ?? target.entry.operator)?.display_name}</dd>
+							</div>
+						{/if}
+						{#if loaded.note.note}
+							<div class="col-span-2 sm:col-span-3">
+								<dt class="text-[11px] text-muted-foreground">{t('common.note')}</dt>
+								<dd>{loaded.note.note}</dd>
+							</div>
+						{/if}
+						{#if loaded.note.is_reversed}
+							<div>
+								<dt class="text-[11px] text-muted-foreground">{t('reversal.reversedAt')}</dt>
+								<dd class="font-medium tabular-nums">
+									{loaded.note.reversed_at
+										? formatDateTime(loaded.note.reversed_at)
+										: t('common.none')}
+								</dd>
+							</div>
+							<div class="col-span-2">
+								<dt class="text-[11px] text-muted-foreground">
+									{t('reversal.reversalReason')}
+								</dt>
+								<dd>{loaded.note.reversal_reason ?? t('common.none')}</dd>
+							</div>
+						{/if}
+					</dl>
+
+					{#if loaded.note.items.length > 0}
+						<div class="overflow-x-auto rounded-md border border-border">
+							<Table>
+								<TableHeader>
+									<TableRow>
+										<TableHead>{t('common.product')}</TableHead>
+										<TableHead class="text-right">
+											{t('account.document.netQuantity')}
+										</TableHead>
+										<TableHead class="text-right">
+											{t('account.document.previousPrice')}
+										</TableHead>
+										<TableHead class="text-right">
+											{t('account.document.newPrice')}
+										</TableHead>
+										<TableHead class="text-right">
+											{t('account.document.delta')}
+										</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{#each loaded.note.items as item (item.sale_item_id)}
+										<TableRow>
+											<TableCell class="text-xs">{item.product_name}</TableCell>
+											<TableCell class="text-right text-xs tabular-nums">
+												{quantityLabel(item.net_quantity)}
+											</TableCell>
+											<TableCell class="text-right text-xs tabular-nums">
+												{formatMoney(item.previous_unit_price)}
+											</TableCell>
+											<TableCell class="text-right text-xs tabular-nums">
+												{formatMoney(item.new_unit_price)}
+											</TableCell>
+											<TableCell class="text-right text-xs font-medium tabular-nums">
+												{signedMoney(item.delta_amount)}
+											</TableCell>
+										</TableRow>
+									{/each}
+								</TableBody>
+							</Table>
+						</div>
+					{/if}
+
+					<DialogFooter class="flex-wrap items-center gap-2 sm:justify-between">
+						{#if target.party === 'customer' && loaded.note}
+							<PdfActions
+								path={customerDebitNotePdfPath(target.customerId, loaded.note.id)}
+								filename={formatDocNumber('debit_note', loaded.note.doc_number) ?? undefined}
+								supportsTicket80
+								defaultFormat="a4"
+							/>
+						{/if}
+						<div class="flex flex-wrap items-center gap-2">
+							{#if role === 'owner' && !loaded.note.is_reversed}
+								<Button
+									type="button"
+									variant="destructive"
+									size="sm"
+									onclick={() => (reverseKind = 'debit_note')}
+								>
+									{t('account.document.reverseDebitNote')}
+								</Button>
+							{/if}
+							<Button variant="secondary" size="sm" onclick={onClose}>
+								{t('common.close')}
+							</Button>
+						</div>
+					</DialogFooter>
+				{:else}
+					<p class="text-xs text-muted-foreground">{t('account.document.debitNoteMissing')}</p>
+					<DialogFooter>
+						<Button variant="secondary" size="sm" onclick={onClose}>
+							{t('common.close')}
+						</Button>
+					</DialogFooter>
+				{/if}
 			{:else if loaded?.kind === 'receipt'}
 				<dl class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
 					<div>
@@ -782,8 +1007,11 @@
 							{t('account.document.appliedToSales')}
 						</span>
 						<div class="grid gap-1 rounded-md border border-border p-2.5">
-							{#each loaded.receipt.allocations as alloc (alloc.sale_id)}
+							{#each loaded.receipt.allocations as alloc, index (`${alloc.sale_id}-${alloc.debit_note_id ?? index}`)}
 								{@const saleDocNumber = formatDocNumber('sale', alloc.sale_doc_number)}
+								{@const debitNoteDoc = alloc.debit_note_doc_number
+									? formatDocNumber('debit_note', alloc.debit_note_doc_number)
+									: null}
 								<div class="flex items-center justify-between gap-2">
 									<a
 										href={`/operations/sales/${alloc.sale_id}/credit-note`}
@@ -797,7 +1025,93 @@
 											</span>
 										{/if}
 									</a>
+									{#if debitNoteDoc}
+										<Badge variant="secondary" class="font-mono text-[10px] tabular-nums">
+											{debitNoteDoc}
+										</Badge>
+									{/if}
 									<span class="font-medium tabular-nums">{formatMoney(alloc.amount)}</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				{#if loaded.receipt && loaded.receipt.price_adjustments.length > 0}
+					<div class="grid gap-1.5 text-xs">
+						<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+							{t('account.document.priceAdjustment')}
+						</span>
+						<div class="grid gap-2">
+							{#each loaded.receipt.price_adjustments as adjustment (adjustment.id)}
+								{@const dnDoc = formatDocNumber('debit_note', adjustment.doc_number)}
+								{@const adjSaleDoc = formatDocNumber('sale', adjustment.sale_doc_number)}
+								<div class="overflow-hidden rounded-md border border-border">
+									<div
+										class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5"
+									>
+										<span class="flex flex-wrap items-center gap-1.5">
+											{#if dnDoc}
+												<Badge variant="secondary" class="font-mono text-[10px] tabular-nums">
+													{dnDoc}
+												</Badge>
+											{/if}
+											{#if adjSaleDoc}
+												<span class="font-mono text-[11px] text-muted-foreground tabular-nums">
+													{adjSaleDoc}
+												</span>
+											{/if}
+											<span class="text-[11px] text-muted-foreground tabular-nums">
+												{t('account.document.unpaidPercent')}:
+												{formatUnpaidPercent(adjustment.unpaid_ratio)}%
+											</span>
+										</span>
+										<span class="font-semibold tabular-nums">
+											{formatMoney(adjustment.total)}
+										</span>
+									</div>
+									{#if adjustment.items.length > 0}
+										<div class="overflow-x-auto">
+											<Table>
+												<TableHeader>
+													<TableRow>
+														<TableHead>{t('common.product')}</TableHead>
+														<TableHead class="text-right">
+															{t('account.document.netQuantity')}
+														</TableHead>
+														<TableHead class="text-right">
+															{t('account.document.previousPrice')}
+														</TableHead>
+														<TableHead class="text-right">
+															{t('account.document.newPrice')}
+														</TableHead>
+														<TableHead class="text-right">
+															{t('account.document.delta')}
+														</TableHead>
+													</TableRow>
+												</TableHeader>
+												<TableBody>
+													{#each adjustment.items as item, idx (`${adjustment.id}-${idx}`)}
+														<TableRow>
+															<TableCell class="text-xs">{item.product_name}</TableCell>
+															<TableCell class="text-right text-xs tabular-nums">
+																{quantityLabel(item.net_quantity)}
+															</TableCell>
+															<TableCell class="text-right text-xs tabular-nums">
+																{formatMoney(item.previous_unit_price)}
+															</TableCell>
+															<TableCell class="text-right text-xs tabular-nums">
+																{formatMoney(item.new_unit_price)}
+															</TableCell>
+															<TableCell class="text-right text-xs font-medium tabular-nums">
+																{signedMoney(item.delta_amount)}
+															</TableCell>
+														</TableRow>
+													{/each}
+												</TableBody>
+											</Table>
+										</div>
+									{/if}
 								</div>
 							{/each}
 						</div>
@@ -1256,10 +1570,14 @@
 	open={reverseKind !== null}
 	title={reverseKind === 'purchase_return'
 		? t('reversal.purchaseReturnTitle')
-		: t('reversal.creditNoteTitle')}
+		: reverseKind === 'debit_note'
+			? t('reversal.debitNoteTitle')
+			: t('reversal.creditNoteTitle')}
 	description={reverseKind === 'purchase_return'
 		? t('reversal.purchaseReturnDescription')
-		: t('reversal.creditNoteDescription')}
+		: reverseKind === 'debit_note'
+			? t('reversal.debitNoteDescription')
+			: t('reversal.creditNoteDescription')}
 	onConfirm={confirmReverse}
 	onClose={() => (reverseKind = null)}
 />

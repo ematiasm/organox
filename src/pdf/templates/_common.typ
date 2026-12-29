@@ -332,6 +332,63 @@
   ])
 }
 
+
+#let price-update-entry(entry, compact: false) = {
+  let title = clean(field(entry, "title", default: none))
+  let detail = clean(field(entry, "detail", default: none))
+  let items = field(entry, "items", default: ())
+  let lines = ()
+  if title != none {
+    lines.push(text(size: if compact { 8pt } else { 9.5pt }, weight: "semibold", title))
+  }
+  if detail != none {
+    lines.push(text(size: if compact { 7pt } else { 8.5pt }, fill: rgb("#4b5563"), detail))
+  }
+  for item in items {
+    let value = clean(item)
+    if value != none {
+      lines.push(par(
+        leading: if compact { 0.4em } else { 0.5em },
+        text(size: if compact { 7.2pt } else { 8.8pt }, value),
+      ))
+    }
+  }
+  if lines.len() == 0 { return none }
+  stack(dir: ttb, spacing: if compact { 0.5mm } else { 0.8mm }, ..lines)
+}
+
+#let price-updates-section(data, compact: false) = {
+  let title = clean(field(data, "title", default: none))
+  let entries = field(data, "entries", default: ())
+  let blocks = ()
+  if title != none {
+    blocks.push(text(size: if compact { 9pt } else { 11pt }, weight: "bold", title))
+  }
+  for entry in entries {
+    let rendered = price-update-entry(entry, compact: compact)
+    if rendered != none {
+      blocks.push(rendered)
+    }
+  }
+  if blocks.len() == 0 { return none }
+  stack(dir: ttb, spacing: if compact { 1.4mm } else { 2.6mm }, ..blocks)
+}
+
+#let price-updates-block(payload, compact: false) = {
+  let data = field(payload, "price_updates", default: none)
+  if data == none { return none }
+  let entries = field(data, "entries", default: ())
+  if entries.len() == 0 { return none }
+  let section = price-updates-section(data, compact: compact)
+  if section == none { return none }
+  stack(
+    dir: ttb,
+    spacing: if compact { 1.6mm } else { 2.4mm },
+    line(length: 100%, stroke: (if compact { 0.4pt } else { 0.5pt }) + rgb("#9ca3af")),
+    section,
+  )
+}
+
 #let a4-document(payload, body) = {
   let watermark = clean(field(payload, "watermark", default: none))
   let locale = clean(field(payload, "locale", default: none))
@@ -377,6 +434,12 @@
   if lines != none {
     v(4mm)
     body-lines(lines)
+  }
+
+  let price-updates = price-updates-block(payload, compact: false)
+  if price-updates != none {
+    v(4mm)
+    price-updates
   }
 
   if body != none {
@@ -437,6 +500,12 @@
   if lines != none {
     v(2.5mm)
     body-lines(lines, compact: true)
+  }
+
+  let price-updates = price-updates-block(payload, compact: true)
+  if price-updates != none {
+    v(2.5mm)
+    price-updates
   }
 
   if body != none {

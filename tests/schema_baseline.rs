@@ -2228,6 +2228,236 @@ async fn baseline_schema_enforces_payroll_ledger_objects(pool: PgPool) {
     }
 }
 
+/// S1/S2/S5: debit notes, price-credit ledger integration, and the
+/// owner-configurable price-update settings carry database-level guards.
+#[sqlx::test]
+async fn baseline_schema_enforces_debit_note_price_update_objects(pool: PgPool) {
+    for (type_name, label) in [
+        ("journal_entry_type", "debit_note"),
+        ("journal_line_kind", "price_credit"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_enum e \
+             JOIN pg_type t ON t.oid = e.enumtypid \
+             WHERE t.typnamespace = 'public'::regnamespace \
+               AND t.typname = $1 \
+               AND e.enumlabel = $2",
+        )
+        .bind(type_name)
+        .bind(label)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing enum label {type_name}.{label}"
+        );
+    }
+
+    for (column, data_type) in [
+        ("unpaid_sale_price_update_enabled", "boolean"),
+        ("unpaid_sale_price_update_timing", "text"),
+        ("unpaid_sale_price_update_direction", "text"),
+        ("unpaid_sale_price_update_allow_waive", "boolean"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = 'app_settings' \
+               AND column_name = $1 \
+               AND data_type = $2 \
+               AND is_nullable = 'NO'",
+        )
+        .bind(column)
+        .bind(data_type)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing NOT NULL {data_type} app_settings.{column}"
+        );
+    }
+
+    for constraint in [
+        "app_settings_unpaid_sale_price_update_timing_check",
+        "app_settings_unpaid_sale_price_update_direction_check",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class tbl ON tbl.oid = c.conrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = 'app_settings' \
+               AND c.contype = 'c' \
+               AND c.conname = $1",
+        )
+        .bind(constraint)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing CHECK constraint {constraint} on app_settings"
+        );
+    }
+
+    for (name, relkind) in [
+        ("debit_notes", "r"),
+        ("debit_note_items", "r"),
+        ("debit_notes_doc_number_seq", "S"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class c \
+             WHERE c.relnamespace = 'public'::regnamespace \
+               AND c.relname = $1 \
+               AND c.relkind::text = $2",
+        )
+        .bind(name)
+        .bind(relkind)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(count > 0, "baseline schema is missing object {name}");
+    }
+
+    for (table, column, target) in [
+        ("debit_notes", "sale_id", "sales"),
+        ("debit_notes", "customer_id", "customers"),
+        ("debit_notes", "created_by", "users"),
+        ("debit_note_items", "debit_note_id", "debit_notes"),
+        ("debit_note_items", "sale_id", "sales"),
+        ("debit_note_items", "sale_item_id", "sale_items"),
+        ("debit_note_items", "product_id", "products"),
+        ("journal_entries", "debit_note_id", "debit_notes"),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_constraint c \
+             JOIN pg_class src ON src.oid = c.conrelid \
+             JOIN pg_class tgt ON tgt.oid = c.confrelid \
+             JOIN pg_attribute sc \
+               ON sc.attrelid = c.conrelid AND sc.attnum = (c.conkey)[1] \
+             JOIN pg_attribute tc \
+               ON tc.attrelid = c.confrelid AND tc.attnum = (c.confkey)[1] \
+             WHERE src.relnamespace = 'public'::regnamespace \
+               AND tgt.relnamespace = 'public'::regnamespace \
+               AND c.contype = 'f' \
+               AND c.confdeltype = 'r' \
+               AND array_length(c.conkey, 1) = 1 \
+               AND array_length(c.confkey, 1) = 1 \
+               AND src.relname = $1 \
+               AND sc.attname = $2 \
+               AND tgt.relname = $3 \
+               AND tc.attname = 'id'",
+        )
+        .bind(table)
+        .bind(column)
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing ON DELETE RESTRICT FK {table}.{column} -> {target}.id"
+        );
+    }
+
+    for (table, index, is_unique, is_partial) in [
+        ("debit_notes", "debit_notes_sale_id_idx", false, false),
+        ("debit_notes", "debit_notes_customer_id_idx", false, false),
+        (
+            "debit_note_items",
+            "debit_note_items_debit_note_id_idx",
+            false,
+            false,
+        ),
+        (
+            "debit_note_items",
+            "debit_note_items_sale_item_id_idx",
+            false,
+            false,
+        ),
+        (
+            "journal_entries",
+            "journal_entries_one_per_debit_note",
+            true,
+            true,
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_index i \
+             JOIN pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_class idx ON idx.oid = i.indexrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND idx.relname = $2 \
+               AND i.indisvalid \
+               AND i.indisunique = $3 \
+               AND (i.indpred IS NOT NULL) = $4",
+        )
+        .bind(table)
+        .bind(index)
+        .bind(is_unique)
+        .bind(is_partial)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            count > 0,
+            "baseline schema is missing index {index} on {table}"
+        );
+    }
+
+    for table in ["debit_notes", "debit_note_items"] {
+        for bit in [16_i16, 8_i16] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) \
+                 FROM pg_trigger t \
+                 JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+                 WHERE tbl.relnamespace = 'public'::regnamespace \
+                   AND tbl.relname = $1 \
+                   AND NOT t.tgisinternal \
+                   AND t.tgenabled <> 'D' \
+                   AND (t.tgtype & $2) <> 0",
+            )
+            .bind(table)
+            .bind(bit)
+            .fetch_one(&pool)
+            .await
+            .expect("catalog introspection query must run");
+            assert!(
+                count > 0,
+                "baseline schema is missing an enabled {table} trigger covering event bit {bit}"
+            );
+        }
+
+        let deferred_constraint: i64 = sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM pg_trigger t \
+             JOIN pg_class tbl ON tbl.oid = t.tgrelid \
+             WHERE tbl.relnamespace = 'public'::regnamespace \
+               AND tbl.relname = $1 \
+               AND NOT t.tgisinternal \
+               AND t.tgenabled <> 'D' \
+               AND t.tgconstraint <> 0 \
+               AND t.tgdeferrable \
+               AND t.tginitdeferred",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("catalog introspection query must run");
+        assert!(
+            deferred_constraint > 0,
+            "baseline schema is missing a DEFERRABLE INITIALLY DEFERRED constraint trigger on {table}"
+        );
+    }
+}
+
 /// S2: `business_profile.document_footer` is a nullable text column bounded
 /// at 300 characters by a named CHECK constraint, so the database remains the
 /// backstop for oversize PDF footers even if an API path is bypassed.

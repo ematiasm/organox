@@ -17,6 +17,10 @@ pub use crate::paging::StatementOrder;
 pub enum CustomerAccountEntryKind {
     /// A completed sale charged to the customer's account (full sale total under Option A).
     SaleCharge,
+    /// An append-only debit note that increased the sale's open balance.
+    DebitNote,
+    /// An append-only debit note that decreased the sale's open balance.
+    PriceCredit,
     /// Money collected from the customer (upfront on a sale or later from the drawer).
     Receipt,
     /// A credit note credited to the customer's account (full note total).
@@ -37,15 +41,30 @@ impl CustomerAccountEntryKind {
             JournalLineKind::Payment => Self::Receipt,
             JournalLineKind::ReturnCredit => Self::CreditNote,
             JournalLineKind::ReturnRefund => Self::ReturnRefund,
+            JournalLineKind::PriceCredit => Self::PriceCredit,
             JournalLineKind::CreditRefund => Self::CreditRefund,
             JournalLineKind::ReversalLeg => Self::Reversal,
             other => panic!("unexpected journal_line_kind on customer_ar account: {other:?}"),
         }
     }
 
+    pub fn from_entry_line(
+        entry_type: crate::ledger::JournalEntryType,
+        kind: crate::ledger::JournalLineKind,
+    ) -> Self {
+        use crate::ledger::{JournalEntryType, JournalLineKind};
+        if entry_type == JournalEntryType::DebitNote && kind == JournalLineKind::Charge {
+            Self::DebitNote
+        } else {
+            Self::from_line_kind(kind)
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SaleCharge => "sale_charge",
+            Self::DebitNote => "debit_note",
+            Self::PriceCredit => "price_credit",
             Self::Receipt => "receipt",
             Self::CreditNote => "credit_note",
             Self::ReturnRefund => "return_refund",
@@ -59,8 +78,8 @@ impl CustomerAccountEntryKind {
     /// posting line's side.
     pub fn sign(self) -> i8 {
         match self {
-            Self::SaleCharge | Self::ReturnRefund | Self::CreditRefund => 1,
-            Self::Receipt | Self::CreditNote => -1,
+            Self::SaleCharge | Self::DebitNote | Self::ReturnRefund | Self::CreditRefund => 1,
+            Self::PriceCredit | Self::Receipt | Self::CreditNote => -1,
             Self::Reversal => 0,
         }
     }
@@ -78,13 +97,15 @@ impl FromStr for CustomerAccountEntryKind {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_ascii_lowercase().as_str() {
             "sale_charge" => Ok(Self::SaleCharge),
+            "debit_note" => Ok(Self::DebitNote),
+            "price_credit" => Ok(Self::PriceCredit),
             "receipt" => Ok(Self::Receipt),
             "credit_note" => Ok(Self::CreditNote),
             "return_refund" => Ok(Self::ReturnRefund),
             "credit_refund" => Ok(Self::CreditRefund),
             "reversal" => Ok(Self::Reversal),
             other => Err(format!(
-                "unknown kind: {other:?} (valid: sale_charge, receipt, credit_note, return_refund, credit_refund, reversal)"
+                "unknown kind: {other:?} (valid: sale_charge, debit_note, price_credit, receipt, credit_note, return_refund, credit_refund, reversal)"
             )),
         }
     }
@@ -102,7 +123,10 @@ pub struct CustomerAccountEntry {
     /// Signed effect on AR balance (`debit - credit`): positive grows debt, negative shrinks it.
     pub amount: Decimal,
     pub sale_id: Option<Uuid>,
+    pub sale_doc_number: Option<i64>,
     pub credit_note_id: Option<Uuid>,
+    pub debit_note_id: Option<Uuid>,
+    pub debit_note_doc_number: Option<i64>,
     /// Sequential document number of the originating sale (`sale_charge`),
     /// credit note (`credit_note`, `return_refund`), operational payment
     /// (`receipt`, `credit_refund`), or reversed document (`reversal`); `None`
@@ -121,6 +145,13 @@ pub struct CustomerAccountEntry {
     /// Journal entry id offset by this contra-entry reversal, or `None` for
     /// original posting lines.
     pub reverses_entry_id: Option<Uuid>,
+    /// Journal entry id of the contra-entry reversal, when this entry was
+    /// reversed.
+    pub reversal_entry_id: Option<Uuid>,
+    /// When this entry's contra-entry reversal was posted.
+    pub reversed_at: Option<DateTime<Utc>>,
+    /// Reason recorded on the contra-entry reversal.
+    pub reversal_reason: Option<String>,
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
@@ -154,6 +185,8 @@ pub struct AccountStatement {
     pub entries: Vec<AccountStatementEntry>,
     pub entries_total: i64,
     pub outstanding_sales: Vec<SaleOutstanding>,
+    pub pending_price_update_total: Decimal,
+    pub pending_price_updates: Vec<crate::debit_notes::pricing::SalePriceUpdatePreview>,
 }
 
 /// One sale allocation attached to a receipt in the write log.
@@ -187,6 +220,49 @@ pub struct ReceiptLogItem {
     pub created_by: Uuid,
     pub operator: Option<crate::auth::ActorRef>,
     pub created_at: DateTime<Utc>,
+}
+
+/// One receipt allocation with debit-note identity resolved for detail views.
+#[derive(Debug, Clone)]
+pub struct ReceiptAllocationDetail {
+    pub sale_id: Uuid,
+    pub sale_doc_number: Option<i64>,
+    pub debit_note_id: Option<Uuid>,
+    pub debit_note_doc_number: Option<i64>,
+    pub amount: Decimal,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One frozen price-update line attached to an allocated debit note.
+#[derive(Debug, Clone)]
+pub struct ReceiptPriceAdjustmentItem {
+    pub product_name: String,
+    pub sku: Option<String>,
+    pub unit_code: String,
+    pub net_quantity: Decimal,
+    pub previous_unit_price: Decimal,
+    pub new_unit_price: Decimal,
+    pub delta_amount: Decimal,
+}
+
+/// One debit note allocated by a receipt, with its frozen line breakdown.
+#[derive(Debug, Clone)]
+pub struct ReceiptPriceAdjustment {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub sale_id: Uuid,
+    pub sale_doc_number: Option<i64>,
+    pub unpaid_ratio: Decimal,
+    pub total: Decimal,
+    pub items: Vec<ReceiptPriceAdjustmentItem>,
+}
+
+/// Receipt detail with debit-note-aware allocations and price adjustments.
+#[derive(Debug, Clone)]
+pub struct ReceiptDetail {
+    pub receipt: ReceiptLogItem,
+    pub allocations: Vec<ReceiptAllocationDetail>,
+    pub price_adjustments: Vec<ReceiptPriceAdjustment>,
 }
 
 /// One customer with an open account position and their open-sale aging buckets.

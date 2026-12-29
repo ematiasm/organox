@@ -2430,3 +2430,309 @@ async fn baseline_receipt_and_credit_refund_without_payments_header_read_cleanly
     assert_eq!(detail["doc_number"], Value::Null);
     assert_eq!(detail["reference_number"], Value::Null);
 }
+
+// =========================================================================
+// Unpaid sale price-update pending previews and debit-note statement rows
+// =========================================================================
+
+#[sqlx::test(migrations = "./migrations")]
+async fn account_statement_exposes_live_pending_price_updates_and_debit_note_rows(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+
+    let product_id = create_product_with_stock(&app, &cookie, "SKU-P", "100.00", "10.00").await;
+    let customer_id =
+        create_customer(&app, &cookie, "Pending Co", Some("30-12345678-1"), None).await;
+    let (sale_id, completed) =
+        complete_on_account_sale(&app, &cookie, customer_id, product_id, "2", "200.00", None).await;
+    let sale_doc_number = completed["doc_number"].as_i64().expect("sale doc number");
+    sqlx::query("UPDATE products SET price = 120.00 WHERE id = $1")
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .expect("price increase");
+
+    // Disabled by default: cheap empty preview on the account response.
+    let (status, disabled) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "disabled account: {disabled}");
+    assert_eq!(disabled["pending_price_update_total"], "0.00");
+    assert_eq!(
+        disabled["pending_price_updates"].as_array().unwrap().len(),
+        0
+    );
+
+    let (status, settings) = send(
+        &app,
+        "PATCH",
+        "/api/v1/settings",
+        Some(&cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "immediately",
+            "unpaid_sale_price_update_direction": "up_only",
+            "unpaid_sale_price_update_allow_waive": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enable price updates: {settings}");
+
+    let (status, account) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enabled account: {account}");
+    assert_eq!(account["pending_price_update_total"], "40.00");
+    let pending = account["pending_price_updates"].as_array().unwrap();
+    assert_eq!(pending.len(), 1, "pending preview: {account}");
+    let sale_preview = &pending[0];
+    assert_eq!(sale_preview["sale_id"], sale_id.to_string());
+    assert_eq!(sale_preview["sale_doc_number"], sale_doc_number);
+    assert_eq!(sale_preview["open_outstanding"], "200.00");
+    assert_eq!(sale_preview["unpaid_ratio"], "1.000000");
+    assert_eq!(sale_preview["baseline_basket_total"], "200.00");
+    assert_eq!(sale_preview["new_basket_total"], "240.00");
+    assert_eq!(sale_preview["delta_total"], "40.00");
+    assert_eq!(sale_preview["updated_outstanding"], "240.00");
+    let items = sale_preview["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["product_name"], "Item SKU-P");
+    assert_eq!(items[0]["sku"], "SKU-P");
+    assert_eq!(items[0]["unit_code"], "unit");
+    assert_eq!(items[0]["net_quantity"], "2");
+    assert_eq!(items[0]["previous_unit_price"], "100.00");
+    assert_eq!(items[0]["new_unit_price"], "120.00");
+    assert_eq!(items[0]["delta_amount"], "40.00");
+
+    // Emit the debit note manually and verify the statement row and balances.
+    let (status, emitted) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/debit-notes"),
+        Some(&cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "emit DN: {emitted}");
+    let dn = &emitted["debit_notes"][0];
+    let dn_id = dn["id"].as_str().expect("dn id");
+    let dn_doc_number = dn["doc_number"].as_i64().expect("dn doc number");
+
+    let (status, with_dn) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "account with DN: {with_dn}");
+    assert_eq!(with_dn["balance"], "240.00");
+    assert_eq!(with_dn["outstanding_total"], "240.00");
+    assert_eq!(with_dn["pending_price_update_total"], "0.00");
+    assert_eq!(
+        with_dn["pending_price_updates"].as_array().unwrap().len(),
+        0
+    );
+
+    let entries = with_dn["entries"].as_array().unwrap();
+    let dn_entry = entries
+        .iter()
+        .find(|entry| entry["kind"] == "debit_note")
+        .expect("debit_note statement row");
+    assert_eq!(dn_entry["amount"], "40.00");
+    assert_eq!(dn_entry["debit_note_id"], dn_id);
+    assert_eq!(dn_entry["debit_note_doc_number"], dn_doc_number);
+    assert_eq!(dn_entry["doc_number"], dn_doc_number);
+    assert_eq!(dn_entry["sale_id"], sale_id.to_string());
+    assert_eq!(dn_entry["sale_doc_number"], sale_doc_number);
+    assert_eq!(dn_entry["is_reversed"], false);
+    assert_eq!(dn_entry["reverses_entry_id"], Value::Null);
+
+    let open = with_dn["outstanding_sales"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["charged"], "240.00");
+    assert_eq!(open[0]["cancelled"], "0.00");
+    assert_eq!(open[0]["allocated"], "0.00");
+    assert_eq!(open[0]["outstanding"], "240.00");
+
+    // Receivables aging reflects the debit-note charge on the open sale.
+    let (status, receivables) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "receivables: {receivables}");
+    let row = receivables["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["customer_id"] == customer_id.to_string())
+        .expect("customer in receivables");
+    assert_eq!(row["outstanding_total"], "240.00");
+    assert_eq!(row["aging"]["days_0_30"], "240.00");
+
+    // Reversal marks the original debit-note row reversed and restores the preview.
+    let (status, _reversed) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/debit-notes/{dn_id}/reverse"),
+        Some(&cookie),
+        Some(json!({ "reason": "Corrected price" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse DN");
+    let (status, after_reversal) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "account after reversal: {after_reversal}"
+    );
+    assert_eq!(after_reversal["balance"], "200.00");
+    assert_eq!(after_reversal["pending_price_update_total"], "40.00");
+    let entries = after_reversal["entries"].as_array().unwrap();
+    let reversed_dn = entries
+        .iter()
+        .find(|entry| entry["kind"] == "debit_note")
+        .expect("original debit_note row");
+    assert_eq!(reversed_dn["is_reversed"], true);
+    assert!(reversed_dn["reversal_entry_id"].is_string());
+    assert!(reversed_dn["reversed_at"].is_string());
+    assert_eq!(reversed_dn["reversal_reason"], "Corrected price");
+    let reversal_row = entries
+        .iter()
+        .find(|entry| entry["kind"] == "reversal")
+        .expect("reversal row");
+    assert_eq!(reversal_row["amount"], "-40.00");
+    assert_eq!(reversal_row["debit_note_id"], dn_id);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn account_statement_price_credit_rows_and_outstanding_include_decreases(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+
+    let product_id = create_product_with_stock(&app, &cookie, "SKU-DOWN", "100.00", "10.00").await;
+    let customer_id = create_customer(&app, &cookie, "Decrease Co", None, None).await;
+    let (sale_id, _) =
+        complete_on_account_sale(&app, &cookie, customer_id, product_id, "2", "200.00", None).await;
+    sqlx::query("UPDATE products SET price = 80.00 WHERE id = $1")
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .expect("price decrease");
+    let (status, _settings) = send(
+        &app,
+        "PATCH",
+        "/api/v1/settings",
+        Some(&cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "immediately",
+            "unpaid_sale_price_update_direction": "both",
+            "unpaid_sale_price_update_allow_waive": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, preview) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "downward preview: {preview}");
+    assert_eq!(preview["pending_price_update_total"], "-40.00");
+    assert_eq!(
+        preview["pending_price_updates"][0]["updated_outstanding"],
+        "160.00"
+    );
+
+    let (status, emitted) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/debit-notes"),
+        Some(&cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "downward DN: {emitted}");
+    let dn = &emitted["debit_notes"][0];
+    let dn_id = dn["id"].as_str().unwrap();
+    let dn_doc_number = dn["doc_number"].as_i64().unwrap();
+
+    let (status, account) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "account with price credit: {account}"
+    );
+    assert_eq!(account["balance"], "160.00");
+    assert_eq!(account["outstanding_total"], "160.00");
+    let entries = account["entries"].as_array().unwrap();
+    let price_credit = entries
+        .iter()
+        .find(|entry| entry["kind"] == "price_credit")
+        .expect("price_credit statement row");
+    assert_eq!(price_credit["amount"], "-40.00");
+    assert_eq!(price_credit["debit_note_id"], dn_id);
+    assert_eq!(price_credit["debit_note_doc_number"], dn_doc_number);
+    assert_eq!(price_credit["sale_id"], sale_id.to_string());
+    assert!(price_credit["sale_doc_number"].is_i64());
+
+    let open = account["outstanding_sales"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["charged"], "200.00");
+    assert_eq!(open[0]["cancelled"], "40.00");
+    assert_eq!(open[0]["outstanding"], "160.00");
+
+    let (status, receivables) = send(
+        &app,
+        "GET",
+        "/api/v1/accounts/receivables",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "receivables: {receivables}");
+    let row = receivables["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["customer_id"] == customer_id.to_string())
+        .expect("customer in receivables");
+    assert_eq!(row["outstanding_total"], "160.00");
+    assert_eq!(row["aging"]["days_0_30"], "160.00");
+}

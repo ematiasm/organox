@@ -7087,3 +7087,1482 @@ async fn insert_operational_payment_persists_single_and_multi_tender_payments_mo
     ));
     tx.rollback().await.unwrap();
 }
+
+async fn insert_debit_note_row(
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    sale: Uuid,
+    customer: Uuid,
+    total: Decimal,
+) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO debit_notes
+            (id, sale_id, customer_id, customer_name, total, unpaid_ratio,
+             baseline_basket_total, new_basket_total, trigger_source, created_by)
+         VALUES ($1, $2, $3, 'Customer', $4, 1.000000, 100.00, 120.00, 'manual_customer', $5)",
+    )
+    .bind(id)
+    .bind(sale)
+    .bind(customer)
+    .bind(total)
+    .bind(actor)
+    .execute(&mut *conn)
+    .await
+    .expect("insert debit note header");
+    id
+}
+
+async fn insert_debit_note_item_row(
+    conn: &mut sqlx::PgConnection,
+    debit_note: Uuid,
+    sale: Uuid,
+    sale_item: Uuid,
+    product: Uuid,
+    delta: Decimal,
+) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO debit_note_items
+            (id, debit_note_id, sale_id, sale_item_id, product_id, product_name, sku,
+             unit_code, net_quantity, previous_unit_price, new_unit_price, delta_amount)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', 1, 10.00, 12.00, $6)",
+    )
+    .bind(id)
+    .bind(debit_note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .bind(delta)
+    .execute(&mut *conn)
+    .await
+    .expect("insert debit note item");
+    id
+}
+
+async fn seed_debit_note_with_item(
+    pool: &PgPool,
+    actor: Uuid,
+    sale: Uuid,
+    sale_item: Uuid,
+    product: Uuid,
+    customer: Uuid,
+    delta: Decimal,
+) -> (Uuid, Uuid) {
+    let mut tx = pool.begin().await.expect("begin debit note seed");
+    let note_id = insert_debit_note_row(&mut tx, actor, sale, customer, delta).await;
+    let item_id =
+        insert_debit_note_item_row(&mut tx, note_id, sale, sale_item, product, delta).await;
+    tx.commit().await.expect("commit debit note seed");
+    (note_id, item_id)
+}
+
+async fn seed_receipt_payment_line(
+    pool: &PgPool,
+    actor: Uuid,
+    ar_account: Uuid,
+    wallet_account: Uuid,
+    method_id: Uuid,
+    amount: Decimal,
+) -> Uuid {
+    let entry_id = Uuid::now_v7();
+    let cash_line_id = Uuid::now_v7();
+    let payment_line_id = Uuid::now_v7();
+    let mut tx = pool.begin().await.expect("begin receipt line seed");
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)\n         VALUES ($1, 'receipt', $2)",
+    )
+    .bind(entry_id)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert receipt entry");
+    sqlx::query(
+        "INSERT INTO journal_lines\n            (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id)\n         VALUES ($1, $2, 1, $3, 'cash_leg', $5, 0.00, $4)",
+    )
+    .bind(cash_line_id)
+    .bind(entry_id)
+    .bind(wallet_account)
+    .bind(method_id)
+    .bind(amount)
+    .execute(&mut *tx)
+    .await
+    .expect("insert receipt cash line");
+    sqlx::query(
+        "INSERT INTO journal_lines\n            (id, entry_id, line_no, account_id, line_kind, debit, credit, counterpart_line_id)\n         VALUES ($1, $2, 2, $3, 'payment', 0.00, $5, $4)",
+    )
+    .bind(payment_line_id)
+    .bind(entry_id)
+    .bind(ar_account)
+    .bind(cash_line_id)
+    .bind(amount)
+    .execute(&mut *tx)
+    .await
+    .expect("insert receipt payment line");
+    tx.commit().await.expect("commit receipt lines");
+    payment_line_id
+}
+
+async fn seed_debit_note_entry(
+    pool: &PgPool,
+    actor: Uuid,
+    debit_note: Uuid,
+    ar_account: Uuid,
+    amount: Decimal,
+    upward: bool,
+) -> (Uuid, Uuid) {
+    let entry_id = Uuid::now_v7();
+    let ar_line_id = Uuid::now_v7();
+    let revenue_line_id = Uuid::now_v7();
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    let mut tx = pool.begin().await.expect("begin debit note entry seed");
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, created_by)
+         VALUES ($1, 'debit_note', $2, $3)",
+    )
+    .bind(entry_id)
+    .bind(debit_note)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert debit note journal entry");
+
+    if upward {
+        sqlx::query(
+            "INSERT INTO journal_lines
+                (id, entry_id, line_no, account_id, line_kind, debit, credit)
+             VALUES
+               ($1, $3, 1, $4, 'charge', $5, 0.00),
+               ($2, $3, 2, $6, 'revenue_leg', 0.00, $5)",
+        )
+        .bind(ar_line_id)
+        .bind(revenue_line_id)
+        .bind(entry_id)
+        .bind(ar_account)
+        .bind(amount)
+        .bind(revenue_account)
+        .execute(&mut *tx)
+        .await
+        .expect("insert upward debit note lines");
+    } else {
+        sqlx::query(
+            "INSERT INTO journal_lines
+                (id, entry_id, line_no, account_id, line_kind, debit, credit)
+             VALUES
+               ($1, $3, 1, $4, 'price_credit', 0.00, $5),
+               ($2, $3, 2, $6, 'revenue_leg', $5, 0.00)",
+        )
+        .bind(ar_line_id)
+        .bind(revenue_line_id)
+        .bind(entry_id)
+        .bind(ar_account)
+        .bind(amount)
+        .bind(revenue_account)
+        .execute(&mut *tx)
+        .await
+        .expect("insert downward debit note lines");
+    }
+
+    tx.commit().await.expect("commit debit note journal entry");
+    (entry_id, ar_line_id)
+}
+
+async fn seed_sale_completion_entry(
+    pool: &PgPool,
+    actor: Uuid,
+    sale: Uuid,
+    ar_account: Uuid,
+    amount: Decimal,
+) -> (Uuid, Uuid) {
+    let entry_id = Uuid::now_v7();
+    let charge_line_id = Uuid::now_v7();
+    let revenue_line_id = Uuid::now_v7();
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    let mut tx = pool.begin().await.expect("begin sale entry seed");
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, sale_id, created_by)
+         VALUES ($1, 'sale_completion', $2, $3)",
+    )
+    .bind(entry_id)
+    .bind(sale)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert sale completion entry");
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'charge', $5, 0.00),
+           ($2, $3, 2, $6, 'revenue_leg', 0.00, $5)",
+    )
+    .bind(charge_line_id)
+    .bind(revenue_line_id)
+    .bind(entry_id)
+    .bind(ar_account)
+    .bind(amount)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert sale completion lines");
+    tx.commit().await.expect("commit sale completion entry");
+    (entry_id, charge_line_id)
+}
+
+async fn try_insert_credit_note_header(
+    pool: &PgPool,
+    sale: Uuid,
+    actor: Uuid,
+    total: Decimal,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO credit_notes (id, sale_id, total, reason, created_by)
+         VALUES ($1, $2, $3, 'Return', $4)",
+    )
+    .bind(id)
+    .bind(sale)
+    .bind(total)
+    .bind(actor)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn try_insert_credit_note_item(
+    pool: &PgPool,
+    note: Uuid,
+    sale: Uuid,
+    sale_item: Uuid,
+    product: Uuid,
+    quantity: Decimal,
+    unit_price: Decimal,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO credit_note_items
+            (id, credit_note_id, sale_id, sale_item_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, $4, $5, 'Product', NULL, 'unit', $6, $7)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(note)
+    .bind(sale)
+    .bind(sale_item)
+    .bind(product)
+    .bind(quantity)
+    .bind(unit_price)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[sqlx::test]
+async fn app_settings_unpaid_sale_price_update_defaults_and_checks(pool: PgPool) {
+    let (enabled, timing, direction, allow_waive): (bool, String, String, bool) = sqlx::query_as(
+        "SELECT unpaid_sale_price_update_enabled,
+                unpaid_sale_price_update_timing,
+                unpaid_sale_price_update_direction,
+                unpaid_sale_price_update_allow_waive
+         FROM app_settings WHERE id = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read app_settings price update defaults");
+
+    assert!(!enabled);
+    assert_eq!(timing, "immediately");
+    assert_eq!(direction, "up_only");
+    assert!(allow_waive);
+
+    sqlx::query(
+        "UPDATE app_settings
+         SET unpaid_sale_price_update_enabled = true,
+             unpaid_sale_price_update_timing = 'after_due_date',
+             unpaid_sale_price_update_direction = 'both',
+             unpaid_sale_price_update_allow_waive = false
+         WHERE id = true",
+    )
+    .execute(&pool)
+    .await
+    .expect("valid price update settings must persist");
+
+    for sql in [
+        "UPDATE app_settings SET unpaid_sale_price_update_timing = 'late' WHERE id = true",
+        "UPDATE app_settings SET unpaid_sale_price_update_direction = 'down_only' WHERE id = true",
+    ] {
+        let err = sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .expect_err("invalid price update setting must fail CHECK");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    }
+}
+
+#[sqlx::test]
+async fn debit_notes_and_items_are_append_only(pool: PgPool) {
+    let actor = seed_actor(&pool, "debit-append-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (note_id, item_id) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer,
+        dec!(20.00),
+    )
+    .await;
+
+    for sql in [
+        "UPDATE debit_notes SET note = 'Tampered' WHERE id = $1",
+        "DELETE FROM debit_notes WHERE id = $1",
+    ] {
+        let err = sqlx::query(sql)
+            .bind(note_id)
+            .execute(&pool)
+            .await
+            .expect_err("debit_notes must be append-only");
+        assert!(
+            err.to_string().contains("append-only"),
+            "unexpected error: {err}"
+        );
+    }
+
+    for sql in [
+        "UPDATE debit_note_items SET net_quantity = 2 WHERE id = $1",
+        "DELETE FROM debit_note_items WHERE id = $1",
+    ] {
+        let err = sqlx::query(sql)
+            .bind(item_id)
+            .execute(&pool)
+            .await
+            .expect_err("debit_note_items must be append-only");
+        assert!(
+            err.to_string().contains("append-only"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn receipt_emitted_debit_notes_is_append_only_and_validates_receipt_lines(pool: PgPool) {
+    let actor = seed_actor(&pool, "receipt-bridge-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer_a, ar_a) = seed_customer_with_account(&pool, "Alice").await;
+    let (_customer_b, ar_b) = seed_customer_with_account(&pool, "Bob").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer_a,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (_, charge_line) = seed_sale_completion_entry(&pool, actor, sale, ar_a, dec!(100.00)).await;
+    let (debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer_a,
+        dec!(20.00),
+    )
+    .await;
+    let (_wallet_id, wallet_account, method_id) =
+        seed_wallet_and_method_with_account(&pool, "Cash", "Cash Method").await;
+    let receipt_line_a =
+        seed_receipt_payment_line(&pool, actor, ar_a, wallet_account, method_id, dec!(100.00))
+            .await;
+    let receipt_line_b =
+        seed_receipt_payment_line(&pool, actor, ar_b, wallet_account, method_id, dec!(100.00))
+            .await;
+
+    let err = sqlx::query(
+        "INSERT INTO receipt_emitted_debit_notes (receipt_line_id, debit_note_id) VALUES ($1, $2)",
+    )
+    .bind(charge_line)
+    .bind(debit_note)
+    .execute(&pool)
+    .await
+    .expect_err("non-payment line must be rejected");
+    assert!(
+        err.to_string().contains("payment"),
+        "unexpected error: {err}"
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO receipt_emitted_debit_notes (receipt_line_id, debit_note_id) VALUES ($1, $2)",
+    )
+    .bind(receipt_line_b)
+    .bind(debit_note)
+    .execute(&pool)
+    .await
+    .expect_err("mismatched customer payment line must be rejected");
+    assert!(
+        err.to_string().contains("customer does not match"),
+        "unexpected error: {err}"
+    );
+
+    sqlx::query(
+        "INSERT INTO receipt_emitted_debit_notes (receipt_line_id, debit_note_id) VALUES ($1, $2)",
+    )
+    .bind(receipt_line_a)
+    .bind(debit_note)
+    .execute(&pool)
+    .await
+    .expect("matching customer payment line must be accepted");
+
+    for sql in [
+        "UPDATE receipt_emitted_debit_notes SET created_at = now()\n         WHERE receipt_line_id = $1 AND debit_note_id = $2",
+        "DELETE FROM receipt_emitted_debit_notes\n         WHERE receipt_line_id = $1 AND debit_note_id = $2",
+    ] {
+        let err = sqlx::query(sql)
+            .bind(receipt_line_a)
+            .bind(debit_note)
+            .execute(&pool)
+            .await
+            .expect_err("receipt_emitted_debit_notes must be append-only");
+        assert!(
+            err.to_string().contains("append-only"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn debit_notes_enforce_item_completeness_and_sale_consistency(pool: PgPool) {
+    let actor = seed_actor(&pool, "debit-invariant-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer_a = seed_customer(&pool, "Alice").await;
+    let customer_b = seed_customer(&pool, "Bob").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer_a,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (other_sale, other_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer_a,
+        product,
+        dec!(2),
+        dec!(10.00),
+        dec!(20.00),
+    )
+    .await;
+
+    // Header without items fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin no-items tx");
+    insert_debit_note_row(&mut tx, actor, sale, customer_a, dec!(20.00)).await;
+    let err = tx
+        .commit()
+        .await
+        .expect_err("debit note must require at least one item");
+    assert!(
+        err.to_string().contains("at least 1 item"),
+        "unexpected error: {err}"
+    );
+
+    // Item delta sum mismatch fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin sum mismatch tx");
+    let note = insert_debit_note_row(&mut tx, actor, sale, customer_a, dec!(20.00)).await;
+    insert_debit_note_item_row(&mut tx, note, sale, sale_item, product, dec!(19.00)).await;
+    let err = tx
+        .commit()
+        .await
+        .expect_err("debit note item delta sum mismatch must fail");
+    assert!(
+        err.to_string().contains("does not match total"),
+        "unexpected error: {err}"
+    );
+
+    // Item sale_id must match the debit note's sale_id.
+    let mut tx = pool.begin().await.expect("begin item sale mismatch tx");
+    let note = insert_debit_note_row(&mut tx, actor, sale, customer_a, dec!(20.00)).await;
+    insert_debit_note_item_row(&mut tx, note, other_sale, sale_item, product, dec!(20.00)).await;
+    let err = tx
+        .commit()
+        .await
+        .expect_err("item sale_id mismatch must fail");
+    assert!(
+        err.to_string().contains("does not match header sale"),
+        "unexpected error: {err}"
+    );
+
+    // Item sale_item_id must belong to the same sale.
+    let mut tx = pool
+        .begin()
+        .await
+        .expect("begin item sale_item mismatch tx");
+    let note = insert_debit_note_row(&mut tx, actor, sale, customer_a, dec!(20.00)).await;
+    insert_debit_note_item_row(&mut tx, note, sale, other_item, product, dec!(20.00)).await;
+    let err = tx
+        .commit()
+        .await
+        .expect_err("sale item from another sale must fail");
+    assert!(
+        err.to_string().contains("does not belong to sale"),
+        "unexpected error: {err}"
+    );
+
+    // Draft sale is not eligible for a debit note.
+    let draft_sale = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sales (id, customer_id, customer_name, created_by)
+         VALUES ($1, $2, 'Customer', $3)",
+    )
+    .bind(draft_sale)
+    .bind(customer_a)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed draft sale with customer");
+    let draft_item = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+         VALUES ($1, $2, $3, 'Product', NULL, 'unit', 2, 10.00)",
+    )
+    .bind(draft_item)
+    .bind(draft_sale)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("seed draft sale item");
+    let mut tx = pool.begin().await.expect("begin draft sale tx");
+    let note = insert_debit_note_row(&mut tx, actor, draft_sale, customer_a, dec!(20.00)).await;
+    insert_debit_note_item_row(&mut tx, note, draft_sale, draft_item, product, dec!(20.00)).await;
+    let err = tx
+        .commit()
+        .await
+        .expect_err("debit note on a draft sale must fail");
+    assert!(
+        err.to_string().contains("completed sale"),
+        "unexpected error: {err}"
+    );
+
+    // Customer must match the sale's customer.
+    let mut tx = pool.begin().await.expect("begin customer mismatch tx");
+    let note = insert_debit_note_row(&mut tx, actor, sale, customer_b, dec!(20.00)).await;
+    insert_debit_note_item_row(&mut tx, note, sale, sale_item, product, dec!(20.00)).await;
+    let err = tx
+        .commit()
+        .await
+        .expect_err("debit note customer mismatch must fail");
+    assert!(
+        err.to_string().contains("customer does not match sale"),
+        "unexpected error: {err}"
+    );
+}
+
+#[sqlx::test]
+async fn journal_entries_enforce_debit_note_source_uniqueness_and_balance(pool: PgPool) {
+    let actor = seed_actor(&pool, "debit-entry-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer,
+        dec!(20.00),
+    )
+    .await;
+    let (second_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer,
+        dec!(30.00),
+    )
+    .await;
+    let revenue_account = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+
+    // Missing source is rejected by source_matches_type.
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, created_by)
+         VALUES ($1, 'debit_note', $2)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("debit_note entry requires debit_note_id");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("journal_entries_source_matches_type"),
+        "{err}"
+    );
+
+    // More than one source FK is rejected by single_source.
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, sale_id, created_by)
+         VALUES ($1, 'debit_note', $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(debit_note)
+    .bind(sale)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("debit_note entry cannot carry another source");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("journal_entries_single_source"),
+        "{err}"
+    );
+
+    // Non-document entry carrying debit_note_id is rejected.
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, created_by)
+         VALUES ($1, 'receipt', $2, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(debit_note)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("receipt entry cannot carry debit_note_id");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("journal_entries_source_matches_type"),
+        "{err}"
+    );
+
+    // Unbalanced debit note journal entry fails at COMMIT.
+    let mut tx = pool.begin().await.expect("begin unbalanced debit entry tx");
+    let bad_entry = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, created_by)
+         VALUES ($1, 'debit_note', $2, $3)",
+    )
+    .bind(bad_entry)
+    .bind(second_note)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert unbalanced debit note header");
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'charge', 30.00, 0.00),
+           ($2, $3, 2, $5, 'revenue_leg', 0.00, 29.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(bad_entry)
+    .bind(ar_account)
+    .bind(revenue_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert unbalanced debit note lines");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("unbalanced debit note entry must fail");
+    assert!(
+        err.to_string().contains("unbalanced"),
+        "unexpected error: {err}"
+    );
+
+    // Valid balanced upward debit note entry commits and is unique per debit note.
+    seed_debit_note_entry(&pool, actor, debit_note, ar_account, dec!(20.00), true).await;
+    let err = sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, created_by)
+         VALUES ($1, 'debit_note', $2, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(debit_note)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("a second journal entry for the same debit note must fail");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23505"), "{err}");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("journal_entries_one_per_debit_note"),
+        "{err}"
+    );
+
+    let (balance, outstanding): (Decimal, Decimal) = sqlx::query_as(
+        "SELECT balance, outstanding_total
+         FROM ledger_party_balances
+         WHERE account_id = $1",
+    )
+    .bind(ar_account)
+    .fetch_one(&pool)
+    .await
+    .expect("read ledger_party_balances");
+    assert_eq!(balance, dec!(20.00));
+    assert_eq!(outstanding, dec!(20.00));
+}
+
+#[sqlx::test]
+async fn price_credit_lines_allocate_against_sale_charges_and_affect_party_balances(pool: PgPool) {
+    let actor = seed_actor(&pool, "price-credit-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (_, _, method_id) = seed_wallet_and_method_with_account(&pool, "Cash", "Cash Method").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (_, charge_line) =
+        seed_sale_completion_entry(&pool, actor, sale, ar_account, dec!(100.00)).await;
+
+    let (debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer,
+        dec!(-20.00),
+    )
+    .await;
+    let (validation_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer,
+        dec!(-5.00),
+    )
+    .await;
+
+    // price_credit must post to credit.
+    let mut tx = pool.begin().await.expect("begin price_credit debit tx");
+    let entry = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, created_by)
+         VALUES ($1, 'debit_note', $2, $3)",
+    )
+    .bind(entry)
+    .bind(validation_note)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert validation entry");
+    let err = sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES ($1, $2, 1, $3, 'price_credit', 5.00, 0.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(entry)
+    .bind(ar_account)
+    .execute(&mut *tx)
+    .await
+    .expect_err("price_credit must post to credit");
+    assert!(
+        err.to_string().contains("must post to credit"),
+        "unexpected error: {err}"
+    );
+    tx.rollback().await.expect("rollback price_credit debit tx");
+
+    // price_credit must not set counterpart_line_id.
+    let mut tx = pool
+        .begin()
+        .await
+        .expect("begin price_credit counterpart tx");
+    let entry = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, created_by)
+         VALUES ($1, 'debit_note', $2, $3)",
+    )
+    .bind(entry)
+    .bind(validation_note)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert validation entry");
+    let err = sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit, counterpart_line_id)
+         VALUES ($1, $2, 1, $3, 'price_credit', 0.00, 5.00, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(entry)
+    .bind(ar_account)
+    .bind(charge_line)
+    .execute(&mut *tx)
+    .await
+    .expect_err("price_credit must not set counterpart_line_id");
+    assert!(
+        err.to_string().contains("counterpart_line_id"),
+        "unexpected error: {err}"
+    );
+    tx.rollback()
+        .await
+        .expect("rollback price_credit counterpart tx");
+
+    // price_credit must not set payment_method_id.
+    let mut tx = pool.begin().await.expect("begin price_credit method tx");
+    let entry = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, debit_note_id, created_by)
+         VALUES ($1, 'debit_note', $2, $3)",
+    )
+    .bind(entry)
+    .bind(validation_note)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert validation entry");
+    let err = sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit, payment_method_id)
+         VALUES ($1, $2, 1, $3, 'price_credit', 0.00, 5.00, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(entry)
+    .bind(ar_account)
+    .bind(method_id)
+    .execute(&mut *tx)
+    .await
+    .expect_err("price_credit must not set payment_method_id");
+    assert!(
+        err.to_string().contains("payment_method_id"),
+        "unexpected error: {err}"
+    );
+    tx.rollback()
+        .await
+        .expect("rollback price_credit method tx");
+
+    // Valid downward debit note entry posts price_credit on customer_ar.
+    let (debit_entry, price_credit_line) =
+        seed_debit_note_entry(&pool, actor, debit_note, ar_account, dec!(20.00), false).await;
+
+    let balances: (Decimal, Decimal, Decimal, Decimal, Decimal) = sqlx::query_as(
+        "SELECT balance, charged_total, credited_total, outstanding_total, available_credit
+         FROM ledger_party_balances
+         WHERE account_id = $1",
+    )
+    .bind(ar_account)
+    .fetch_one(&pool)
+    .await
+    .expect("read balances before allocation");
+    assert_eq!(
+        balances,
+        (
+            dec!(80.00),
+            dec!(100.00),
+            dec!(20.00),
+            dec!(100.00),
+            dec!(20.00)
+        )
+    );
+    assert_eq!(balances.0, balances.3 - balances.4);
+
+    // price_credit cancels open debt on the sale charge.
+    sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 20.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(price_credit_line)
+    .bind(charge_line)
+    .execute(&pool)
+    .await
+    .expect("price_credit allocation must commit");
+
+    let balances: (Decimal, Decimal, Decimal, Decimal, Decimal) = sqlx::query_as(
+        "SELECT balance, charged_total, credited_total, outstanding_total, available_credit
+         FROM ledger_party_balances
+         WHERE account_id = $1",
+    )
+    .bind(ar_account)
+    .fetch_one(&pool)
+    .await
+    .expect("read balances after allocation");
+    assert_eq!(
+        balances,
+        (
+            dec!(80.00),
+            dec!(100.00),
+            dec!(20.00),
+            dec!(80.00),
+            dec!(0.00)
+        )
+    );
+    assert_eq!(balances.0, balances.3 - balances.4);
+
+    // A second charge on the same account lets us probe over-allocation bounds.
+    let (second_sale, _) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(5),
+        dec!(10.00),
+        dec!(50.00),
+    )
+    .await;
+    let (_, second_charge) =
+        seed_sale_completion_entry(&pool, actor, second_sale, ar_account, dec!(50.00)).await;
+    let mut tx = pool.begin().await.expect("begin over-allocation tx");
+    sqlx::query(
+        "INSERT INTO ledger_allocations (id, source_line_id, target_line_id, amount)
+         VALUES ($1, $2, $3, 1.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(price_credit_line)
+    .bind(second_charge)
+    .execute(&mut *tx)
+    .await
+    .expect("insert over-allocation");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("over-allocating a price_credit source must fail");
+    assert!(
+        err.to_string().contains("exceed line amount"),
+        "unexpected error: {err}"
+    );
+
+    // Reversing the debit note entry excludes its price_credit from balances.
+    let mut tx = pool.begin().await.expect("begin debit note reversal tx");
+    let reversal_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $2, $3)",
+    )
+    .bind(reversal_id)
+    .bind(debit_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert debit note reversal header");
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'reversal_leg', 20.00, 0.00),
+           ($2, $3, 2, $5, 'reversal_leg', 0.00, 20.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(reversal_id)
+    .bind(ar_account)
+    .bind(Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap())
+    .execute(&mut *tx)
+    .await
+    .expect("insert debit note reversal lines");
+    tx.commit().await.expect("commit debit note reversal");
+
+    let balances: (Decimal, Decimal, Decimal, Decimal, Decimal) = sqlx::query_as(
+        "SELECT balance, charged_total, credited_total, outstanding_total, available_credit
+         FROM ledger_party_balances
+         WHERE account_id = $1",
+    )
+    .bind(ar_account)
+    .fetch_one(&pool)
+    .await
+    .expect("read balances after reversal");
+    assert_eq!(
+        balances,
+        (
+            dec!(150.00),
+            dec!(150.00),
+            dec!(0.00),
+            dec!(150.00),
+            dec!(0.00)
+        )
+    );
+    assert_eq!(balances.0, balances.3 - balances.4);
+}
+
+#[sqlx::test]
+async fn credit_note_effective_price_accepts_revalued_line_and_caps_total(pool: PgPool) {
+    let actor = seed_actor(&pool, "credit-price-100-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer,
+        dec!(20.00),
+    )
+    .await;
+    seed_debit_note_entry(&pool, actor, debit_note, ar_account, dec!(20.00), true).await;
+
+    // Original unit price is no longer accepted while the debit note is active.
+    let wrong_note = try_insert_credit_note_header(&pool, sale, actor, dec!(0.00))
+        .await
+        .expect("insert zero-total credit note header");
+    let err = try_insert_credit_note_item(
+        &pool,
+        wrong_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(10.00),
+    )
+    .await
+    .expect_err("original price must be rejected after revaluation");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
+
+    // Effective unit price (10 * 10 + 20) / 10 = 12.00 is accepted.
+    let good_note = try_insert_credit_note_header(&pool, sale, actor, dec!(24.00))
+        .await
+        .expect("insert effective-price credit note");
+    try_insert_credit_note_item(
+        &pool,
+        good_note,
+        sale,
+        sale_item,
+        product,
+        dec!(2),
+        dec!(12.00),
+    )
+    .await
+    .expect("effective unit price must be accepted");
+
+    // Cumulative credit note total is capped at 100 + 20 = 120.
+    let over = try_insert_credit_note_header(&pool, sale, actor, dec!(97.00))
+        .await
+        .expect_err("over-crediting effective total must be rejected");
+    assert!(
+        over.to_string().contains("exceeds sale"),
+        "unexpected error: {over}"
+    );
+    try_insert_credit_note_header(&pool, sale, actor, dec!(96.00))
+        .await
+        .expect("credit notes up to the effective total must be accepted");
+}
+
+#[sqlx::test]
+async fn credit_note_effective_price_supports_partially_paid_sale(pool: PgPool) {
+    let actor = seed_actor(&pool, "credit-price-50-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(4),
+        dec!(10.00),
+        dec!(40.00),
+    )
+    .await;
+    let (debit_note, _) =
+        seed_debit_note_with_item(&pool, actor, sale, sale_item, product, customer, dec!(4.00))
+            .await;
+    seed_debit_note_entry(&pool, actor, debit_note, ar_account, dec!(4.00), true).await;
+
+    let wrong_note = try_insert_credit_note_header(&pool, sale, actor, dec!(0.00))
+        .await
+        .expect("insert zero-total credit note header");
+    let err = try_insert_credit_note_item(
+        &pool,
+        wrong_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(12.00),
+    )
+    .await
+    .expect_err("original-update price must not be used for a partially paid sale");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
+
+    // Effective price for the 50% unpaid delta = (4 * 10 + 4) / 4 = 11.00.
+    let good_note = try_insert_credit_note_header(&pool, sale, actor, dec!(11.00))
+        .await
+        .expect("insert partial-payment credit note");
+    try_insert_credit_note_item(
+        &pool,
+        good_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(11.00),
+    )
+    .await
+    .expect("partial-payment effective unit price must be accepted");
+
+    // Cap is 40 + 4 = 44; existing 11, so 33 more is fine and 33.01 is not.
+    let over = try_insert_credit_note_header(&pool, sale, actor, dec!(33.01))
+        .await
+        .expect_err("over-crediting partial-payment effective total must be rejected");
+    assert!(
+        over.to_string().contains("exceeds sale"),
+        "unexpected error: {over}"
+    );
+    try_insert_credit_note_header(&pool, sale, actor, dec!(33.00))
+        .await
+        .expect("credit notes up to the partial-payment effective total must be accepted");
+}
+
+#[sqlx::test]
+async fn debit_note_reversal_restores_original_credit_note_price_and_cap(pool: PgPool) {
+    let actor = seed_actor(&pool, "credit-reversal-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (sale, sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(10),
+        dec!(10.00),
+        dec!(100.00),
+    )
+    .await;
+    let (debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        sale,
+        sale_item,
+        product,
+        customer,
+        dec!(20.00),
+    )
+    .await;
+    let (debit_entry, _) =
+        seed_debit_note_entry(&pool, actor, debit_note, ar_account, dec!(20.00), true).await;
+
+    let effective_note = try_insert_credit_note_header(&pool, sale, actor, dec!(12.00))
+        .await
+        .expect("insert effective-price credit note before reversal");
+    try_insert_credit_note_item(
+        &pool,
+        effective_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(12.00),
+    )
+    .await
+    .expect("effective price accepted before reversal");
+
+    let mut tx = pool.begin().await.expect("begin reversal tx");
+    let reversal_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $2, $3)",
+    )
+    .bind(reversal_id)
+    .bind(debit_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert reversal header");
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'reversal_leg', 0.00, 20.00),
+           ($2, $3, 2, $5, 'reversal_leg', 20.00, 0.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(reversal_id)
+    .bind(ar_account)
+    .bind(Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap())
+    .execute(&mut *tx)
+    .await
+    .expect("insert reversal lines");
+    tx.commit().await.expect("commit reversal");
+
+    // After reversing the +20.00 debit note, 1 unit was already credited at the
+    // revalued 12.00 price, leaving 88.00 of effective value across 9 units, so
+    // the reconciled unit-price range is [9.77, 9.78].
+    let wrong_note = try_insert_credit_note_header(&pool, sale, actor, dec!(0.00))
+        .await
+        .expect("insert zero-total credit note header for rejected prices");
+    let err = try_insert_credit_note_item(
+        &pool,
+        wrong_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(12.00),
+    )
+    .await
+    .expect_err("revalued price must be rejected after reversal");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
+
+    let err = try_insert_credit_note_item(
+        &pool,
+        wrong_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(10.00),
+    )
+    .await
+    .expect_err("original base price must be rejected while a prior revalued credit exists");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
+
+    let restored_note = try_insert_credit_note_header(&pool, sale, actor, dec!(9.78))
+        .await
+        .expect("insert reconciled-price credit note");
+    try_insert_credit_note_item(
+        &pool,
+        restored_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(9.78),
+    )
+    .await
+    .expect("reconciled remaining-value price must be accepted after reversal");
+
+    // Existing notes now total 21.78 (12.00 + 9.78), so 78.23 overflows the
+    // 100.00 ceiling while 78.22 reaches it exactly.
+    let over = try_insert_credit_note_header(&pool, sale, actor, dec!(78.23))
+        .await
+        .expect_err("over-crediting restored total must be rejected");
+    assert!(
+        over.to_string().contains("exceeds sale"),
+        "unexpected error: {over}"
+    );
+    try_insert_credit_note_header(&pool, sale, actor, dec!(78.22))
+        .await
+        .expect("credit notes up to the restored total must be accepted");
+
+    // With no prior revalued credit notes, reversing a debit note restores the
+    // exact original base price 10.00 under Case 1.
+    let (base_sale, base_sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(4),
+        dec!(10.00),
+        dec!(40.00),
+    )
+    .await;
+    let base_prior = try_insert_credit_note_header(&pool, base_sale, actor, dec!(10.00))
+        .await
+        .expect("insert base-price credit note before debit note");
+    try_insert_credit_note_item(
+        &pool,
+        base_prior,
+        base_sale,
+        base_sale_item,
+        product,
+        dec!(1),
+        dec!(10.00),
+    )
+    .await
+    .expect("base price accepted before debit note");
+
+    let (base_debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        base_sale,
+        base_sale_item,
+        product,
+        customer,
+        dec!(10.00),
+    )
+    .await;
+    let (base_debit_entry, _) =
+        seed_debit_note_entry(&pool, actor, base_debit_note, ar_account, dec!(10.00), true).await;
+
+    let mut tx = pool.begin().await.expect("begin base reversal tx");
+    let base_reversal_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $2, $3)",
+    )
+    .bind(base_reversal_id)
+    .bind(base_debit_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert base reversal header");
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'reversal_leg', 0.00, 10.00),
+           ($2, $3, 2, $5, 'reversal_leg', 10.00, 0.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(base_reversal_id)
+    .bind(ar_account)
+    .bind(Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap())
+    .execute(&mut *tx)
+    .await
+    .expect("insert base reversal lines");
+    tx.commit().await.expect("commit base reversal");
+
+    let base_wrong = try_insert_credit_note_header(&pool, base_sale, actor, dec!(0.00))
+        .await
+        .expect("insert zero-total credit note header for rejected base price");
+    let err = try_insert_credit_note_item(
+        &pool,
+        base_wrong,
+        base_sale,
+        base_sale_item,
+        product,
+        dec!(1),
+        dec!(12.00),
+    )
+    .await
+    .expect_err("non-base price must be rejected after base debit-note reversal");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
+
+    let base_restored = try_insert_credit_note_header(&pool, base_sale, actor, dec!(10.00))
+        .await
+        .expect("insert base-price restored credit note");
+    try_insert_credit_note_item(
+        &pool,
+        base_restored,
+        base_sale,
+        base_sale_item,
+        product,
+        dec!(1),
+        dec!(10.00),
+    )
+    .await
+    .expect("exact original base price must be accepted after base debit-note reversal");
+}
+
+#[rustfmt::skip]
+async fn reverse_entry(pool: &PgPool, actor: Uuid, entry: Uuid, ar: Uuid, ar_debit: Decimal, ar_credit: Decimal) -> Result<(), sqlx::Error> {
+    let rev = Uuid::now_v7();
+    let revenue = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+    let sql = format!("INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by) VALUES ('{rev}', 'reversal', '{entry}', '{actor}'); INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit) VALUES (gen_random_uuid(), '{rev}', 1, '{ar}', 'reversal_leg', {ar_debit}, {ar_credit}), (gen_random_uuid(), '{rev}', 2, '{revenue}', 'reversal_leg', {ar_credit}, {ar_debit});");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(pool).await.map(|_| ())
+}
+
+#[sqlx::test]
+#[rustfmt::skip]
+async fn credit_note_item_allows_odd_cent_cap_without_overcredit(pool: PgPool) {
+    let actor = seed_actor(&pool, "odd-cent-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (sale, item) = seed_completed_sale_with_item(&pool, actor, customer, product, dec!(2), dec!(10.00), dec!(20.00)).await;
+    let (dn, _) = seed_debit_note_with_item(&pool, actor, sale, item, product, customer, dec!(0.01)).await;
+    seed_debit_note_entry(&pool, actor, dn, ar_account, dec!(0.01), true).await;
+    let rejected = try_insert_credit_note_header(&pool, sale, actor, dec!(0.00)).await.unwrap();
+    let err = try_insert_credit_note_item(&pool, rejected, sale, item, product, dec!(2), dec!(10.01)).await.unwrap_err();
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    let first = try_insert_credit_note_header(&pool, sale, actor, dec!(10.01)).await.unwrap();
+    try_insert_credit_note_item(&pool, first, sale, item, product, dec!(1), dec!(10.01)).await.unwrap();
+    let second = try_insert_credit_note_header(&pool, sale, actor, dec!(10.00)).await.unwrap();
+    try_insert_credit_note_item(&pool, second, sale, item, product, dec!(1), dec!(10.00)).await.unwrap();
+}
+
+#[sqlx::test]
+#[rustfmt::skip]
+async fn credit_note_item_credits_remaining_value_after_prior_return_and_debit_note(pool: PgPool) {
+    let actor = seed_actor(&pool, "return-before-dn-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (sale, item) = seed_completed_sale_with_item(&pool, actor, customer, product, dec!(2), dec!(10.00), dec!(20.00)).await;
+    let first = try_insert_credit_note_header(&pool, sale, actor, dec!(10.00)).await.unwrap();
+    try_insert_credit_note_item(&pool, first, sale, item, product, dec!(1), dec!(10.00)).await.unwrap();
+    let (dn, _) = seed_debit_note_with_item(&pool, actor, sale, item, product, customer, dec!(2.00)).await;
+    seed_debit_note_entry(&pool, actor, dn, ar_account, dec!(2.00), true).await;
+    let second = try_insert_credit_note_header(&pool, sale, actor, dec!(12.00)).await.unwrap();
+    try_insert_credit_note_item(&pool, second, sale, item, product, dec!(1), dec!(12.00)).await.unwrap();
+}
+
+#[sqlx::test]
+#[rustfmt::skip]
+async fn debit_note_reversal_rejects_active_credit_notes_above_restored_cap(pool: PgPool) {
+    let actor = seed_actor(&pool, "reversal-cap-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let (customer, ar_account) = seed_customer_with_account(&pool, "Alice").await;
+    let (sale, item) = seed_completed_sale_with_item(&pool, actor, customer, product, dec!(1), dec!(100.00), dec!(100.00)).await;
+    let (dn, _) = seed_debit_note_with_item(&pool, actor, sale, item, product, customer, dec!(20.00)).await;
+    let (dn_entry, _) = seed_debit_note_entry(&pool, actor, dn, ar_account, dec!(20.00), true).await;
+    let cn = try_insert_credit_note_header(&pool, sale, actor, dec!(120.00)).await.unwrap();
+    try_insert_credit_note_item(&pool, cn, sale, item, product, dec!(1), dec!(120.00)).await.unwrap();
+
+    let err = reverse_entry(&pool, actor, dn_entry, ar_account, dec!(0.00), dec!(20.00)).await.unwrap_err();
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let (cn_entry, rev) = (Uuid::now_v7(), Uuid::now_v7());
+    let revenue = Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap();
+    let sql = format!("INSERT INTO journal_entries (id, entry_type, credit_note_id, created_by) VALUES ('{cn_entry}', 'credit_note', '{cn}', '{actor}'); INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit) VALUES (gen_random_uuid(), '{cn_entry}', 1, '{revenue}', 'revenue_leg', 120.00, 0.00), (gen_random_uuid(), '{cn_entry}', 2, '{ar_account}', 'return_credit', 0.00, 120.00); INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by) VALUES ('{rev}', 'reversal', '{cn_entry}', '{actor}'); INSERT INTO journal_lines (id, entry_id, line_no, account_id, line_kind, debit, credit) VALUES (gen_random_uuid(), '{rev}', 1, '{revenue}', 'reversal_leg', 0.00, 120.00), (gen_random_uuid(), '{rev}', 2, '{ar_account}', 'reversal_leg', 120.00, 0.00);");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await.unwrap();
+
+    reverse_entry(&pool, actor, dn_entry, ar_account, dec!(0.00), dec!(20.00)).await.unwrap();
+}

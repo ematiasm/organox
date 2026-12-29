@@ -73,6 +73,9 @@ impl WalletMovementKind {
         match (entry_type, is_debit) {
             (JournalEntryType::SaleCompletion, _) => Self::SalePayment,
             (JournalEntryType::CreditNote, _) => Self::SaleRefund,
+            (JournalEntryType::DebitNote, _) => {
+                unreachable!("debit notes never post wallet movements")
+            }
             (JournalEntryType::Receipt, _) => Self::AccountPayment,
             (JournalEntryType::CreditRefund, false) => Self::AccountPaymentRefund,
             (JournalEntryType::CreditRefund, true) => Self::SupplierAccountRefund,

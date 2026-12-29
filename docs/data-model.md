@@ -11,6 +11,9 @@ sources:
   - migrations/0007_payroll_enum.sql
   - migrations/0008_payroll.sql
   - migrations/0009_business_profile_document_footer.sql
+  - migrations/0010_debit_notes_enum.sql
+  - migrations/0011_debit_notes.sql
+  - migrations/0012_credit_note_line_reconciliation.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
   - src/ledger/mod.rs
   - src/money.rs
@@ -23,6 +26,7 @@ sources:
   - src/payments/service.rs
   - src/expenses/service.rs
   - src/payroll/service.rs
+  - src/debit_notes/mod.rs
   - src/auth/service.rs
 verified: a8318dd
 status: current
@@ -32,7 +36,7 @@ status: current
 
 ## How to read this document
 
-The schema is 36 tables and 5 derived balance views in one Postgres database.
+The schema is 38 tables and 5 derived balance views in one Postgres database.
 `migrations/0001_init.sql` is the single consolidated pre-production baseline
 (including `product_groups.share_price`, the composite return line-item foreign
 keys and ceiling triggers, the operational/ledger actor foreign keys, and the
@@ -54,7 +58,16 @@ and `payroll` journal entry type in their own enum-only migration, and
 sequence `payroll_settlements_doc_number_seq`), and append-only
 `payroll_settlement_items`, links payroll into `journal_entries` and `payments`,
 and adds the `ledger_payroll_settlement_balances` and `ledger_employee_balances`
-views.
+views. `migrations/0010_debit_notes_enum.sql` adds the `debit_note` journal
+entry type and `price_credit` journal line kind in their own enum-only
+migration. `migrations/0011_debit_notes.sql` adds the four
+`app_settings.unpaid_sale_price_update_*` columns, creates append-only
+`debit_notes` and `debit_note_items` (with sequence `debit_notes_doc_number_seq`),
+links debit notes into `journal_entries`, updates `ledger_party_balances` to
+include `price_credit`, and replaces the credit-note ceiling triggers with
+effective-price valuations. `migrations/0012_credit_note_line_reconciliation.sql`
+adds `credit_note_items.line_total` and reconciles the effective-price line
+ceiling and debit-note reversal guard.
 
 Three mechanisms enforce financial and operational integrity at the database
 layer:
@@ -62,8 +75,8 @@ layer:
 - **Append-only triggers** forbid `UPDATE` and `DELETE` with a `RAISE EXCEPTION`,
   so neither `stock_movements`, nor any row of the unified double-entry ledger
   (`ledger_accounts`, `journal_entries`, `journal_lines`, `ledger_allocations`),
-  nor operational payment history (`payments`, `payment_tenders`) can be
-  rewritten.
+  nor operational payment history (`payments`, `payment_tenders`), nor
+  debit notes (`debit_notes`, `debit_note_items`) can be rewritten.
 - **Double-entry balance & allocation triggers** enforce `SUM(debit) = SUM(credit)`
   with at least two lines per `journal_entries` row (`DEFERRABLE INITIALLY DEFERRED`),
   exact allocation ceilings, and full refund attribution inside Postgres.
@@ -192,6 +205,10 @@ erDiagram
     sales ||--o{ sale_items : "has"
     sales ||--o{ credit_notes : "credited by"
     credit_notes ||--o{ credit_note_items : "has"
+    customers ||--o{ debit_notes : "revalued by"
+    sales ||--o{ debit_notes : "revalued by"
+    debit_notes ||--o{ debit_note_items : "has"
+    products ||--o{ debit_note_items : "revalued as"
     suppliers ||--o{ purchases : "sells to the business"
     purchases ||--o{ purchase_items : "has"
     purchases ||--o{ purchase_returns : "returned by"
@@ -349,6 +366,37 @@ erDiagram
         text unit_code
         numeric quantity
         numeric unit_price
+        numeric line_total
+    }
+    debit_notes {
+        uuid id PK
+        bigint doc_number
+        uuid sale_id FK
+        uuid customer_id FK
+        text customer_name
+        text customer_tax_id
+        numeric total
+        numeric unpaid_ratio
+        numeric baseline_basket_total
+        numeric new_basket_total
+        text trigger_source
+        text note
+        uuid created_by FK
+        timestamptz created_at
+    }
+    debit_note_items {
+        uuid id PK
+        uuid debit_note_id FK
+        uuid sale_id FK
+        uuid sale_item_id FK
+        uuid product_id FK
+        text product_name
+        text sku
+        text unit_code
+        numeric net_quantity
+        numeric previous_unit_price
+        numeric new_unit_price
+        numeric delta_amount
     }
     purchase_returns {
         uuid id PK
@@ -388,6 +436,7 @@ erDiagram
     wallets ||--o{ payment_methods : "exposes"
     journal_entries ||--|{ journal_lines : "balances"
     journal_entries ||--o| journal_entries : "reverses"
+    debit_notes ||--o| journal_entries : "booked as"
     ledger_accounts ||--o{ journal_lines : "posts to"
     payment_methods ||--o{ journal_lines : "tendered via"
     journal_lines ||--o| journal_lines : "counterpart_line_id"
@@ -425,6 +474,7 @@ erDiagram
         uuid sale_id FK
         uuid purchase_id FK
         uuid credit_note_id FK
+        uuid debit_note_id FK
         uuid purchase_return_id FK
         uuid expense_id FK
         uuid payroll_settlement_id FK
@@ -600,6 +650,10 @@ erDiagram
         text time_format
         boolean allow_out_of_stock_sales
         text order_supplier_fallback
+        boolean unpaid_sale_price_update_enabled
+        text unpaid_sale_price_update_timing
+        text unpaid_sale_price_update_direction
+        boolean unpaid_sale_price_update_allow_waive
         timestamptz updated_at
     }
     business_profile {
@@ -637,7 +691,8 @@ kinds (`wallet`, `customer_ar`, `supplier_ap`, `employee_ap`) leave it `NULL`.
 
 Five SQL views derive live balances from the ledger with zero duplication
 (`migrations/0001_init.sql:1989-2035`, `migrations/0006_expenses.sql`,
-`migrations/0008_payroll.sql`):
+`migrations/0008_payroll.sql`, and `migrations/0011_debit_notes.sql` for
+`ledger_party_balances`):
 - `ledger_wallet_balances` (`migrations/0001_init.sql:1989-1996`): per wallet,
   `wallet_id`, `account_id`, and
   `balance = COALESCE(SUM(debit - credit), 0)::numeric(14,2)`, so debit is
@@ -655,10 +710,10 @@ Five SQL views derive live balances from the ledger with zero duplication
     a positive `supplier_ap` balance is what the business owes the supplier, and a
     negative one is a prepayment or credit claim against the supplier.
   - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
-  - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit') AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
-  - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`.
-  - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`.
-  - Together these rules preserve the identity `balance = outstanding_total - available_credit` before and after reversing receipts, payments, credit refunds, credit notes, or purchase returns.
+  - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit', 'price_credit') AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
+  - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`; `price_credit` allocations reduce this just like payments and return credits.
+  - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`. (`price_credit` lines are credit sources but must be fully allocated to `charge` lines, so they contribute zero to available credit.)
+  - Together these rules preserve the identity `balance = outstanding_total - available_credit` before and after reversing receipts, payments, credit refunds, credit notes, debit notes, or purchase returns.
 - `ledger_expense_balances` (`migrations/0006_expenses.sql`): one row per
   expense with `expense_id`, `accrual_entry_id`, `charge_line_id`, `total`,
   `is_voided`, `paid_total`, `outstanding_total`, and `status`
@@ -689,10 +744,16 @@ CHECK (id)`). `app_settings` stores the store `timezone` (validated against
 Postgres `pg_timezone_names`), default `locale` (`en` or `es`), hour
 `time_format` (`auto`, `h12` or `h23`), `allow_out_of_stock_sales` (default
 `false`: whether a sale may complete without enough stock, letting derived
-stock go negative), and `order_supplier_fallback` (`last_supplier` default,
+stock go negative), `order_supplier_fallback` (`last_supplier` default,
 `lowest_cost` or `manual`: the store-wide supplier fallback used when
 purchase-order generation finds neither a preferred nor a sole active supplier;
-`app_settings_order_supplier_fallback_check` guards the three values).
+`app_settings_order_supplier_fallback_check` guards the three values), and the
+four unpaid-sale price-update columns: `unpaid_sale_price_update_enabled`
+(boolean, default `false`), `unpaid_sale_price_update_timing` (`immediately`
+default or `after_due_date`; `app_settings_unpaid_sale_price_update_timing_check`),
+`unpaid_sale_price_update_direction` (`up_only` default or `both`;
+`app_settings_unpaid_sale_price_update_direction_check`), and
+`unpaid_sale_price_update_allow_waive` (boolean, default `true`).
 `business_profile` stores store identity, contact, an optional
 `document_footer` printed on generated PDFs (`char_length(document_footer) <=
 300`, added by `migrations/0009_business_profile_document_footer.sql`),
@@ -725,7 +786,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
   `purchases.created_by`, `purchases.completed_by`,
   `purchase_orders.created_by`, `purchase_orders.confirmed_by`,
   `purchase_orders.cancelled_by`, `credit_notes.created_by`,
-  `purchase_returns.created_by`, `expenses.created_by`,
+  `debit_notes.created_by`, `purchase_returns.created_by`, `expenses.created_by`,
   `payroll_settlements.created_by`, `stock_movements.created_by`,
   `journal_entries.created_by`, and `payments.created_by`. Users are
   soft-deactivated (`users.is_active`, ADR 0009), never deleted while referenced,
@@ -748,7 +809,9 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `sales` | Sale document (`draft`, `completed`; discarded drafts are physically deleted) | `id uuid PK`, `status text`, `doc_number bigint` (NULL while draft, assigned from `sales_doc_number_seq` on completion, partial unique), `total numeric(14,2)`, `customer_id`, `customer_name`, `customer_tax_id`, `due_date`, `idempotency_key text` (nullable, completed-only, partial unique), `created_by uuid FK`, `completed_by uuid FK` | `sales::service` | Frozen once completed |
 | `sale_items` | Lines of a sale (`ON DELETE CASCADE` from `sales` for draft discard; blocked on completed sales by `BEFORE DELETE` trigger) | `id uuid PK`, `sale_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (sale_id, id, product_id)` (`migrations/0001_init.sql:1207`) | `sales::service` | Frozen once completed |
 | `credit_notes` | Partial or full credit against a completed sale | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `credit_notes_doc_number_seq`), `sale_id`, `total`, `surplus_mode`, `reason`, `idempotency_key`, `created_by uuid FK`, `UNIQUE (id, sale_id)` (`migrations/0001_init.sql:1063`) | `credit_notes::service` | **Yes** — `credit_notes_no_update` |
-| `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (`:2794-2797`) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and requires the frozen `unit_price`; `product_name`/`sku`/`unit_code` snapshot the parent `sale_items` line at issue time | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
+| `credit_note_items` | Lines of a credit note, pinned to the credited sale line | `id uuid PK`, `credit_note_id`, `sale_id`, `sale_item_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_price`, `line_total numeric(12,2)` (nullable, `>= 0`; migration 0012 exact remaining value after a debit-note revaluation), `UNIQUE (credit_note_id, sale_item_id)` (`migrations/0001_init.sql:1047`); composite FKs `(credit_note_id, sale_id) -> credit_notes(id, sale_id)` (`:1263`) and `(sale_id, sale_item_id, product_id) -> sale_items(sale_id, id, product_id)` (`:1271`), both `ON DELETE RESTRICT`; deferred trigger `credit_note_items_fit_sale_line_check` (redefined by migrations 0011/0012) caps cumulative credited quantity per `sale_item_id` at `sale_items.quantity` and enforces the raw or effective adjusted `unit_price` ceiling; `product_name`/`sku`/`unit_code` snapshot the parent `sale_items` line at issue time | `credit_notes::service` | **Yes** — `credit_note_items_no_update` |
+| `debit_notes` | Append-only unpaid-sale price-update document (`DN-` en / `ND-` es) | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `debit_notes_doc_number_seq`, positive), `sale_id uuid FK`, `customer_id uuid FK`, `customer_name text` (non-blank), `customer_tax_id text`, `total numeric(12,2) <> 0` (signed), `unpaid_ratio numeric(12,6)` (`> 0 AND <= 1`), `baseline_basket_total numeric(12,2) > 0`, `new_basket_total numeric(12,2) >= 0`, `trigger_source text` (`receipt`/`manual_customer`/`manual_batch`), `note text`, `created_by uuid FK` (users `ON DELETE RESTRICT`), `created_at`; deferred `debit_notes_consistent` requires at least one item, `Σ debit_note_items.delta_amount = total`, matching sale/customer, and a completed sale | `debit_notes::repository` (receipt, manual customer/batch) | **Yes** — `debit_notes_no_update` |
+| `debit_note_items` | Frozen price-update lines of a debit note | `id uuid PK`, `debit_note_id uuid FK`, `sale_id uuid FK`, `sale_item_id uuid FK`, `product_id uuid FK`, `product_name`/`sku`/`unit_code` snapshots, `net_quantity numeric(12,3) > 0`, `previous_unit_price numeric(12,2) >= 0`, `new_unit_price numeric(12,2) >= 0`, `delta_amount numeric(12,2)`, `UNIQUE (debit_note_id, sale_item_id)`; deferred `debit_note_items_consistent` enforces header/item sum and sale consistency | `debit_notes::repository` | **Yes** — `debit_note_items_no_update` |
 | `purchases` | Purchase document (`draft`, `completed`; discarded drafts are physically deleted) | `id uuid PK`, `status text`, `doc_number bigint` (NULL while draft, assigned from `purchases_doc_number_seq` on completion, partial unique), `total`, `supplier_id`, `supplier_name`, `supplier_tax_id`, `purchase_date`, `due_date`, `external_reference`, `purchase_order_id uuid` (nullable, `ON DELETE RESTRICT`, unique partial index `purchases_one_per_purchase_order` enforces one purchase per Pedido and one Pedido per purchase), `idempotency_key text` (nullable, completed-only, partial unique), `created_by uuid FK`, `completed_by uuid FK` | `purchases::service` | Frozen once completed |
 | `purchase_items` | Lines of a purchase (`ON DELETE CASCADE` from `purchases` for draft discard; blocked on completed purchases by `BEFORE DELETE` trigger) | `id uuid PK`, `purchase_id`, `product_id`, `product_name`, `sku`, `unit_code`, `quantity`, `unit_cost`, `UNIQUE (purchase_id, id, product_id)` (`migrations/0001_init.sql:1143`) | `purchases::service` | Frozen once completed |
 | `purchase_orders` | Purchase-order (Pedido) header, separate from `purchases` (`draft`, `confirmed`, `converted`, `cancelled`; discarded drafts are physically deleted) | `id uuid PK`, `status text` (`purchase_orders_status_valid`), `doc_number bigint` (`NULL` only while `draft`, assigned from `purchase_orders_doc_number_seq` on confirmation, positive, partial unique), `supplier_id uuid NOT NULL FK`, `supplier_name`, `supplier_tax_id`, `total numeric(14,2) NOT NULL DEFAULT 0`, `note`, `created_by uuid FK`, `confirmed_by uuid FK`, `cancelled_by uuid FK`, `created_at`, `updated_at`, `confirmed_at`, `cancelled_at`, `converted_at`; `purchase_orders_status_audit_consistent` pins which audit fields each status carries | `purchase_orders::service` | Frozen from confirmation: only `confirmed -> converted` (sets `converted_at`) or `confirmed -> cancelled` (sets `cancelled_by/at`) may update, without changing frozen fields; non-drafts cannot be deleted |
@@ -765,9 +828,9 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `payroll_settlements` | Immutable payroll settlement document numbered `PAY-XXXXXX` with base pay plus manual adjustment items and optional idempotency key | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `payroll_settlements_doc_number_seq`, positive), `payroll_profile_id uuid FK` (`ON DELETE RESTRICT`), `period_start date`, `period_end date` (`>= period_start`), `settlement_date date`, `due_date date` (`NULL` or `>= settlement_date`), `base_amount numeric(14,2) >= 0`, `additions_total numeric(14,2) >= 0`, `deductions_total numeric(14,2) >= 0`, `net_total numeric(14,2) > 0` (`base_amount + additions_total - deductions_total`), `note text`, `idempotency_key text` (partial unique `payroll_settlements_idempotency_key_unique`), `created_by uuid FK`, timestamps; derived balances and status come from `ledger_payroll_settlement_balances` | `payroll::service` | **Frozen** — `payroll_settlements_prevent_delete_or_immutable_update` forbids `DELETE` and allows only `due_date`, `note`, `updated_at` updates |
 | `payroll_settlement_items` | Append-only manual `addition`/`deduction` lines of a payroll settlement | `id uuid PK`, `payroll_settlement_id uuid FK` (`ON DELETE RESTRICT`), `position integer NOT NULL >= 0` (`UNIQUE (payroll_settlement_id, position)`), `kind text` (`addition`/`deduction`), `label text` (non-blank), `amount numeric(14,2) > 0`, `created_at` | `payroll::service` | **Yes** — `payroll_settlement_items_append_only` |
 | `ledger_accounts` | Unified chart of accounts: wallets, `customer_ar`, `supplier_ap`, `employee_ap`, and 6 seeded control accounts (`sales_revenue`, `purchases_cost`, `operating_expenses`, `manual_adjustments`, `expenses_payable`, `payroll_expenses`); system accounts carry a unique non-blank `code`, entity accounts leave it `NULL`, and `normal_side` must match `kind` | `id uuid PK`, `code text UNIQUE`, `kind ledger_account_kind` (includes `expense_payable` and `employee_ap`), `normal_side posting_side` | `ledger::create_account` (called on wallet/customer/supplier/payroll-profile creation) + migration seeds | **Yes** — `ledger_accounts_append_only` |
-| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type`, nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `expense_id`, `payroll_settlement_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK` | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `purchase_returns`, `expenses`, `payroll`) | **Yes** — `journal_entries_append_only` |
-| `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
-| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`) to targets (`charge`, `return_refund`, `credit_refund`), including `expense_payable` `payment -> charge` links for the same expense and `employee_ap` `payment -> charge` links on the same employee account | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
+| `journal_entries` | Atomic double-entry accounting events with deterministic global `seq` | `id uuid PK`, `seq bigint GENERATED ALWAYS`, `entry_type` (includes `debit_note`), nullable typed document FKs `sale_id`, `purchase_id`, `credit_note_id`, `debit_note_id`, `purchase_return_id`, `expense_id`, `payroll_settlement_id` (at most one, matching `entry_type`), `reverses_entry_id`, `idempotency_scope`, `idempotency_key`, `idempotency_hash`, `created_by uuid FK`; partial unique index `journal_entries_one_per_debit_note` on `debit_note_id` where non-null and not a reversal | `ledger::post_entry` (called by `payments`, `sales`, `purchases`, `customer_accounts`, `supplier_accounts`, `credit_notes`, `debit_notes`, `purchase_returns`, `expenses`, `payroll`) | **Yes** — `journal_entries_append_only` |
+| `journal_lines` | Balanced debit/credit legs of a journal entry; reversal entries use only `reversal_leg` lines; `line_kind` includes `price_credit` (credit on `customer_ar`, no `counterpart_line_id`) | `id uuid PK`, `entry_id`, `line_no`, `account_id`, `line_kind`, `debit numeric(14,2)`, `credit numeric(14,2)`, `payment_method_id`, `counterpart_line_id` | `ledger::post_entry` | **Yes** — `journal_lines_append_only` |
+| `ledger_allocations` | Sub-ledger links from credit sources (`payment`, `return_credit`, `price_credit`) to targets (`charge`, `return_refund`, `credit_refund`), including `price_credit -> charge` for same-customer price decreases, `expense_payable` `payment -> charge` links for the same expense and `employee_ap` `payment -> charge` links on the same employee account | `id uuid PK`, `source_line_id`, `target_line_id` (unique pair), `amount numeric(14,2) > 0` | `ledger::insert_allocations` | **Yes** — `ledger_allocations_append_only` |
 | `ledger_party_balances` (view) | Derived balances per `customer_ar`/`supplier_ap` account: `balance`, charged/credited totals, `outstanding_total`, and `available_credit` | `account_id`, `account_kind`, `balance`, `charged_total`, `credited_total`, `outstanding_total`, `available_credit` | Derived on read | Read-only view |
 | `ledger_wallet_balances` (view) | Derived wallet balance (`COALESCE(SUM(debit - credit), 0)`) per wallet account | `wallet_id`, `account_id`, `balance` | Derived on read | Read-only view |
 | `ledger_expense_balances` (view) | Single-source derived expense balances and lifecycle status | `expense_id`, `accrual_entry_id`, `charge_line_id`, `total`, `is_voided`, `paid_total`, `outstanding_total`, `status` (`pending`/`partial`/`paid`/`voided`) | Derived on read | Read-only view |
@@ -776,18 +839,19 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `users` | Login identity, public operator label and role | `id uuid PK`, `username citext`, `display_name`, `email citext`, `password_hash`, `role`, `is_active` | `auth::service` | No — soft deactivation |
 | `sessions` | Live sessions keyed by SHA-256 of cookie token | `token_hash bytea PK`, `user_id`, `user_agent`, `expires_at` | `auth::service` | No |
 | `login_attempts` | Per-username brute-force counter and lockout (no FK to `users`) | `username citext PK`, `failed_count`, `window_start`, `blocked_until` | `ratelimit::AccountLimiter` | No |
-| `app_settings` | Singleton store timezone, default locale, hour format, out-of-stock sales policy, and purchase-order supplier fallback | `id boolean PK`, `timezone text` (validated IANA name, default `UTC`), `locale text` (`en`/`es`, default `en`), `time_format text` (`auto`/`h12`/`h23`, default `auto`), `allow_out_of_stock_sales boolean` (default `false`), `order_supplier_fallback text` (`last_supplier` default, `lowest_cost`, `manual`; `app_settings_order_supplier_fallback_check`) | `settings::service` | No |
+| `app_settings` | Singleton store timezone, default locale, hour format, out-of-stock sales policy, purchase-order supplier fallback, and unpaid-sale price-update policy | `id boolean PK`, `timezone text` (validated IANA name, default `UTC`), `locale text` (`en`/`es`, default `en`), `time_format text` (`auto`/`h12`/`h23`, default `auto`), `allow_out_of_stock_sales boolean` (default `false`), `order_supplier_fallback text` (`last_supplier` default, `lowest_cost`, `manual`; `app_settings_order_supplier_fallback_check`), `unpaid_sale_price_update_enabled boolean` (default `false`), `unpaid_sale_price_update_timing text` (`immediately` default, `after_due_date`; `app_settings_unpaid_sale_price_update_timing_check`), `unpaid_sale_price_update_direction text` (`up_only` default, `both`; `app_settings_unpaid_sale_price_update_direction_check`), `unpaid_sale_price_update_allow_waive boolean` (default `true`) | `settings::service` | No |
 | `business_profile` | Singleton store identity, contact, optional PDF document footer, owner-only bank details, and optional logo bytes (PNG/JPEG/WebP, at most 512 KiB, stored with magic-byte-detected MIME type) | `id boolean PK`, `trade_name`, `legal_name`, `address`, `phone`, `email`, `tax_id`, `document_footer` (at most 300 characters), `bank_name`, `bank_account`, `bank_account_holder`, `bank_note`, `logo_data bytea`, `logo_content_type text` | `business_profile::service` | No |
 
 ## Money: types, units and where rounding happens
 
-**Column types.** Three precisions, stated once in `src/money.rs` and enforced
+**Column types.** Four precisions, stated once in `src/money.rs` and enforced
 by the column definitions:
 
 | Precision | Holds | Examples |
 |---|---|---|
-| `numeric(12,2)` | Unit prices and unit costs | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `purchase_items.unit_cost`, `purchase_order_items.unit_cost`, `purchase_return_items.unit_cost` |
-| `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity` |
+| `numeric(12,2)` | Unit prices, unit costs and line amounts | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `credit_note_items.line_total`, `debit_note_items.{previous_unit_price,new_unit_price,delta_amount}`, `debit_notes.{total,baseline_basket_total,new_basket_total}`, `purchase_items.unit_cost`, `purchase_order_items.unit_cost`, `purchase_return_items.unit_cost` |
+| `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity`, `debit_note_items.net_quantity` |
+| `numeric(12,6)` | Stored unpaid-share ratio | `debit_notes.unpaid_ratio` (`0 < ratio <= 1`) |
 | `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `expenses.total`, `payroll_profiles.base_salary`, `payroll_settlements.{base_amount,additions_total,deductions_total,net_total}`, `payroll_settlement_items.amount`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
 
 **Unit.** Every money column is a decimal with two fractional digits, and every
@@ -898,6 +962,15 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `entry_type = 'reversal'` exactly when `reverses_entry_id` is set, and
   `journal_entries_validate_before_insert` rejects reversing another reversal
   entry (`entry_type = 'reversal'`).
+- **Debit note append-only consistency**: `debit_notes_no_update` and
+  `debit_note_items_no_update` (calling `debit_notes_are_append_only`) refuse
+  `UPDATE` and `DELETE`. Deferred constraint triggers `debit_notes_consistent`
+  and `debit_note_items_consistent` (`assert_debit_note_consistent`) run at
+  commit, require at least one item, `SUM(delta_amount) = debit_notes.total`,
+  every item's sale to match the header, the sale to be completed, and the sale
+  customer to match the header. CHECKs pin `total <> 0`, `unpaid_ratio` in
+  `(0, 1]`, positive baseline basket total, non-negative new basket total, and
+  `trigger_source` in `receipt`/`manual_customer`/`manual_batch`.
 - **Reversal mirroring (`DEFERRABLE INITIALLY DEFERRED`)**: a `reversal` entry
   posts only `reversal_leg` lines (`journal_lines_validate_before_insert`),
   preserving `payment_method_id` and linking each mirrored line 1:1 back to its
@@ -915,14 +988,15 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   unique index (`sales_idempotency_key_unique`, `purchases_idempotency_key_unique`)
   that allows any number of `NULL` keys.
 - **Allocation validation & ceilings**: `ledger_allocations` only connects a
-  credit source (`payment`, `return_credit`) to a valid target (`charge`,
-  `return_refund`, `credit_refund`) on the **same `ledger_accounts.id`**
-  (`customer_ar`, `supplier_ap`, `expense_payable`, or `employee_ap`) where
-  neither the source nor the target journal entry has been reversed. On
-  `expense_payable` the link is restricted to `payment -> charge` between entries
-  sharing the same non-null `expense_id`; on `employee_ap` it is restricted to
-  `payment -> charge` between entries on the same employee account
-  (`ledger_allocations_validate_before_insert`). A `return_refund`
+  credit source (`payment`, `return_credit`, `price_credit`) to a valid target
+  (`charge`, `return_refund`, `credit_refund`) on the **same
+  `ledger_accounts.id`** (`customer_ar`, `supplier_ap`, `expense_payable`, or
+  `employee_ap`) where neither the source nor the target journal entry has been
+  reversed. On `expense_payable` the link is restricted to `payment -> charge`
+  between entries sharing the same non-null `expense_id`; on `employee_ap` it is
+  restricted to `payment -> charge` between entries on the same employee account;
+  `price_credit` is restricted to `customer_ar` and may only target a `charge`
+  line (`ledger_allocations_validate_before_insert`). A `return_refund`
   target must be funded by the `return_credit` line of the same journal entry,
   and active allocations (ignoring allocations whose opposite side's entry is
   reversed) never exceed either the source line amount or the target line amount
@@ -932,13 +1006,18 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   amount` before commit, ensuring no unattributed refund can exist.
 - **Document ceiling checks (`DEFERRABLE INITIALLY DEFERRED`)**:
   `credit_notes_total_ceiling_check` requires a completed sale and limits the
-  sum of its active (non-reversed) credit notes to the sale `total`;
+  sum of its active (non-reversed) credit notes to
+  `GREATEST(sales.total + Σ active debit_notes.total, 0)`;
   `purchase_returns_total_ceiling_check` requires a completed purchase and
   limits the sum of its active (non-reversed) returns to the purchase `total`.
-  Likewise, `credit_note_items_fit_sale_line_check` and
-  `purchase_return_items_fit_purchase_line_check` exclude reversed return
-  documents when capping per-line quantities so freed quantities and totals can
-  be re-returned.
+  `credit_note_items_fit_sale_line_check` enforces the raw frozen `unit_price`
+  on unrevalued lines and the effective-price window/`line_total` ceiling on
+  revalued lines, and excludes reversed return documents, reversed debit notes
+  and freed quantities so returns can be re-credited;
+  `debit_note_reversal_fits_credit_notes` rejects a debit-note reversal that
+  would leave active credit notes above the restored sale total or line caps.
+  `purchase_return_items_fit_purchase_line_check` likewise excludes reversed
+  purchase returns when capping per-line quantities.
 - **Return line-item integrity**: `credit_note_items` and
   `purchase_return_items` carry `sale_id`/`sale_item_id` and
   `purchase_id`/`purchase_item_id` (`migrations/0001_init.sql:530-540`,
@@ -956,9 +1035,10 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   triggers `credit_note_items_fit_sale_line_check` (`:2794-2797`, function
   `credit_note_items_fit_sale_line()` at `:2654-2689`) and
   `purchase_return_items_fit_purchase_line_check` (`:2799-2802`, function
-  `purchase_return_items_fit_purchase_line()` at `:2691-2726`) require the
-  frozen `unit_price`/`unit_cost` and cap the cumulative quantity per original
-  line item at the original line's quantity; the purchase-return trigger reads
+  `purchase_return_items_fit_purchase_line()` at `:2691-2726`) cap the
+  cumulative quantity per original line item at the original line's quantity
+  (credit notes check the effective adjusted price window on revalued lines; the
+  purchase-return trigger requires frozen `unit_cost`); the purchase-return trigger reads
   the purchase line with `FOR NO KEY UPDATE` (`:2703`) so concurrent writers
   serialize before the sum check. Both return item tables also freeze the
   parent line's `product_name`/`sku`/`unit_code` snapshot, pinned by the six
@@ -1015,14 +1095,14 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `payments_validate_before_insert` verifies `employee_payment` entry type,
   profile/settlement ownership, and the profile's `employee_ap` payment line on
   the backing entry.
-- **Actor foreign keys**: all fourteen operational/ledger actor columns
+- **Actor foreign keys**: all fifteen operational/ledger actor columns
   (`sales.created_by`, `sales.completed_by`, `purchases.created_by`,
   `purchases.completed_by`, `purchase_orders.created_by`,
   `purchase_orders.confirmed_by`, `purchase_orders.cancelled_by`,
-  `credit_notes.created_by`, `purchase_returns.created_by`,
-  `expenses.created_by`, `payroll_settlements.created_by`,
-  `stock_movements.created_by`, `journal_entries.created_by`,
-  `payments.created_by`) enforce
+  `credit_notes.created_by`, `debit_notes.created_by`,
+  `purchase_returns.created_by`, `expenses.created_by`,
+  `payroll_settlements.created_by`, `stock_movements.created_by`,
+  `journal_entries.created_by`, `payments.created_by`) enforce
   `REFERENCES public.users(id) ON DELETE RESTRICT`, consistent with soft
   deactivation (`users.is_active`); `login_attempts.username` remains
   intentionally unlinked from `users`.
@@ -1040,13 +1120,14 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `purchase_return_id` (other three FKs `NULL`), and `adjustment`/`loss` no
   source. Manual movements leave all four NULL; document and reversal writers
   populate their matching FK.
-- **Journal entry document source integrity**: `journal_entries` carries six
+- **Journal entry document source integrity**: `journal_entries` carries seven
   nullable typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
-  `purchase_return_id`, `expense_id`, `payroll_settlement_id`), each `REFERENCES
-  ... ON DELETE RESTRICT` and backed by partial unique btree indexes
-  (`journal_entries_one_per_sale`, `journal_entries_one_per_purchase`,
-  `journal_entries_one_per_credit_note`,
-  `journal_entries_one_per_purchase_return`,
+  `debit_note_id`, `purchase_return_id`, `expense_id`,
+  `payroll_settlement_id`), each `REFERENCES ... ON DELETE RESTRICT` and backed
+  by partial unique btree indexes (`journal_entries_one_per_sale`,
+  `journal_entries_one_per_purchase`, `journal_entries_one_per_credit_note`,
+  `journal_entries_one_per_debit_note` on `debit_note_id` where non-null and
+  `reverses_entry_id IS NULL`, `journal_entries_one_per_purchase_return`,
   `journal_entries_one_per_expense` on `(expense_id) WHERE expense_id IS NOT
   NULL AND entry_type = 'expense'`, and
   `journal_entries_one_per_payroll_settlement` on `(payroll_settlement_id)
@@ -1055,14 +1136,15 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `journal_entries_single_source` allows at most one non-null source per entry,
   and `journal_entries_source_matches_type` requires `sale_completion` to carry
   `sale_id`, `purchase_completion` `purchase_id`, `credit_note`
-  `credit_note_id`, `purchase_return` `purchase_return_id`, and `payroll` to
-  carry `payroll_settlement_id` with every other document FK NULL; `expense`
-  requires `expense_id` with no other document (including
-  `payroll_settlement_id`), while `payment` entries may set either no document,
-  `expense_id`, or `payroll_settlement_id` and leave the others NULL;
-  `receipt`/`credit_refund`/`wallet_adjustment`/`reversal` leave all six NULL.
-  `journal_entries_expense_id_idx` backs expense lookups and the partial unique
-  payroll index backs settlement accrual lookups.
+  `credit_note_id`, `debit_note` `debit_note_id`, `purchase_return`
+  `purchase_return_id`, and `payroll` to carry `payroll_settlement_id` with every
+  other document FK NULL; `expense` requires `expense_id` with no other document
+  (including `payroll_settlement_id`), while `payment` entries may set either no
+  document, `expense_id`, or `payroll_settlement_id` and leave the others NULL;
+  `receipt`/`credit_refund`/`wallet_adjustment`/`reversal` leave all seven NULL.
+  `journal_entries_expense_id_idx` backs expense lookups, the partial unique
+  debit-note index backs note ledger entries, and the partial unique payroll
+  index backs settlement accrual lookups.
 - **Operational payment integrity & ledger parity**: `payments` and
   `payment_tenders` are append-only (`payments_append_only`,
   `payment_tenders_append_only`) and map operational cash flows 1:1 onto the
@@ -1104,19 +1186,20 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   lines touch that party's `ledger_account_id`.
 - **Sequential document numbers & UI prefixes**: `sales.doc_number`,
   `purchases.doc_number`, `purchase_orders.doc_number`,
-  `credit_notes.doc_number`, `purchase_returns.doc_number`,
-  `payments.doc_number`, `expenses.doc_number`, and
-  `payroll_settlements.doc_number` store plain positive `bigint` values from
-  independent PostgreSQL sequences (`sales_doc_number_seq`,
+  `credit_notes.doc_number`, `debit_notes.doc_number`,
+  `purchase_returns.doc_number`, `payments.doc_number`, `expenses.doc_number`,
+  and `payroll_settlements.doc_number` store plain positive `bigint` values
+  from independent PostgreSQL sequences (`sales_doc_number_seq`,
   `purchases_doc_number_seq`, `purchase_orders_doc_number_seq`,
-  `credit_notes_doc_number_seq`, `purchase_returns_doc_number_seq`,
-  `payments_doc_number_seq`, `expenses_doc_number_seq`,
-  `payroll_settlements_doc_number_seq`) — `NULL` on open sale, purchase and
-  Pedido drafts and assigned on completion, confirmation, issue, expense
-  creation, or settlement creation without stored prefixes. The UI formats the
-  sale, purchase, return and payment numbers per active locale via
-  `formatDocNumber` (`frontend/src/lib/i18n/core.ts`): `en` uses `S-`, `P-`,
-  `CN-`, `PR-`, `PAY-`; `es` uses `V-`, `C-`, `NC-`, `DP-`, `PAG-`. Expense and
+  `credit_notes_doc_number_seq`, `debit_notes_doc_number_seq`,
+  `purchase_returns_doc_number_seq`, `payments_doc_number_seq`,
+  `expenses_doc_number_seq`, `payroll_settlements_doc_number_seq`) — `NULL` on
+  open sale, purchase and Pedido drafts and assigned on completion,
+  confirmation, issue, expense creation, or settlement creation without stored
+  prefixes. The UI formats the sale, purchase, return and payment numbers per
+  active locale via `formatDocNumber` (`frontend/src/lib/i18n/core.ts`): `en`
+  uses `S-`, `P-`, `CN-`, `DN-`, `PR-`, `PAY-`; `es` uses `V-`, `C-`, `NC-`,
+  `ND-`, `DP-`, `PAG-`. Expense and
   payroll settlement numbers are zero-padded to six digits as `EXP-XXXXXX` and
   `PAY-XXXXXX` respectively in both locales, distinct from the unpadded
   payment `PAY-`/`PAG-` numbers. A Pedido `doc_number` is shown as `#N` in `en`

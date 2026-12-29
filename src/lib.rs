@@ -9,6 +9,7 @@ pub mod credit_notes;
 pub mod customer_accounts;
 pub mod customers;
 pub mod db;
+pub mod debit_notes;
 pub mod error;
 pub mod expenses;
 pub mod extract;

@@ -4,13 +4,14 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use crate::customer_accounts::model::ReceiptLogItem;
+use crate::customer_accounts::model::ReceiptDetail;
 use crate::customers::model::Customer;
 use crate::payments::operational_reads::{OperationalPaymentDetail, OperationalPaymentTender};
 use crate::pdf::commercial::{
     build_a4_commercial_payload, clean_field, meta_row, payment_direction_label,
-    payment_kind_label, render_commercial_a4, tender_line,
+    payment_kind_label, quantity_with_unit, render_commercial_a4, tender_line,
 };
+use crate::pdf::debit_notes::format_unpaid_share_percent;
 use crate::pdf::format::{DocNumberKind, format_datetime, format_doc_number, format_money};
 use crate::pdf::http::{PdfContext, PdfFormat};
 use crate::pdf::i18n::PdfWatermark;
@@ -209,12 +210,13 @@ pub async fn render_operational_payment_pdf(
 
 /// Build the pre-formatted, localized JSON payload for a customer receipt.
 pub fn build_customer_receipt_payload(
-    receipt: &ReceiptLogItem,
+    detail: &ReceiptDetail,
     customer: &Customer,
     tenders: &[OperationalPaymentTender],
     context: &PdfContext,
     now: DateTime<Utc>,
 ) -> Value {
+    let receipt = &detail.receipt;
     let labels = context.labels();
     let locale = labels.locale();
     let mut meta = vec![meta_row(labels.customer(), customer.name.clone())];
@@ -255,7 +257,7 @@ pub fn build_customer_receipt_payload(
         json!({"label": labels.sale(), "align": "left"}),
         json!({"label": labels.amount(), "align": "right"}),
     ];
-    let rows: Vec<Value> = receipt
+    let rows: Vec<Value> = detail
         .allocations
         .iter()
         .map(|allocation| {
@@ -263,7 +265,17 @@ pub fn build_customer_receipt_payload(
                 .sale_doc_number
                 .map(|number| format_doc_number(DocNumberKind::Sale, number, locale))
                 .unwrap_or_else(|| format!("sale-{}", allocation.sale_id));
-            json!([sale, format_money(allocation.amount, locale)])
+            let label = allocation
+                .debit_note_doc_number
+                .map(|number| {
+                    format!(
+                        "{} ({})",
+                        format_doc_number(DocNumberKind::DebitNote, number, locale),
+                        sale
+                    )
+                })
+                .unwrap_or(sale);
+            json!([label, format_money(allocation.amount, locale)])
         })
         .collect();
 
@@ -301,7 +313,7 @@ pub fn build_customer_receipt_payload(
     };
     let watermark = receipt.is_reversed.then_some(PdfWatermark::Reversed);
 
-    build_a4_commercial_payload(
+    let mut payload = build_a4_commercial_payload(
         labels.customer_receipt_title(),
         Some(doc_number),
         status,
@@ -312,19 +324,66 @@ pub fn build_customer_receipt_payload(
         columns,
         rows,
         body,
-    )
+    );
+
+    if !detail.price_adjustments.is_empty() {
+        let entries: Vec<Value> = detail
+            .price_adjustments
+            .iter()
+            .map(|adjustment| {
+                let debit_note =
+                    format_doc_number(DocNumberKind::DebitNote, adjustment.doc_number, locale);
+                let sale = adjustment
+                    .sale_doc_number
+                    .map(|number| format_doc_number(DocNumberKind::Sale, number, locale))
+                    .unwrap_or_else(|| format!("sale-{}", adjustment.sale_id));
+                let items: Vec<String> = adjustment
+                    .items
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{} — {} — {} → {} — {}: {}",
+                            item.product_name,
+                            quantity_with_unit(item.net_quantity, &item.unit_code, labels),
+                            format_money(item.previous_unit_price, locale),
+                            format_money(item.new_unit_price, locale),
+                            labels.delta(),
+                            format_money(item.delta_amount, locale),
+                        )
+                    })
+                    .collect();
+                json!({
+                    "title": format!("{debit_note} ({sale})"),
+                    "detail": format!(
+                        "{}: {} — {}: {}",
+                        labels.unpaid_share(),
+                        format_unpaid_share_percent(adjustment.unpaid_ratio, locale),
+                        labels.total(),
+                        format_money(adjustment.total, locale),
+                    ),
+                    "items": items,
+                })
+            })
+            .collect();
+        payload["price_updates"] = json!({
+            "title": labels.price_update_breakdown(),
+            "entries": entries,
+        });
+    }
+
+    payload
 }
 
 /// Render a customer receipt PDF for the requested paper format.
 pub async fn render_customer_receipt_pdf(
-    receipt: &ReceiptLogItem,
+    detail: &ReceiptDetail,
     customer: &Customer,
     tenders: &[OperationalPaymentTender],
     context: &PdfContext,
     format: PdfFormat,
     now: DateTime<Utc>,
 ) -> Result<Vec<u8>, PdfError> {
-    let payload = build_customer_receipt_payload(receipt, customer, tenders, context, now);
+    let payload = build_customer_receipt_payload(detail, customer, tenders, context, now);
     render_document(context, &payload, format).await
 }
 
@@ -456,7 +515,10 @@ mod tests {
     use super::*;
     use crate::auth::ActorRef;
     use crate::business_profile::model::PublicLetterhead;
-    use crate::customer_accounts::model::ReceiptLogAllocation;
+    use crate::customer_accounts::model::{
+        ReceiptAllocationDetail, ReceiptLogAllocation, ReceiptLogItem, ReceiptPriceAdjustment,
+        ReceiptPriceAdjustmentItem,
+    };
     use crate::payments::operational::{OperationalPaymentKind, PaymentDirection};
     use crate::settings::model::{AppLocale, AppTimeFormat};
     use crate::supplier_accounts::model::SupplierPaymentLogAllocation;
@@ -722,6 +784,27 @@ mod tests {
         }
     }
 
+    fn sample_receipt_detail() -> ReceiptDetail {
+        let receipt = sample_receipt();
+        let allocations = receipt
+            .allocations
+            .iter()
+            .map(|allocation| ReceiptAllocationDetail {
+                sale_id: allocation.sale_id,
+                sale_doc_number: allocation.sale_doc_number,
+                debit_note_id: None,
+                debit_note_doc_number: None,
+                amount: allocation.amount,
+                created_at: allocation.created_at,
+            })
+            .collect();
+        ReceiptDetail {
+            receipt,
+            allocations,
+            price_adjustments: Vec::new(),
+        }
+    }
+
     fn sample_supplier() -> Supplier {
         Supplier {
             id: Uuid::now_v7(),
@@ -905,7 +988,7 @@ mod tests {
 
     #[test]
     fn customer_receipt_payload_contains_identity_credit_allocations_and_tenders() {
-        let receipt = sample_receipt();
+        let receipt = sample_receipt_detail();
         let customer = sample_customer(dec!(50.00));
         let tenders = vec![sample_tender()];
         let payload = build_customer_receipt_payload(
@@ -944,11 +1027,11 @@ mod tests {
 
     #[test]
     fn customer_receipt_payload_localizes_and_watermarks_reversal() {
-        let mut receipt = sample_receipt();
-        receipt.is_reversed = true;
-        receipt.reversal_entry_id = Some(Uuid::now_v7());
-        receipt.reversed_at = Some(now());
-        receipt.reversal_reason = Some("Wrong customer".to_string());
+        let mut receipt = sample_receipt_detail();
+        receipt.receipt.is_reversed = true;
+        receipt.receipt.reversal_entry_id = Some(Uuid::now_v7());
+        receipt.receipt.reversed_at = Some(now());
+        receipt.receipt.reversal_reason = Some("Wrong customer".to_string());
         let customer = sample_customer(dec!(50.00));
         let tenders = vec![sample_tender()];
         let payload = build_customer_receipt_payload(
@@ -1039,10 +1122,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn customer_receipt_payload_formats_debit_note_allocations_and_price_breakdown() {
+        let mut detail = sample_receipt_detail();
+        let dn_sale_id = detail.receipt.allocations[0].sale_id;
+        let dn_sale_doc = detail.receipt.allocations[0].sale_doc_number;
+        detail.allocations = vec![
+            ReceiptAllocationDetail {
+                sale_id: dn_sale_id,
+                sale_doc_number: dn_sale_doc,
+                debit_note_id: None,
+                debit_note_doc_number: None,
+                amount: dec!(100.00),
+                created_at: now(),
+            },
+            ReceiptAllocationDetail {
+                sale_id: dn_sale_id,
+                sale_doc_number: dn_sale_doc,
+                debit_note_id: Some(Uuid::now_v7()),
+                debit_note_doc_number: Some(3),
+                amount: dec!(30.00),
+                created_at: now(),
+            },
+        ];
+        detail.price_adjustments = vec![ReceiptPriceAdjustment {
+            id: Uuid::now_v7(),
+            doc_number: 3,
+            sale_id: dn_sale_id,
+            sale_doc_number: dn_sale_doc,
+            unpaid_ratio: dec!(0.500000),
+            total: dec!(40.00),
+            items: vec![ReceiptPriceAdjustmentItem {
+                product_name: "Bags".to_string(),
+                sku: Some("BAG-1".to_string()),
+                unit_code: "unit".to_string(),
+                net_quantity: dec!(2),
+                previous_unit_price: dec!(100.00),
+                new_unit_price: dec!(120.00),
+                delta_amount: dec!(40.00),
+            }],
+        }];
+        let customer = sample_customer(dec!(50.00));
+        let tenders = vec![sample_tender()];
+        let payload = build_customer_receipt_payload(
+            &detail,
+            &customer,
+            &tenders,
+            &context(AppLocale::En),
+            now(),
+        );
+
+        assert_eq!(payload["table"]["rows"][0][0], "S-42");
+        assert_eq!(payload["table"]["rows"][1][0], "DN-3 (S-42)");
+        assert_eq!(payload["price_updates"]["title"], "Price updates breakdown");
+        let entry = &payload["price_updates"]["entries"][0];
+        assert_eq!(entry["title"], "DN-3 (S-42)");
+        assert_eq!(entry["detail"], "Unpaid share: 50% — Total: 40.00");
+        assert_eq!(
+            entry["items"][0],
+            "Bags — 2 unit — 100.00 → 120.00 — Delta: 40.00"
+        );
+    }
+
     #[tokio::test]
     async fn renders_treasury_pdfs_for_a4_and_ticket80() {
         let tenders = vec![sample_tender()];
-        let receipt = sample_receipt();
+        let receipt = sample_receipt_detail();
         let customer = sample_customer(dec!(50.00));
         let a4 = render_customer_receipt_pdf(
             &receipt,
@@ -1113,17 +1258,19 @@ mod tests {
             })
             .collect();
 
-        let mut receipt = sample_receipt();
-        receipt.is_reversed = true;
-        receipt.reversal_entry_id = Some(Uuid::now_v7());
-        receipt.reversed_at = Some(now());
-        receipt.reversal_reason = Some("Reversed after customer request".to_string());
-        receipt.amount = dec!(250.00);
-        receipt.allocated_total = dec!(200.00);
+        let mut receipt = sample_receipt_detail();
+        receipt.receipt.is_reversed = true;
+        receipt.receipt.reversal_entry_id = Some(Uuid::now_v7());
+        receipt.receipt.reversed_at = Some(now());
+        receipt.receipt.reversal_reason = Some("Reversed after customer request".to_string());
+        receipt.receipt.amount = dec!(250.00);
+        receipt.receipt.allocated_total = dec!(200.00);
         receipt.allocations = (0..8)
-            .map(|index| ReceiptLogAllocation {
+            .map(|index| ReceiptAllocationDetail {
                 sale_id: Uuid::now_v7(),
                 sale_doc_number: Some(1000 + index),
+                debit_note_id: None,
+                debit_note_doc_number: None,
                 amount: dec!(25.00),
                 created_at: now(),
             })

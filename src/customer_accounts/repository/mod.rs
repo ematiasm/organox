@@ -106,6 +106,8 @@ pub struct NewReceipt<'a> {
 #[derive(Debug)]
 pub struct RecordedReceipt {
     pub entry_id: Uuid,
+    /// The AR `payment` `journal_lines.id`.
+    pub payment_line_id: Uuid,
     pub wallet_movement_id: Uuid,
     pub operational_payment_id: Uuid,
     pub doc_number: i64,

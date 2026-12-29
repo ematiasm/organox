@@ -2,6 +2,7 @@
 
 pub mod commercial;
 pub mod credit_notes;
+pub mod debit_notes;
 pub mod expenses;
 pub mod format;
 pub mod http;

@@ -12,7 +12,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, seed_actor, test_password};
+use common::{app, seed_actor, seed_user_with_password, test_password};
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
@@ -1597,4 +1597,863 @@ async fn baseline_receipt_without_payments_header_replays_cleanly(pool: PgPool) 
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "legacy conflict: {conflict}");
+}
+
+// --- Unpaid sale price updates integrated with receipts -------------------
+
+async fn seed_priced_product(pool: &PgPool, name: &str, sku: &str, price: Decimal) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO products (id, kind, name, sku, price, cost)
+         VALUES ($1, 'product'::product_kind, $2, $3, $4, 50.00)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(sku)
+    .bind(price)
+    .execute(pool)
+    .await
+    .expect("product");
+    id
+}
+
+async fn seed_priced_sale(
+    pool: &PgPool,
+    customer_id: Uuid,
+    product_id: Uuid,
+    quantity: Decimal,
+    unit_price: Decimal,
+    hours_ago: i32,
+) -> Uuid {
+    let sale_id = Uuid::now_v7();
+    let actor = seed_actor(pool, "priced-sale-actor").await;
+    let (customer_name, product_name, sku): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT c.name, p.name, p.sku
+         FROM customers c
+         CROSS JOIN products p
+         WHERE c.id = $1 AND p.id = $2",
+    )
+    .bind(customer_id)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await
+    .expect("labels");
+    let total = organox::money::line_subtotal(quantity, unit_price);
+
+    let mut tx = pool.begin().await.expect("sale tx");
+    sqlx::query(
+        r#"
+        INSERT INTO sales
+            (id, status, created_by, customer_id, customer_name, completed_at)
+        VALUES ($1, 'draft', $2, $3, $4, NULL)
+        "#,
+    )
+    .bind(sale_id)
+    .bind(actor)
+    .bind(customer_id)
+    .bind(&customer_name)
+    .execute(&mut *tx)
+    .await
+    .expect("draft sale");
+
+    sqlx::query(
+        r#"
+        INSERT INTO sale_items
+            (id, sale_id, product_id, product_name, sku, unit_code, quantity, unit_price)
+        VALUES ($1, $2, $3, $4, $5, 'unit', $6, $7)
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(sale_id)
+    .bind(product_id)
+    .bind(&product_name)
+    .bind(&sku)
+    .bind(quantity)
+    .bind(unit_price)
+    .execute(&mut *tx)
+    .await
+    .expect("sale item");
+
+    sqlx::query(
+        r#"
+        UPDATE sales
+        SET status = 'completed',
+            doc_number = nextval('public.sales_doc_number_seq'),
+            total = $2,
+            completed_by = $3,
+            completed_at = now() - ($4::int * interval '1 hour')
+        WHERE id = $1
+        "#,
+    )
+    .bind(sale_id)
+    .bind(total)
+    .bind(actor)
+    .bind(hours_ago)
+    .execute(&mut *tx)
+    .await
+    .expect("complete sale");
+    tx.commit().await.expect("commit sale");
+
+    charge_sale(pool, customer_id, sale_id, total).await;
+    sale_id
+}
+
+async fn set_product_price(pool: &PgPool, product_id: Uuid, price: Decimal) {
+    sqlx::query("UPDATE products SET price = $2 WHERE id = $1")
+        .bind(product_id)
+        .bind(price)
+        .execute(pool)
+        .await
+        .expect("update product price");
+}
+
+async fn configure_price_updates(
+    router: &axum::Router,
+    cookie: &str,
+    direction: &str,
+    allow_waive: bool,
+) {
+    let (status, body) = send(
+        router,
+        "PATCH",
+        "/api/v1/settings",
+        Some(cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "immediately",
+            "unpaid_sale_price_update_direction": direction,
+            "unpaid_sale_price_update_allow_waive": allow_waive,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "configure settings: {body}");
+}
+
+async fn debit_notes_for_customer(pool: &PgPool, customer_id: Uuid) -> Vec<(Uuid, i64, Decimal)> {
+    sqlx::query_as(
+        "SELECT id, doc_number, total FROM debit_notes WHERE customer_id = $1 ORDER BY doc_number ASC",
+    )
+    .bind(customer_id)
+    .fetch_all(pool)
+    .await
+    .expect("debit notes")
+}
+
+#[sqlx::test]
+async fn atomic_receipt_emits_debit_note_for_fully_unpaid_sale(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Atomic").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-1", dec!(100.00)).await;
+    let sale = seed_priced_sale(&pool, customer, product, dec!(2), dec!(100.00), 0).await;
+    set_product_price(&pool, product, dec!(120.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let payload = json!({
+        "idempotency_key": "atomic-dn-1",
+        "payment_method_id": method,
+        "amount": "240.00",
+        "allocations": [],
+    });
+    let (status, body) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "atomic receipt: {body}");
+    assert_eq!(body["balance"], "0.00");
+    assert_eq!(body["available_credit"], "0.00");
+    assert_eq!(body["allocations"][0]["sale_id"], sale.to_string());
+    assert_eq!(body["allocations"][0]["outstanding"], "0.00");
+
+    let emitted = body["emitted_debit_notes"]
+        .as_array()
+        .expect("emitted_debit_notes");
+    assert_eq!(emitted.len(), 1, "one DN for the touched sale: {body}");
+    assert_eq!(emitted[0]["sale_id"], sale.to_string());
+    assert_eq!(emitted[0]["total"], "40.00");
+    assert_eq!(emitted[0]["doc_number"], 1);
+    assert!(emitted[0]["sale_doc_number"].is_i64());
+    let dn_id = emitted[0]["id"].as_str().expect("dn id").to_string();
+
+    let notes = debit_notes_for_customer(&pool, customer).await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].0.to_string(), dn_id);
+    assert_eq!(notes[0].1, 1);
+    assert_eq!(notes[0].2, dec!(40.00));
+
+    // A replay preserves the emitted debit notes without writing another one.
+    let (status, replay) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "atomic replay: {replay}");
+    assert_eq!(replay["receipt_id"], body["receipt_id"]);
+    assert_eq!(replay["emitted_debit_notes"].as_array().unwrap().len(), 1);
+    assert_eq!(replay["emitted_debit_notes"][0]["id"], dn_id);
+    assert_eq!(debit_notes_for_customer(&pool, customer).await.len(), 1);
+    assert_eq!(account_payment_count(&pool, customer).await, 1);
+}
+
+#[sqlx::test]
+async fn receipt_idempotency_replay_covers_price_update_options(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Options Idem").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-IDEM-OPT", dec!(100.00)).await;
+    let _ = seed_priced_sale(&pool, customer, product, dec!(2), dec!(100.00), 0).await;
+    set_product_price(&pool, product, dec!(120.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let base = json!({
+        "idempotency_key": "price-options-idem-1",
+        "payment_method_id": method,
+        "amount": "240.00",
+        "allocations": [],
+        "expected_price_adjustment_total": "40.00",
+    });
+    let (status, fresh) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(base.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "fresh receipt: {fresh}");
+    assert_eq!(fresh["emitted_debit_notes"].as_array().unwrap().len(), 1);
+    assert_eq!(fresh["emitted_debit_notes"][0]["total"], "40.00");
+
+    let (status, replay) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(base),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "identical replay: {replay}");
+    assert_eq!(replay["receipt_id"], fresh["receipt_id"]);
+    assert_eq!(replay["emitted_debit_notes"], fresh["emitted_debit_notes"]);
+    assert_eq!(debit_notes_for_customer(&pool, customer).await.len(), 1);
+    assert_eq!(account_payment_count(&pool, customer).await, 1);
+
+    for (label, mismatched) in [
+        (
+            "different apply_price_updates",
+            json!({
+                "idempotency_key": "price-options-idem-1",
+                "payment_method_id": method,
+                "amount": "240.00",
+                "allocations": [],
+                "apply_price_updates": false,
+                "expected_price_adjustment_total": "40.00",
+            }),
+        ),
+        (
+            "different expected_price_adjustment_total",
+            json!({
+                "idempotency_key": "price-options-idem-1",
+                "payment_method_id": method,
+                "amount": "240.00",
+                "allocations": [],
+                "expected_price_adjustment_total": "30.00",
+            }),
+        ),
+    ] {
+        let (status, conflict) = send(
+            &router,
+            "POST",
+            &format!("/api/v1/customers/{customer}/receipts"),
+            Some(&cookie),
+            Some(mismatched),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "mismatched replay ({label}) must 409: {conflict}"
+        );
+    }
+    assert_eq!(debit_notes_for_customer(&pool, customer).await.len(), 1);
+    assert_eq!(account_payment_count(&pool, customer).await, 1);
+}
+
+#[sqlx::test]
+async fn consecutive_partial_payments_revalue_consecutive_price_increases(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Steps").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-STEP", dec!(100.00)).await;
+    let sale = seed_priced_sale(&pool, customer, product, dec!(2), dec!(100.00), 0).await;
+    set_product_price(&pool, product, dec!(120.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let (status, first) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "120.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "first payment: {first}");
+    assert_eq!(first["emitted_debit_notes"][0]["total"], "40.00");
+    assert_eq!(first["balance"], "120.00");
+    assert_eq!(first["allocations"][0]["outstanding"], "120.00");
+
+    set_product_price(&pool, product, dec!(150.00)).await;
+    let (status, second) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "150.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "second payment: {second}");
+    assert_eq!(second["emitted_debit_notes"][0]["total"], "30.00");
+    assert_eq!(second["balance"], "0.00");
+    assert_eq!(second["allocations"][0]["outstanding"], "0.00");
+
+    let notes = debit_notes_for_customer(&pool, customer).await;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].2, dec!(40.00));
+    assert_eq!(notes[1].2, dec!(30.00));
+
+    let (status, account) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "account: {account}");
+    assert_eq!(account["balance"], "0.00");
+    assert_eq!(account["outstanding_total"], "0.00");
+    assert_eq!(account["pending_price_update_total"], "0.00");
+    assert_eq!(
+        account["pending_price_updates"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(account["outstanding_sales"].as_array().unwrap().len(), 0);
+    assert_eq!(sale.to_string(), account["entries"][0]["sale_id"]);
+}
+
+#[sqlx::test]
+async fn fifo_multi_sale_receipt_revalues_only_touched_sales(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana FIFO DN").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-FIFO", dec!(100.00)).await;
+    let sale1 = seed_priced_sale(&pool, customer, product, dec!(1), dec!(100.00), 3).await;
+    let sale2 = seed_priced_sale(&pool, customer, product, dec!(1), dec!(100.00), 2).await;
+    let sale3 = seed_priced_sale(&pool, customer, product, dec!(1), dec!(100.00), 1).await;
+    set_product_price(&pool, product, dec!(120.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let (status, body) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "150.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "fifo receipt: {body}");
+    assert_eq!(body["balance"], "190.00");
+
+    let emitted = body["emitted_debit_notes"].as_array().unwrap();
+    assert_eq!(emitted.len(), 2, "only the two touched sales: {body}");
+    let emitted_sales: Vec<String> = emitted
+        .iter()
+        .map(|dn| dn["sale_id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(emitted_sales.contains(&sale1.to_string()));
+    assert!(emitted_sales.contains(&sale2.to_string()));
+    assert!(!emitted_sales.contains(&sale3.to_string()));
+
+    let (status, account) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "account: {account}");
+    assert_eq!(account["pending_price_update_total"], "20.00");
+    let pending = account["pending_price_updates"].as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["sale_id"], sale3.to_string());
+    assert_eq!(pending[0]["delta_total"], "20.00");
+    assert_eq!(pending[0]["open_outstanding"], "100.00");
+    assert_eq!(pending[0]["updated_outstanding"], "120.00");
+
+    let open = account["outstanding_sales"].as_array().unwrap();
+    assert_eq!(open.len(), 2, "sale1 settled; sale2 and sale3 remain open");
+    let sale2_open = open
+        .iter()
+        .find(|sale| sale["sale_id"] == sale2.to_string())
+        .expect("sale2 open");
+    assert_eq!(sale2_open["outstanding"], "90.00");
+    let sale3_open = open
+        .iter()
+        .find(|sale| sale["sale_id"] == sale3.to_string())
+        .expect("sale3 open");
+    assert_eq!(sale3_open["outstanding"], "100.00");
+    assert_eq!(debit_notes_for_customer(&pool, customer).await.len(), 2);
+}
+
+#[sqlx::test]
+async fn fifo_receipt_emits_extinguishing_decrease_and_increase_debit_notes(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Extinguish").await;
+    let old_product = seed_priced_product(&pool, "Penny", "PENNY-1", dec!(0.01)).await;
+    let new_product = seed_priced_product(&pool, "Bags", "BAG-EXT", dec!(100.00)).await;
+    let old_sale = seed_priced_sale(&pool, customer, old_product, dec!(1), dec!(0.01), 3).await;
+    let new_sale = seed_priced_sale(&pool, customer, new_product, dec!(1), dec!(100.00), 1).await;
+    set_product_price(&pool, old_product, dec!(0.00)).await;
+    set_product_price(&pool, new_product, dec!(120.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "both", true).await;
+
+    let (status, body) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "120.00",
+            "allocations": [],
+            "expected_price_adjustment_total": "19.99",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "extinguishing receipt: {body}");
+    assert_eq!(body["balance"], "0.00");
+    assert_eq!(body["allocations"][0]["sale_id"], new_sale.to_string());
+    assert_eq!(body["allocations"][0]["outstanding"], "0.00");
+
+    let emitted = body["emitted_debit_notes"].as_array().unwrap();
+    assert_eq!(emitted.len(), 2, "both DNs emitted: {body}");
+    let old_dn = emitted
+        .iter()
+        .find(|dn| dn["sale_id"] == old_sale.to_string())
+        .expect("older extinguishing DN");
+    assert_eq!(old_dn["total"], "-0.01");
+    let new_dn = emitted
+        .iter()
+        .find(|dn| dn["sale_id"] == new_sale.to_string())
+        .expect("newer increase DN");
+    assert_eq!(new_dn["total"], "20.00");
+
+    let (status, account) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "account: {account}");
+    assert_eq!(account["balance"], "0.00");
+    assert_eq!(account["outstanding_total"], "0.00");
+    assert_eq!(account["pending_price_update_total"], "0.00");
+    assert!(account["outstanding_sales"].as_array().unwrap().is_empty());
+    assert_eq!(debit_notes_for_customer(&pool, customer).await.len(), 2);
+}
+
+#[sqlx::test]
+async fn receipt_price_update_waive_requires_owner_and_allow_waive(pool: PgPool) {
+    let product = seed_priced_product(&pool, "Bags", "BAG-WAIVE", dec!(100.00)).await;
+    set_product_price(&pool, product, dec!(120.00)).await;
+    let (method, wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    let (_manager, manager_password) =
+        seed_user_with_password(&pool, "manager", Role::Manager).await;
+    let manager_cookie = login(&router, "manager", &manager_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let owner_customer = seed_customer(&pool, "Owner Waive").await;
+    let _ = seed_priced_sale(&pool, owner_customer, product, dec!(2), dec!(100.00), 0).await;
+    let (status, owner_body) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{owner_customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "80.00",
+            "allocations": [],
+            "apply_price_updates": false,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "owner waive: {owner_body}");
+    assert_eq!(
+        owner_body["emitted_debit_notes"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(owner_body["balance"], "120.00");
+    assert_eq!(
+        debit_notes_for_customer(&pool, owner_customer).await.len(),
+        0
+    );
+
+    let manager_customer = seed_customer(&pool, "Manager Waive").await;
+    let _ = seed_priced_sale(&pool, manager_customer, product, dec!(2), dec!(100.00), 0).await;
+    let (status, forbidden) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{manager_customer}/receipts"),
+        Some(&manager_cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "80.00",
+            "allocations": [],
+            "apply_price_updates": false,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "manager waive: {forbidden}");
+    assert_eq!(account_payment_count(&pool, manager_customer).await, 0);
+    assert_eq!(
+        debit_notes_for_customer(&pool, manager_customer)
+            .await
+            .len(),
+        0
+    );
+    let manager_position = ledger::account_position(&pool, manager_customer)
+        .await
+        .unwrap();
+    assert_eq!(manager_position.balance, dec!(200.00));
+
+    configure_price_updates(&router, &cookie, "up_only", false).await;
+    let locked_customer = seed_customer(&pool, "Blocked Waive").await;
+    let _ = seed_priced_sale(&pool, locked_customer, product, dec!(2), dec!(100.00), 0).await;
+    let (status, conflict) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{locked_customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "80.00",
+            "allocations": [],
+            "apply_price_updates": false,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "locked waive: {conflict}");
+    assert_eq!(account_payment_count(&pool, locked_customer).await, 0);
+    assert_eq!(
+        debit_notes_for_customer(&pool, locked_customer).await.len(),
+        0
+    );
+    assert_eq!(
+        ledger::account_position(&pool, locked_customer)
+            .await
+            .unwrap()
+            .balance,
+        dec!(200.00)
+    );
+    assert_eq!(
+        wallets::get_wallet(&pool, wallet).await.unwrap().balance,
+        dec!(80.00),
+        "only the owner's waived receipt moved money"
+    );
+}
+
+#[sqlx::test]
+async fn receipt_expected_price_adjustment_total_mismatch_rolls_back(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Expected").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-EXP", dec!(100.00)).await;
+    let _ = seed_priced_sale(&pool, customer, product, dec!(2), dec!(100.00), 0).await;
+    set_product_price(&pool, product, dec!(120.00)).await;
+    let (method, wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let (status, conflict) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "120.00",
+            "allocations": [],
+            "expected_price_adjustment_total": "39.99",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "mismatch: {conflict}");
+    assert_eq!(debit_notes_for_customer(&pool, customer).await.len(), 0);
+    assert_eq!(account_payment_count(&pool, customer).await, 0);
+    assert_eq!(
+        wallets::get_wallet(&pool, wallet).await.unwrap().balance,
+        Decimal::ZERO
+    );
+    assert_eq!(
+        ledger::account_position(&pool, customer)
+            .await
+            .unwrap()
+            .balance,
+        dec!(200.00)
+    );
+    let payments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(payments, 0, "no operational payment row on rollback");
+
+    let (status, success) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "120.00",
+            "allocations": [],
+            "expected_price_adjustment_total": "40.00",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "matching expected: {success}");
+    assert_eq!(success["emitted_debit_notes"][0]["total"], "40.00");
+    assert_eq!(success["balance"], "120.00");
+}
+
+#[sqlx::test]
+async fn receipt_detail_shows_debit_note_allocations_and_price_adjustments(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Detail").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-DET", dec!(100.00)).await;
+    let sale = seed_priced_sale(&pool, customer, product, dec!(2), dec!(100.00), 0).await;
+    set_product_price(&pool, product, dec!(120.00)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let (status, receipt) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "230.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "receipt: {receipt}");
+    assert_eq!(receipt["balance"], "10.00");
+    let dn_id = receipt["emitted_debit_notes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let receipt_id = receipt["receipt_id"].as_str().unwrap();
+
+    let (status, detail) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "detail: {detail}");
+    let allocations = detail["allocations"].as_array().unwrap();
+    assert_eq!(allocations.len(), 2, "sale charge + DN charge: {detail}");
+    let sale_alloc = allocations
+        .iter()
+        .find(|a| a["debit_note_id"].is_null())
+        .expect("sale allocation");
+    assert_eq!(sale_alloc["sale_id"], sale.to_string());
+    assert!(sale_alloc["sale_doc_number"].is_i64());
+    assert_eq!(sale_alloc["amount"], "200.00");
+    let dn_alloc = allocations
+        .iter()
+        .find(|a| !a["debit_note_id"].is_null())
+        .expect("debit note allocation");
+    assert_eq!(dn_alloc["sale_id"], sale.to_string());
+    assert!(dn_alloc["sale_doc_number"].is_i64());
+    assert_eq!(dn_alloc["debit_note_id"], dn_id);
+    assert_eq!(dn_alloc["debit_note_doc_number"], 1);
+    assert_eq!(dn_alloc["amount"], "30.00");
+
+    let adjustments = detail["price_adjustments"].as_array().unwrap();
+    assert_eq!(adjustments.len(), 1, "one allocated DN: {detail}");
+    let adj = &adjustments[0];
+    assert_eq!(adj["id"], dn_id);
+    assert_eq!(adj["doc_number"], 1);
+    assert_eq!(adj["sale_id"], sale.to_string());
+    assert!(adj["sale_doc_number"].is_i64());
+    assert_eq!(adj["unpaid_ratio"], "1.000000");
+    assert_eq!(adj["total"], "40.00");
+    let items = adj["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["product_name"], "Bags");
+    assert_eq!(items[0]["sku"], "BAG-DET");
+    assert_eq!(items[0]["unit_code"], "unit");
+    assert_eq!(items[0]["net_quantity"], "2");
+    assert_eq!(items[0]["previous_unit_price"], "100.00");
+    assert_eq!(items[0]["new_unit_price"], "120.00");
+    assert_eq!(items[0]["delta_amount"], "40.00");
+
+    // Reversing the receipt reopens the original charge and the debit-note charge.
+    let payment_id = receipt["operational_payment_id"].as_str().unwrap();
+    let (status, reversed) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/payments/{payment_id}/reverse"),
+        Some(&cookie),
+        Some(json!({ "reason": "Receipt reversal test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse receipt: {reversed}");
+
+    let (status, account) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/account"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "account after reversal: {account}");
+    assert_eq!(account["balance"], "240.00");
+    assert_eq!(account["outstanding_total"], "240.00");
+    let open = account["outstanding_sales"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["charged"], "240.00");
+    assert_eq!(open[0]["outstanding"], "240.00");
+}
+
+#[sqlx::test]
+async fn partial_receipt_detail_shows_emitted_debit_note_price_adjustments(pool: PgPool) {
+    let customer = seed_customer(&pool, "Ana Partial DN").await;
+    let product = seed_priced_product(&pool, "Bags", "BAG-PART-DN", dec!(125.00)).await;
+    let sale = seed_priced_sale(&pool, customer, product, dec!(2), dec!(125.00), 0).await;
+    set_product_price(&pool, product, dec!(147.50)).await;
+    let (method, _wallet) = seed_method(&pool, "Cash").await;
+
+    let router = app(pool.clone());
+    let (_owner, owner_password) = seed_owner(&pool).await;
+    let cookie = login(&router, "owner", &owner_password).await;
+    configure_price_updates(&router, &cookie, "up_only", true).await;
+
+    let (status, receipt) = send(
+        &router,
+        "POST",
+        &format!("/api/v1/customers/{customer}/receipts"),
+        Some(&cookie),
+        Some(json!({
+            "payment_method_id": method,
+            "amount": "100.00",
+            "allocations": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "partial receipt: {receipt}");
+    assert_eq!(receipt["balance"], "195.00");
+    assert_eq!(receipt["allocations"][0]["sale_id"], sale.to_string());
+    assert_eq!(receipt["allocations"][0]["outstanding"], "195.00");
+    let dn_id = receipt["emitted_debit_notes"][0]["id"]
+        .as_str()
+        .expect("emitted debit note id")
+        .to_string();
+    assert_eq!(receipt["emitted_debit_notes"][0]["total"], "45.00");
+    assert_eq!(receipt["emitted_debit_notes"][0]["doc_number"], 1);
+    let receipt_id = receipt["receipt_id"].as_str().unwrap();
+
+    let (status, detail) = send(
+        &router,
+        "GET",
+        &format!("/api/v1/customers/{customer}/receipts/{receipt_id}"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "detail: {detail}");
+
+    let allocations = detail["allocations"].as_array().unwrap();
+    assert_eq!(
+        allocations.len(),
+        1,
+        "only the sale charge was allocated: {detail}"
+    );
+    assert!(allocations[0]["debit_note_id"].is_null());
+    assert_eq!(allocations[0]["sale_id"], sale.to_string());
+    assert_eq!(allocations[0]["amount"], "100.00");
+
+    let adjustments = detail["price_adjustments"].as_array().unwrap();
+    assert_eq!(
+        adjustments.len(),
+        1,
+        "emitted DN bridge must be loaded: {detail}"
+    );
+    let adj = &adjustments[0];
+    assert_eq!(adj["id"], dn_id);
+    assert_eq!(adj["doc_number"], 1);
+    assert_eq!(adj["sale_id"], sale.to_string());
+    assert!(adj["sale_doc_number"].is_i64());
+    assert_eq!(adj["unpaid_ratio"], "1.000000");
+    assert_eq!(adj["total"], "45.00");
+    let items = adj["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["product_name"], "Bags");
+    assert_eq!(items[0]["sku"], "BAG-PART-DN");
+    assert_eq!(items[0]["unit_code"], "unit");
+    assert_eq!(items[0]["net_quantity"], "2");
+    assert_eq!(items[0]["previous_unit_price"], "125.00");
+    assert_eq!(items[0]["new_unit_price"], "147.50");
+    assert_eq!(items[0]["delta_amount"], "45.00");
 }

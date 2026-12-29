@@ -180,6 +180,53 @@ impl PdfLabels {
         self.pick("Credit note", "Nota de crédito")
     }
 
+    pub fn debit_note_title(&self) -> &'static str {
+        self.pick("Debit note", "Nota de débito")
+    }
+
+    pub fn origin_sale(&self) -> &'static str {
+        self.pick("Origin sale", "Venta de origen")
+    }
+
+    pub fn trigger_source(&self) -> &'static str {
+        self.pick("Trigger source", "Origen")
+    }
+
+    pub fn trigger_source_receipt(&self) -> &'static str {
+        self.pick("Receipt collection", "Cobro")
+    }
+
+    pub fn trigger_source_manual_customer(&self) -> &'static str {
+        self.pick("Manual (customer)", "Manual (cliente)")
+    }
+
+    pub fn trigger_source_manual_batch(&self) -> &'static str {
+        self.pick("Manual (batch)", "Manual (lote)")
+    }
+
+    pub fn unpaid_share(&self) -> &'static str {
+        self.pick("Unpaid share", "Parte impaga")
+    }
+
+    pub fn previous_price(&self) -> &'static str {
+        self.pick("Previous price", "Precio anterior")
+    }
+
+    pub fn new_price(&self) -> &'static str {
+        self.pick("New price", "Precio nuevo")
+    }
+
+    pub fn delta(&self) -> &'static str {
+        self.pick("Delta", "Diferencia")
+    }
+
+    pub fn price_update_breakdown(&self) -> &'static str {
+        self.pick(
+            "Price updates breakdown",
+            "Detalle de actualizaciones de precio",
+        )
+    }
+
     pub fn purchase_return_title(&self) -> &'static str {
         self.pick("Purchase return", "Devolución de compra")
     }
@@ -646,6 +693,38 @@ mod tests {
         assert_eq!(es.expense_status_partial(), "Pago parcial");
         assert_eq!(en.document_type_invoice(), "Invoice");
         assert_eq!(es.document_type_invoice(), "Factura");
+    }
+
+    #[test]
+    fn debit_note_and_price_update_labels_are_localized() {
+        let en = PdfLabels::new(AppLocale::En);
+        let es = PdfLabels::new(AppLocale::Es);
+
+        assert_eq!(en.debit_note_title(), "Debit note");
+        assert_eq!(es.debit_note_title(), "Nota de débito");
+        assert_eq!(en.origin_sale(), "Origin sale");
+        assert_eq!(es.origin_sale(), "Venta de origen");
+        assert_eq!(en.trigger_source(), "Trigger source");
+        assert_eq!(es.trigger_source(), "Origen");
+        assert_eq!(en.trigger_source_receipt(), "Receipt collection");
+        assert_eq!(es.trigger_source_receipt(), "Cobro");
+        assert_eq!(en.trigger_source_manual_customer(), "Manual (customer)");
+        assert_eq!(es.trigger_source_manual_customer(), "Manual (cliente)");
+        assert_eq!(en.trigger_source_manual_batch(), "Manual (batch)");
+        assert_eq!(es.trigger_source_manual_batch(), "Manual (lote)");
+        assert_eq!(en.unpaid_share(), "Unpaid share");
+        assert_eq!(es.unpaid_share(), "Parte impaga");
+        assert_eq!(en.previous_price(), "Previous price");
+        assert_eq!(es.previous_price(), "Precio anterior");
+        assert_eq!(en.new_price(), "New price");
+        assert_eq!(es.new_price(), "Precio nuevo");
+        assert_eq!(en.delta(), "Delta");
+        assert_eq!(es.delta(), "Diferencia");
+        assert_eq!(en.price_update_breakdown(), "Price updates breakdown");
+        assert_eq!(
+            es.price_update_breakdown(),
+            "Detalle de actualizaciones de precio"
+        );
     }
 
     #[test]

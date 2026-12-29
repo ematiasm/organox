@@ -1,5 +1,8 @@
 //! Core domain types for the unified double-entry sub-ledger (ADR 0015).
 
+use std::fmt;
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -74,12 +77,60 @@ pub enum JournalEntryType {
     Receipt,
     Payment,
     CreditNote,
+    DebitNote,
     PurchaseReturn,
     CreditRefund,
     Expense,
     Payroll,
     WalletAdjustment,
     Reversal,
+}
+
+impl JournalEntryType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SaleCompletion => "sale_completion",
+            Self::PurchaseCompletion => "purchase_completion",
+            Self::Receipt => "receipt",
+            Self::Payment => "payment",
+            Self::CreditNote => "credit_note",
+            Self::DebitNote => "debit_note",
+            Self::PurchaseReturn => "purchase_return",
+            Self::CreditRefund => "credit_refund",
+            Self::Expense => "expense",
+            Self::Payroll => "payroll",
+            Self::WalletAdjustment => "wallet_adjustment",
+            Self::Reversal => "reversal",
+        }
+    }
+}
+
+impl fmt::Display for JournalEntryType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for JournalEntryType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "sale_completion" => Ok(Self::SaleCompletion),
+            "purchase_completion" => Ok(Self::PurchaseCompletion),
+            "receipt" => Ok(Self::Receipt),
+            "payment" => Ok(Self::Payment),
+            "credit_note" => Ok(Self::CreditNote),
+            "debit_note" => Ok(Self::DebitNote),
+            "purchase_return" => Ok(Self::PurchaseReturn),
+            "credit_refund" => Ok(Self::CreditRefund),
+            "expense" => Ok(Self::Expense),
+            "payroll" => Ok(Self::Payroll),
+            "wallet_adjustment" => Ok(Self::WalletAdjustment),
+            "reversal" => Ok(Self::Reversal),
+            other => Err(format!("invalid journal entry type {other:?}")),
+        }
+    }
 }
 
 #[derive(
@@ -92,6 +143,7 @@ pub enum JournalLineKind {
     Payment,
     ReturnCredit,
     ReturnRefund,
+    PriceCredit,
     CreditRefund,
     CashLeg,
     RevenueLeg,
@@ -101,6 +153,53 @@ pub enum JournalLineKind {
     ReversalLeg,
 }
 
+impl JournalLineKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Charge => "charge",
+            Self::Payment => "payment",
+            Self::ReturnCredit => "return_credit",
+            Self::ReturnRefund => "return_refund",
+            Self::PriceCredit => "price_credit",
+            Self::CreditRefund => "credit_refund",
+            Self::CashLeg => "cash_leg",
+            Self::RevenueLeg => "revenue_leg",
+            Self::PurchasesLeg => "purchases_leg",
+            Self::ExpenseLeg => "expense_leg",
+            Self::AdjustmentLeg => "adjustment_leg",
+            Self::ReversalLeg => "reversal_leg",
+        }
+    }
+}
+
+impl fmt::Display for JournalLineKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for JournalLineKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "charge" => Ok(Self::Charge),
+            "payment" => Ok(Self::Payment),
+            "return_credit" => Ok(Self::ReturnCredit),
+            "return_refund" => Ok(Self::ReturnRefund),
+            "price_credit" => Ok(Self::PriceCredit),
+            "credit_refund" => Ok(Self::CreditRefund),
+            "cash_leg" => Ok(Self::CashLeg),
+            "revenue_leg" => Ok(Self::RevenueLeg),
+            "purchases_leg" => Ok(Self::PurchasesLeg),
+            "expense_leg" => Ok(Self::ExpenseLeg),
+            "adjustment_leg" => Ok(Self::AdjustmentLeg),
+            "reversal_leg" => Ok(Self::ReversalLeg),
+            other => Err(format!("invalid journal line kind {other:?}")),
+        }
+    }
+}
+
 /// Typed document source for a journal entry; at most one document per entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalEntrySource {
@@ -108,9 +207,25 @@ pub enum JournalEntrySource {
     Sale(Uuid),
     Purchase(Uuid),
     CreditNote(Uuid),
+    DebitNote(Uuid),
     PurchaseReturn(Uuid),
     Expense(Uuid),
     PayrollSettlement(Uuid),
+}
+
+/// One active open `charge` line on a sale's customer AR account, covering
+/// both the original sale charge and any linked active debit-note charges.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct OpenChargeLine {
+    pub line_id: Uuid,
+    pub entry_id: Uuid,
+    pub entry_type: JournalEntryType,
+    pub debit_note_id: Option<Uuid>,
+    pub charged: Decimal,
+    pub allocated: Decimal,
+    pub outstanding: Decimal,
+    pub seq: i64,
+    pub line_no: i16,
 }
 
 /// Proof that the active database transaction holds the advisory lock for one

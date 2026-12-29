@@ -54,6 +54,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/receivables/price-updates/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply manual price updates in a batch across customers (owner-only). */
+        post: operations["debit_notes_apply_batch_price_updates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/receivables/price-updates/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Global batch preview of unpaid-sale price updates (owner-only). */
+        get: operations["debit_notes_get_batch_price_update_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -425,6 +459,91 @@ export interface paths {
          *     unapplied credit.
          */
         post: operations["customers_deactivate_customer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customers/{id}/debit-notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Emit manual price-update debit notes for one customer (owner-only). */
+        post: operations["debit_notes_emit_customer_debit_notes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customers/{id}/debit-notes/{debit_note_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One debit note with its lines and reversal state. */
+        get: operations["debit_notes_get_debit_note"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customers/{id}/debit-notes/{debit_note_id}/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render a debit note as an A4 document or an 80mm thermal ticket. */
+        get: operations["debit_notes_get_debit_note_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customers/{id}/debit-notes/{debit_note_id}/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reverse a debit note via an auditable contra-entry (owner-only). */
+        post: operations["debit_notes_reverse_debit_note"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customers/{id}/price-updates/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Live price-update preview for one customer's unpaid sales. */
+        get: operations["debit_notes_get_customer_price_update_preview"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2052,8 +2171,8 @@ export interface paths {
         };
         /**
          * Read general store settings (business timezone, default locale, hour
-         *     format, the out-of-stock sales policy and the purchase-order supplier
-         *     fallback).
+         *     format, the out-of-stock sales policy, the purchase-order supplier fallback
+         *     and the unpaid-sale price-update configuration).
          * @description Available to any authenticated user so the client can format timestamps and
          *     compute the store's local calendar day.
          */
@@ -2461,10 +2580,20 @@ export interface components {
             credit_note_id?: string | null;
             /**
              * Format: int64
-             * @description Sequential document number of the originating sale (`sale_charge`),
-             *     credit note (`credit_note`, `return_refund`), operational payment
-             *     (`receipt`, `credit_refund`), or reversed document (`reversal`); `null`
-             *     for legacy baseline entries lacking a `payments` header.
+             * @description Sequential human-readable document number of the debit note.
+             */
+            debit_note_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Debit note whose ledger entry produced this line, when applicable.
+             */
+            debit_note_id?: string | null;
+            /**
+             * Format: int64
+             * @description Sequential document number of the originating sale (`sale_charge`,
+             *     `debit_note`, `price_credit`), credit note (`credit_note`,
+             *     `return_refund`), operational payment (`receipt`, `credit_refund`),
+             *     or reversed document (`reversal`); `null` for legacy baseline entries.
              */
             doc_number?: number | null;
             /** Format: uuid */
@@ -2487,6 +2616,19 @@ export interface components {
             reference_number?: string | null;
             /**
              * Format: uuid
+             * @description Journal entry id of the contra-entry reversal, when this entry was
+             *     reversed by one.
+             */
+            reversal_entry_id?: string | null;
+            /** @description Reason recorded on the contra-entry reversal. */
+            reversal_reason?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp when the contra-entry reversal was posted.
+             */
+            reversed_at?: string | null;
+            /**
+             * Format: uuid
              * @description Journal entry id offset by this contra-entry reversal, or `null` for
              *     original posting lines.
              */
@@ -2496,6 +2638,11 @@ export interface components {
              * @example 150.00
              */
             running_balance: string;
+            /**
+             * Format: int64
+             * @description Sequential document number of the originating sale, when applicable.
+             */
+            sale_doc_number?: number | null;
             /** Format: uuid */
             sale_id?: string | null;
             /** Format: int64 */
@@ -2565,6 +2712,39 @@ export interface components {
          * @enum {string}
          */
         AppTimeFormat: "auto" | "h12" | "h23";
+        ApplyBatchPriceUpdatesRequest: {
+            /** @description Optional subset of customers to update. */
+            customer_ids?: string[] | null;
+            idempotency_key?: string | null;
+            note?: string | null;
+            /** @description Optional subset of sales to update. */
+            sale_ids?: string[] | null;
+        };
+        ApplyBatchPriceUpdatesResponse: {
+            customer_count: number;
+            debit_notes: components["schemas"]["DebitNoteResponse"][];
+            sale_count: number;
+            total_delta: string;
+        };
+        BatchCustomerPriceUpdatePreviewResponse: {
+            /** Format: uuid */
+            customer_id: string;
+            customer_name: string;
+            customer_tax_id?: string | null;
+            open_outstanding_total: string;
+            sales: components["schemas"]["SalePriceUpdatePreviewResponse"][];
+            total_delta: string;
+        };
+        BatchPriceUpdatePreviewResponse: {
+            allow_waive: boolean;
+            customer_count: number;
+            customers: components["schemas"]["BatchCustomerPriceUpdatePreviewResponse"][];
+            direction: components["schemas"]["UnpaidSalePriceUpdateDirection"];
+            enabled: boolean;
+            sale_count: number;
+            timing: components["schemas"]["UnpaidSalePriceUpdateTiming"];
+            total_delta: string;
+        };
         BulkPricingItemRequest: {
             /**
              * @description Consent to rewrite group siblings: a cost change in a
@@ -2775,6 +2955,17 @@ export interface components {
             allocations?: components["schemas"]["ReceiptAllocationRequest"][];
             /** @example 150.00 */
             amount: string;
+            /**
+             * @description Whether pending unpaid-sale price updates are applied atomically with
+             *     this receipt. Defaults to `true`; an owner may waive them with `false`.
+             */
+            apply_price_updates?: boolean | null;
+            /**
+             * @description Optional concurrency guard: the exact sum of the debit notes emitted by
+             *     this receipt. A mismatch rolls the whole collection back.
+             * @example 40.00
+             */
+            expected_price_adjustment_total?: string | null;
             /**
              * @description Optional retry key. A repeated collection with the same key returns
              *     the first receipt with `200` instead of collecting twice.
@@ -3364,7 +3555,7 @@ export interface components {
          * @description Why a customer's AR sub-ledger moved.
          * @enum {string}
          */
-        CustomerAccountEntryKind: "sale_charge" | "receipt" | "credit_note" | "return_refund" | "credit_refund" | "reversal";
+        CustomerAccountEntryKind: "sale_charge" | "debit_note" | "price_credit" | "receipt" | "credit_note" | "return_refund" | "credit_refund" | "reversal";
         /**
          * @description Complete account statement for one customer: entries in the requested
          *     order with a running balance, current position, and every sale with debt.
@@ -3401,6 +3592,13 @@ export interface components {
              * @example 100.00
              */
             outstanding_total: string;
+            /**
+             * @description Sum of live pending price-update deltas (`"0.00"` when disabled or none).
+             * @example 40.00
+             */
+            pending_price_update_total: string;
+            /** @description Live per-sale pending price-update previews. */
+            pending_price_updates: components["schemas"]["PendingPriceUpdateResponse"][];
         };
         CustomerIdResponse: {
             /** Format: uuid */
@@ -3424,6 +3622,21 @@ export interface components {
              *     needs this to tell a full page from the last one.
              */
             total: number;
+        };
+        CustomerPriceUpdatePreviewResponse: {
+            allow_waive: boolean;
+            baseline_basket_total: string;
+            /** Format: uuid */
+            customer_id: string;
+            customer_name: string;
+            customer_tax_id?: string | null;
+            direction: components["schemas"]["UnpaidSalePriceUpdateDirection"];
+            enabled: boolean;
+            new_basket_total: string;
+            open_outstanding_total: string;
+            sales: components["schemas"]["SalePriceUpdatePreviewResponse"][];
+            timing: components["schemas"]["UnpaidSalePriceUpdateTiming"];
+            total_delta: string;
         };
         CustomerResponse: {
             /**
@@ -3465,11 +3678,87 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        DebitNoteItemResponse: {
+            delta_amount: string;
+            net_quantity: string;
+            new_unit_price: string;
+            previous_unit_price: string;
+            /** Format: uuid */
+            product_id: string;
+            product_name: string;
+            /** Format: uuid */
+            sale_item_id: string;
+            sku?: string | null;
+            unit_code: string;
+        };
+        DebitNoteResponse: {
+            baseline_basket_total: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            customer_id: string;
+            customer_name: string;
+            customer_tax_id?: string | null;
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            is_reversed: boolean;
+            items: components["schemas"]["DebitNoteItemResponse"][];
+            new_basket_total: string;
+            note?: string | null;
+            operator?: components["schemas"]["ActorRef"] | null;
+            /** Format: uuid */
+            reversal_entry_id?: string | null;
+            reversal_reason?: string | null;
+            /** Format: date-time */
+            reversed_at?: string | null;
+            /** Format: int64 */
+            sale_doc_number?: number | null;
+            /** Format: uuid */
+            sale_id: string;
+            total: string;
+            trigger_source: components["schemas"]["DebitNoteTriggerSource"];
+            unpaid_ratio: string;
+        };
+        /**
+         * @description Where the price update was triggered from.
+         * @enum {string}
+         */
+        DebitNoteTriggerSource: "receipt" | "manual_customer" | "manual_batch";
         DraftResponse: {
             /** Format: uuid */
             id: string;
             /** @description `true` if the existing open draft was reused. */
             reused: boolean;
+        };
+        EmitCustomerDebitNotesRequest: {
+            idempotency_key?: string | null;
+            note?: string | null;
+            /**
+             * @description Optional subset of the customer's eligible sales. Omit to update every
+             *     sale with a pending price change.
+             */
+            sale_ids?: string[] | null;
+        };
+        EmitCustomerDebitNotesResponse: {
+            /** Format: uuid */
+            customer_id: string;
+            debit_notes: components["schemas"]["DebitNoteResponse"][];
+            total_delta: string;
+        };
+        /** @description One debit note emitted atomically by a receipt. */
+        EmittedDebitNoteResponse: {
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            sale_doc_number?: number | null;
+            /** Format: uuid */
+            sale_id: string;
+            /** @example 40.00 */
+            total: string;
         };
         ExpenseCategoryListResponse: {
             items: components["schemas"]["ExpenseCategoryResponse"][];
@@ -3700,9 +3989,9 @@ export interface components {
             id: string;
         };
         /** @enum {string} */
-        JournalEntryType: "sale_completion" | "purchase_completion" | "receipt" | "payment" | "credit_note" | "purchase_return" | "credit_refund" | "expense" | "payroll" | "wallet_adjustment" | "reversal";
+        JournalEntryType: "sale_completion" | "purchase_completion" | "receipt" | "payment" | "credit_note" | "debit_note" | "purchase_return" | "credit_refund" | "expense" | "payroll" | "wallet_adjustment" | "reversal";
         /** @enum {string} */
-        JournalLineKind: "charge" | "payment" | "return_credit" | "return_refund" | "credit_refund" | "cash_leg" | "revenue_leg" | "purchases_leg" | "expense_leg" | "adjustment_leg" | "reversal_leg";
+        JournalLineKind: "charge" | "payment" | "return_credit" | "return_refund" | "price_credit" | "credit_refund" | "cash_leg" | "revenue_leg" | "purchases_leg" | "expense_leg" | "adjustment_leg" | "reversal_leg";
         /** @enum {string} */
         LedgerAccountKind: "wallet" | "customer_ar" | "supplier_ap" | "revenue" | "purchases" | "expense" | "adjustment" | "expense_payable" | "employee_ap";
         LoginRequest: {
@@ -4501,6 +4790,44 @@ export interface components {
          * @enum {string}
          */
         PdfFormat: "a4" | "ticket80";
+        /** @description One product line in a pending unpaid-sale price-update preview. */
+        PendingPriceUpdateItemResponse: {
+            /** @example 40.00 */
+            delta_amount: string;
+            /** @example 2 */
+            net_quantity: string;
+            /** @example 120.00 */
+            new_unit_price: string;
+            /** @example 100.00 */
+            previous_unit_price: string;
+            /** Format: uuid */
+            product_id: string;
+            product_name: string;
+            /** Format: uuid */
+            sale_item_id: string;
+            sku?: string | null;
+            unit_code: string;
+        };
+        /** @description Live price-update preview for one open sale. */
+        PendingPriceUpdateResponse: {
+            /** @example 200.00 */
+            baseline_basket_total: string;
+            /** @example 40.00 */
+            delta_total: string;
+            items: components["schemas"]["PendingPriceUpdateItemResponse"][];
+            /** @example 240.00 */
+            new_basket_total: string;
+            /** @example 200.00 */
+            open_outstanding: string;
+            /** Format: int64 */
+            sale_doc_number?: number | null;
+            /** Format: uuid */
+            sale_id: string;
+            /** @example 1.000000 */
+            unpaid_ratio: string;
+            /** @example 240.00 */
+            updated_outstanding: string;
+        };
         /** @description RFC 7807 error body. Same shape for every status code. */
         Problem: {
             /**
@@ -5155,6 +5482,16 @@ export interface components {
             created_at: string;
             /**
              * Format: int64
+             * @description Sequential human-readable document number of that debit note.
+             */
+            debit_note_doc_number?: number | null;
+            /**
+             * Format: uuid
+             * @description Debit note whose charge line was allocated, when applicable.
+             */
+            debit_note_id?: string | null;
+            /**
+             * Format: int64
              * @description Sequential human-readable document number of the allocated sale.
              */
             sale_doc_number?: number | null;
@@ -5194,6 +5531,11 @@ export interface components {
             operator?: components["schemas"]["ActorRef"] | null;
             /** Format: uuid */
             payment_method_id?: string | null;
+            /**
+             * @description Frozen price-adjustment breakdown of every debit note allocated by this
+             *     receipt (detail endpoint; empty on list rows).
+             */
+            price_adjustments: components["schemas"]["ReceiptPriceAdjustmentResponse"][];
             /** Format: uuid */
             receipt_id: string;
             /** @description Optional external payment reference recorded on the tender. */
@@ -5215,6 +5557,36 @@ export interface components {
             /** Format: uuid */
             wallet_movement_id: string;
         };
+        /** @description One frozen price-update line shown on a receipt's allocated debit note. */
+        ReceiptPriceAdjustmentItemResponse: {
+            /** @example 40.00 */
+            delta_amount: string;
+            /** @example 2 */
+            net_quantity: string;
+            /** @example 120.00 */
+            new_unit_price: string;
+            /** @example 100.00 */
+            previous_unit_price: string;
+            product_name: string;
+            sku?: string | null;
+            unit_code: string;
+        };
+        /** @description One debit note allocated by a receipt, with its frozen line breakdown. */
+        ReceiptPriceAdjustmentResponse: {
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            items: components["schemas"]["ReceiptPriceAdjustmentItemResponse"][];
+            /** Format: int64 */
+            sale_doc_number?: number | null;
+            /** Format: uuid */
+            sale_id: string;
+            /** @example 40.00 */
+            total: string;
+            /** @example 1.000000 */
+            unpaid_ratio: string;
+        };
         ReceiptResponse: {
             allocations: components["schemas"]["ReceiptAllocationResponse"][];
             /**
@@ -5235,6 +5607,8 @@ export interface components {
              *     or `null` for legacy baseline replays.
              */
             doc_number?: number | null;
+            /** @description Debit notes emitted atomically by this receipt. */
+            emitted_debit_notes: components["schemas"]["EmittedDebitNoteResponse"][];
             /**
              * Format: uuid
              * @description Unified operational payment header id (`payments.id`), or `null` for
@@ -5431,6 +5805,14 @@ export interface components {
              */
             reason: string;
         };
+        ReverseDebitNoteRequest: {
+            idempotency_key?: string | null;
+            /**
+             * @description Why this debit note is being reversed. Required, non-blank after
+             *     trimming, at most 500 characters.
+             */
+            reason: string;
+        };
         /**
          * @description Request payload for reversing a standalone operational account payment via
          *     an auditable contra-entry.
@@ -5583,6 +5965,32 @@ export interface components {
             /** Format: uuid */
             wallet_id: string;
             wallet_name: string;
+        };
+        SalePriceUpdateItemResponse: {
+            delta_amount: string;
+            net_quantity: string;
+            new_unit_price: string;
+            previous_unit_price: string;
+            /** Format: uuid */
+            product_id: string;
+            product_name: string;
+            /** Format: uuid */
+            sale_item_id: string;
+            sku?: string | null;
+            unit_code: string;
+        };
+        SalePriceUpdatePreviewResponse: {
+            base_outstanding: string;
+            delta_total: string;
+            /** Format: date */
+            due_date?: string | null;
+            items: components["schemas"]["SalePriceUpdateItemResponse"][];
+            /** Format: int64 */
+            sale_doc_number?: number | null;
+            /** Format: uuid */
+            sale_id: string;
+            unpaid_ratio: string;
+            updated_outstanding: string;
         };
         SaleResponse: {
             /** Format: date-time */
@@ -5752,6 +6160,26 @@ export interface components {
              * @example America/Argentina/Buenos_Aires
              */
             timezone: string;
+            /**
+             * @description Whether an owner may waive pending price updates while collecting a
+             *     receipt. Defaults to `true`.
+             */
+            unpaid_sale_price_update_allow_waive: boolean;
+            /**
+             * @description Whether updates may decrease prices as well as increase them: `up_only`
+             *     (default) or `both`.
+             */
+            unpaid_sale_price_update_direction: components["schemas"]["UnpaidSalePriceUpdateDirection"];
+            /**
+             * @description Whether unpaid customer sale prices are updated automatically. Defaults
+             *     to `false`.
+             */
+            unpaid_sale_price_update_enabled: boolean;
+            /**
+             * @description When unpaid-sale price updates may be applied: `immediately` (default)
+             *     or `after_due_date`.
+             */
+            unpaid_sale_price_update_timing: components["schemas"]["UnpaidSalePriceUpdateTiming"];
             /** Format: date-time */
             updated_at: string;
         };
@@ -6184,6 +6612,16 @@ export interface components {
             total_debit: string;
         };
         /**
+         * @description Direction allowed when updating prices on unpaid sales.
+         * @enum {string}
+         */
+        UnpaidSalePriceUpdateDirection: "up_only" | "both";
+        /**
+         * @description When unpaid-sale price updates may be applied.
+         * @enum {string}
+         */
+        UnpaidSalePriceUpdateTiming: "immediately" | "after_due_date";
+        /**
          * @description Tri-state partial update for the business profile (`owner`-only):
          *     omitted keeps the current value, explicit `null` or a blank string
          *     clears it, a non-blank string trims and sets it.
@@ -6443,6 +6881,20 @@ export interface components {
              * @example America/Argentina/Buenos_Aires
              */
             timezone?: string | null;
+            /**
+             * @description Whether an owner may waive pending price updates while collecting a
+             *     receipt. Omitted keeps the current value.
+             * @example true
+             */
+            unpaid_sale_price_update_allow_waive?: boolean | null;
+            unpaid_sale_price_update_direction?: components["schemas"]["UnpaidSalePriceUpdateDirection"] | null;
+            /**
+             * @description Whether unpaid customer sale prices are updated automatically. Omitted
+             *     keeps the current value.
+             * @example false
+             */
+            unpaid_sale_price_update_enabled?: boolean | null;
+            unpaid_sale_price_update_timing?: components["schemas"]["UnpaidSalePriceUpdateTiming"] | null;
         };
         UpdateSupplierRequest: {
             /**
@@ -6701,6 +7153,113 @@ export interface operations {
             };
             /** @description No session */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    debit_notes_apply_batch_price_updates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyBatchPriceUpdatesRequest"];
+            };
+        };
+        responses: {
+            /** @description Existing debit notes returned for a repeated idempotency key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyBatchPriceUpdatesResponse"];
+                };
+            };
+            /** @description Batch debit notes emitted */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyBatchPriceUpdatesResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can apply batch price updates */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Price updates disabled, no eligible sales, busy customer account, or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid note, idempotency key, or selected customer/sale */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    debit_notes_get_batch_price_update_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Global batch preview across customers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchPriceUpdatePreviewResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can preview batch price updates */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7823,6 +8382,304 @@ export interface operations {
             };
         };
     };
+    debit_notes_emit_customer_debit_notes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmitCustomerDebitNotesRequest"];
+            };
+        };
+        responses: {
+            /** @description Existing debit notes returned for a repeated idempotency key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmitCustomerDebitNotesResponse"];
+                };
+            };
+            /** @description Debit notes emitted */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmitCustomerDebitNotesResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can emit debit notes */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Price updates disabled, no eligible sales, busy customer account, or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid note, idempotency key, or selected sale */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    debit_notes_get_debit_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+                /** @description Debit note ID */
+                debit_note_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Debit note detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebitNoteResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer or debit note */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    debit_notes_get_debit_note_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+                /** @description Debit note ID */
+                debit_note_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Debit note PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer or debit note */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    debit_notes_reverse_debit_note: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+                /** @description Debit note ID */
+                debit_note_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReverseDebitNoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Debit note reversed (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebitNoteResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only owners can reverse debit notes */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer or debit note */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Already reversed, active credit notes block reversal, busy customer account, or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank/oversized reason or invalid idempotency key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    debit_notes_get_customer_price_update_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live price-update preview for this customer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerPriceUpdatePreviewResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     customer_accounts_list_receipts: {
         parameters: {
             query?: {
@@ -7921,6 +8778,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description A non-owner attempted to waive pending price updates */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Unknown customer, or an allocation names an unknown sale */
             404: {
                 headers: {
@@ -7930,7 +8796,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Busy customer account, or a reused idempotency key (different payload or another entry kind) */
+            /** @description Busy customer account, a reused idempotency key, a disallowed waiver, or an expected price-adjustment total mismatch */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13446,7 +14312,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Invalid timezone, locale, hour format or order supplier fallback */
+            /** @description Invalid timezone, locale, hour format, order supplier fallback or unpaid sale price update setting */
             422: {
                 headers: {
                     [name: string]: unknown;
