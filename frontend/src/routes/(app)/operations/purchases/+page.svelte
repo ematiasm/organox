@@ -92,6 +92,7 @@
 	let busy = $state(false);
 	let updatingDueDate = $state(false);
 	let error = $state<string | null>(null);
+	let itemsError = $state<string | null>(null);
 	let completedBanner = $state<{
 		result: CompletedPurchase;
 		onAccount: string | null;
@@ -432,6 +433,7 @@
 		if (!activeDraft) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseSupplier(activeDraft.id, supplierId);
 			const [nextDraft, nextSupplier] = await Promise.all([
@@ -467,6 +469,7 @@
 		purchaseDateInput = nextDate;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseDate(activeDraft.id, nextDate);
 			const nextDraft = await api.getPurchase(activeDraft.id);
@@ -489,6 +492,7 @@
 		dueDateInput = nextDueDate ?? '';
 		updatingDueDate = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseDueDate(activeDraft.id, nextDueDate);
 			draft = { ...activeDraft, due_date: nextDueDate };
@@ -523,6 +527,7 @@
 		if (nextReference === previousReference) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseExternalReference(activeDraft.id, nextReference);
 			draft = { ...activeDraft, external_reference: nextReference };
@@ -624,17 +629,20 @@
 		if (!activeDraft) return;
 		const product = selectedProduct;
 		if (!product) {
-			error = t('purchases.selectProductFirst');
+			error = null;
+			itemsError = t('purchases.selectProductFirst');
 			return;
 		}
 		const quantity = normalizeDecimalInput(addQuantity, 3);
 		const unitCost = normalizeDecimalInput(addUnitCost, 2);
 		if (quantity === null || unitCost === null) {
-			error = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
+			error = null;
+			itemsError = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
 			return;
 		}
 		busy = true;
 		error = null;
+		itemsError = null;
 		completedBanner = null;
 		costReviewOpen = false;
 		let added = false;
@@ -648,7 +656,7 @@
 			addCostAuto = false;
 			added = true;
 		} catch (err) {
-			error = failure(err, t('purchases.addItemFailed'));
+			itemsError = failure(err, t('purchases.addItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -663,6 +671,7 @@
 		editQuantity = quantity;
 		editUnitCost = unitCost;
 		error = null;
+		itemsError = null;
 	}
 
 	async function saveEditLine(productId: string) {
@@ -671,16 +680,18 @@
 		const quantity = normalizeDecimalInput(editQuantity, 3);
 		const unitCost = normalizeDecimalInput(editUnitCost, 2);
 		if (quantity === null || unitCost === null) {
-			error = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
+			error = null;
+			itemsError = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
 			return;
 		}
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			draft = await api.setPurchaseItem(activeDraft.id, productId, quantity, unitCost);
 			editingProductId = null;
 		} catch (err) {
-			error = failure(err, t('purchases.updateItemFailed'));
+			itemsError = failure(err, t('purchases.updateItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -691,11 +702,12 @@
 		if (!activeDraft) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			draft = await api.removePurchaseItem(activeDraft.id, productId);
 			if (editingProductId === productId) editingProductId = null;
 		} catch (err) {
-			error = failure(err, t('purchases.removeItemFailed'));
+			itemsError = failure(err, t('purchases.removeItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -803,6 +815,7 @@
 		}
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			const hasOnAccount = activeOnAccountCents > 0n;
 			const onAccountParam =
@@ -877,6 +890,7 @@
 		if (!activeDraft) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.cancelPurchase(activeDraft.id);
 			onAccountInput = '';
@@ -1540,6 +1554,10 @@
 					</Button>
 				</div>
 			</form>
+
+			{#if itemsError}
+				<p class="text-sm text-destructive" role="alert">{itemsError}</p>
+			{/if}
 
 			{#if draft.items.length === 0}
 				<div

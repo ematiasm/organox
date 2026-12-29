@@ -64,6 +64,7 @@
 	let deactivating = $state(false);
 	let confirmDeactivate = $state(false);
 	let formError = $state<string | null>(null);
+	let fieldErrors = $state<{ credit_limit?: string; payment_term_days?: string }>({});
 	let form = $state<Form>(emptyForm());
 	let loadedProductCosts = $state<{ supplierId: string; rows: SupplierProductCost[] } | null>(null);
 	let productCostsFailed = $state(false);
@@ -95,6 +96,7 @@
 		editing = false;
 		confirmDeactivate = false;
 		formError = null;
+		fieldErrors = {};
 		preferredError = null;
 		preferredSavingProductId =
 			open && supplier && !creating ? preferredRequests.pendingRowId(supplier.id) : null;
@@ -138,6 +140,7 @@
 		if (!supplier) return;
 		form = seededForm(supplier);
 		formError = null;
+		fieldErrors = {};
 		editing = true;
 	}
 
@@ -145,6 +148,7 @@
 		if (!supplier) return;
 		form = seededForm(supplier);
 		formError = null;
+		fieldErrors = {};
 		editing = false;
 	}
 
@@ -166,7 +170,7 @@
 		if (trimmed === '') return undefined;
 		const normalized = normalizeDecimalInput(trimmed, 2);
 		if (normalized === null) {
-			formError = t('validation.decimal', { decimals: 2 });
+			fieldErrors = { ...fieldErrors, credit_limit: t('validation.decimal', { decimals: 2 }) };
 			return null;
 		}
 		return normalized;
@@ -175,7 +179,10 @@
 	function typedPaymentTermDays(): number | undefined | null {
 		const parsed = parsePaymentTermDaysInput(form.payment_term_days);
 		if (parsed === null) {
-			formError = t('validation.paymentTermDays', { max: MAX_PAYMENT_TERM_DAYS });
+			fieldErrors = {
+				...fieldErrors,
+				payment_term_days: t('validation.paymentTermDays', { max: MAX_PAYMENT_TERM_DAYS })
+			};
 			return null;
 		}
 		return parsed;
@@ -184,6 +191,7 @@
 	async function saveEdit() {
 		if (!supplier) return;
 		formError = null;
+		fieldErrors = {};
 		const typed = typedCreditLimit();
 		if (typed === null) return;
 		const typedTerm = typedPaymentTermDays();
@@ -219,6 +227,7 @@
 
 	async function saveCreate() {
 		formError = null;
+		fieldErrors = {};
 		const typed = typedCreditLimit();
 		if (typed === null) return;
 		const typedTerm = typedPaymentTermDays();
@@ -372,7 +381,16 @@
 						bind:value={form.credit_limit}
 						placeholder={t('suppliers.creditLimitPlaceholder')}
 						class="tabular-nums"
+						aria-invalid={fieldErrors.credit_limit ? true : undefined}
+						oninput={() => {
+							if (fieldErrors.credit_limit) {
+								fieldErrors = { ...fieldErrors, credit_limit: undefined };
+							}
+						}}
 					/>
+					{#if fieldErrors.credit_limit}
+						<p class="text-xs text-destructive" role="alert">{fieldErrors.credit_limit}</p>
+					{/if}
 					<p class="text-xs text-muted-foreground">
 						{t('suppliers.creditLimitHint')}
 					</p>
@@ -387,7 +405,18 @@
 						bind:value={form.payment_term_days}
 						placeholder={t('suppliers.paymentTermPlaceholder')}
 						class="tabular-nums"
+						aria-invalid={fieldErrors.payment_term_days ? true : undefined}
+						oninput={() => {
+							if (fieldErrors.payment_term_days) {
+								fieldErrors = { ...fieldErrors, payment_term_days: undefined };
+							}
+						}}
 					/>
+					{#if fieldErrors.payment_term_days}
+						<p class="text-xs text-destructive" role="alert">
+							{fieldErrors.payment_term_days}
+						</p>
+					{/if}
 					<p class="text-xs text-muted-foreground">
 						{t('suppliers.paymentTermHint')}
 					</p>
