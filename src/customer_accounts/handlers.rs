@@ -775,9 +775,10 @@ async fn get_receipt_pdf(
     AppPath((id, receipt_id)): AppPath<(Uuid, Uuid)>,
     AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
 ) -> Result<axum::response::Response, AppError> {
-    let Some(receipt) = service::get_receipt(&state.pool, id, receipt_id).await? else {
+    let Some(detail) = service::get_receipt_detail(&state.pool, id, receipt_id).await? else {
         return Err(AppError::NotFound);
     };
+    let receipt = &detail.receipt;
     let customer = crate::customers::service::get_customer(&state.pool, id).await?;
     let tenders = match receipt.operational_payment_id {
         Some(payment_id) => {
@@ -794,7 +795,7 @@ async fn get_receipt_pdf(
 
     let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
     let bytes = crate::pdf::treasury::render_customer_receipt_pdf(
-        &receipt,
+        &detail,
         &customer,
         &tenders,
         &context,

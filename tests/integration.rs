@@ -39,6 +39,7 @@ mod payroll_profiles;
 mod payroll_schema;
 mod payroll_settlements;
 mod pdf_commercial;
+mod pdf_debit_notes;
 mod pdf_payroll;
 mod pdf_sales;
 mod pdf_treasury_expenses;

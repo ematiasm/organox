@@ -1782,3 +1782,51 @@ fn sales_pdf_endpoint_query_parameters_and_schemas_are_documented() {
         json!(["inline", "attachment"])
     );
 }
+
+#[test]
+fn debit_note_pdf_endpoint_query_parameters_responses_and_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let path = "/api/v1/customers/{id}/debit-notes/{debit_note_id}/pdf";
+    let operation = paths
+        .get(path)
+        .and_then(|entry| entry.get("get"))
+        .unwrap_or_else(|| panic!("missing GET {path}"));
+
+    assert_eq!(operation["operationId"], "debit_notes_get_debit_note_pdf");
+    let tags = operation["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|tag| tag == "debit_notes"),
+        "debit note PDF must be tagged under debit_notes"
+    );
+
+    let parameters = operation["parameters"].as_array().expect("parameters");
+    let query_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "query")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    for name in ["format", "disposition", "lang"] {
+        assert!(
+            query_names.contains(&name),
+            "GET {path} missing query parameter {name}"
+        );
+    }
+    let path_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "path")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    assert_eq!(path_names, vec!["id", "debit_note_id"]);
+
+    for status in ["200", "400", "401", "404"] {
+        assert!(
+            !operation["responses"][status].is_null(),
+            "GET {path} missing {status} response"
+        );
+    }
+    assert!(
+        !operation["responses"]["200"]["content"]["application/pdf"].is_null(),
+        "200 response must document application/pdf"
+    );
+}

@@ -20,7 +20,7 @@ use crate::debit_notes::pricing::{
 };
 use crate::debit_notes::service::{self, DebitNotesError, EmitCustomerInput};
 use crate::error::AppError;
-use crate::extract::{AppJson, AppPath};
+use crate::extract::{AppJson, AppPath, AppQuery};
 use crate::settings::model::{UnpaidSalePriceUpdateDirection, UnpaidSalePriceUpdateTiming};
 
 pub fn router() -> Router<AppState> {
@@ -36,6 +36,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/customers/{id}/debit-notes/{debit_note_id}",
             get(get_debit_note),
+        )
+        .route(
+            "/customers/{id}/debit-notes/{debit_note_id}/pdf",
+            get(get_debit_note_pdf),
         )
         .route(
             "/customers/{id}/debit-notes/{debit_note_id}/reverse",
@@ -316,6 +320,59 @@ async fn get_debit_note(
 ) -> Result<Json<DebitNoteResponse>, AppError> {
     let detail = service::get_detail(&state.pool, id, debit_note_id).await?;
     Ok(Json(to_response(detail)))
+}
+
+/// Render a debit note as an A4 document or an 80mm thermal ticket.
+#[utoipa::path(
+    get,
+    operation_id = "debit_notes_get_debit_note_pdf",
+    path = "/api/v1/customers/{id}/debit-notes/{debit_note_id}/pdf",
+    tag = "debit_notes",
+    params(
+        ("id" = Uuid, Path, description = "Customer ID"),
+        ("debit_note_id" = Uuid, Path, description = "Debit note ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Debit note PDF", content_type = "application/pdf"),
+        (status = 400, description = "Invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown customer or debit note", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_debit_note_pdf(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath((id, debit_note_id)): AppPath<(Uuid, Uuid)>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let detail = service::get_detail(&state.pool, id, debit_note_id).await?;
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::debit_notes::render_debit_note_pdf(
+        &detail,
+        &context,
+        query.format(),
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, debit_note_id = %debit_note_id, "failed to render debit note PDF");
+        AppError::Internal("failed to render debit note PDF".to_string())
+    })?;
+
+    let filename = crate::pdf::format_doc_number(
+        crate::pdf::DocNumberKind::DebitNote,
+        detail.note.doc_number,
+        context.locale,
+    );
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
 }
 
 /// Reverse a debit note via an auditable contra-entry (owner-only).
