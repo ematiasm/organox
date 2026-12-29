@@ -215,6 +215,7 @@ fn api_v1(state: AppState, limits: HttpLimits) -> Router<AppState> {
         .merge(crate::expenses::handlers::router())
         .merge(crate::customers::handlers::router())
         .merge(crate::customer_accounts::handlers::router())
+        .merge(crate::debit_notes::handlers::router())
         .merge(crate::payments::handlers::router())
         .merge(crate::payroll::handlers::router())
         .nest("/ledger", crate::ledger::handlers::router())

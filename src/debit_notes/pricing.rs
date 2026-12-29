@@ -112,6 +112,30 @@ struct ChangedItem<'a> {
     delta: Decimal,
 }
 
+/// Overflow-safe proportional share `total * weight / weight_total`.
+///
+/// Multiplying `total` by a schema-valid extreme `weight` can exceed
+/// `Decimal`'s range even when the final share fits, so try the quotient
+/// first and fall back to the normalized share before giving up.
+fn scaled_share(total: Decimal, weight: Decimal, weight_total: Decimal) -> Decimal {
+    if let Some(numerator) = total.checked_mul(weight)
+        && let Some(value) = numerator.checked_div(weight_total)
+    {
+        return value;
+    }
+    if let Some(factor) = total.checked_div(weight_total)
+        && let Some(value) = factor.checked_mul(weight)
+    {
+        return value;
+    }
+    if let Some(share) = weight.checked_div(weight_total)
+        && let Some(value) = total.checked_mul(share)
+    {
+        return value;
+    }
+    Decimal::ZERO
+}
+
 /// Compute the proportional price-update preview for one sale, or `None` when
 /// the sale is not eligible or no cent of difference remains.
 pub fn compute_sale_price_update(
@@ -145,22 +169,28 @@ pub fn compute_sale_price_update(
             }
             UnpaidSalePriceUpdateDirection::Both => item.current_catalog_price.max(Decimal::ZERO),
         };
-        v_base += item.net_quantity * item.baseline_unit_price;
-        v_now += item.net_quantity * new_unit_price;
+        let base_line = item.net_quantity.checked_mul(item.baseline_unit_price)?;
+        let now_line = item.net_quantity.checked_mul(new_unit_price)?;
+        v_base = v_base.checked_add(base_line)?;
+        v_now = v_now.checked_add(now_line)?;
         effective_items.push((item, new_unit_price));
     }
     if effective_items.is_empty() || v_base <= Decimal::ZERO {
         return None;
     }
 
-    let exact_ratio = (input.open_outstanding / v_base).min(Decimal::ONE);
+    let exact_ratio = input
+        .open_outstanding
+        .checked_div(v_base)?
+        .min(Decimal::ONE);
     let min_ratio = Decimal::new(1, 6);
     let unpaid_ratio = exact_ratio
         .round_dp_with_strategy(6, RoundingStrategy::MidpointAwayFromZero)
         .max(min_ratio)
         .min(Decimal::ONE);
 
-    let raw_delta = round_money(exact_ratio * (v_now - v_base));
+    let delta_basket = v_now.checked_sub(v_base)?;
+    let raw_delta = round_money(exact_ratio.checked_mul(delta_basket)?);
     let total_delta = if raw_delta < Decimal::ZERO {
         round_money(raw_delta.max(-input.open_outstanding))
     } else {
@@ -172,7 +202,8 @@ pub fn compute_sale_price_update(
 
     let mut changed: Vec<ChangedItem<'_>> = Vec::new();
     for (item, new_unit_price) in effective_items {
-        let weight = item.net_quantity * (new_unit_price - item.baseline_unit_price);
+        let price_delta = new_unit_price.checked_sub(item.baseline_unit_price)?;
+        let weight = item.net_quantity.checked_mul(price_delta)?;
         if weight.is_zero() {
             continue;
         }
@@ -189,18 +220,22 @@ pub fn compute_sale_price_update(
         return None;
     }
 
-    let weight_total: Decimal = changed.iter().map(|item| item.weight).sum();
+    let weight_total = changed
+        .iter()
+        .try_fold(Decimal::ZERO, |acc, item| acc.checked_add(item.weight))?;
     if weight_total.is_zero() {
         return None;
     }
 
     for item in &mut changed {
-        let ideal = total_delta * item.weight / weight_total;
+        let ideal = scaled_share(total_delta, item.weight, weight_total);
         item.delta = round_money(ideal).max(item.floor);
     }
 
-    let rounded_total: Decimal = changed.iter().map(|item| item.delta).sum();
-    let mut residual = total_delta - rounded_total;
+    let rounded_total = changed
+        .iter()
+        .try_fold(Decimal::ZERO, |acc, item| acc.checked_add(item.delta))?;
+    let mut residual = total_delta.checked_sub(rounded_total)?;
     if !residual.is_zero() {
         let mut order: Vec<usize> = (0..changed.len()).collect();
         order.sort_by(|&a, &b| {
@@ -220,14 +255,14 @@ pub fn compute_sale_price_update(
                 break;
             }
             if residual > Decimal::ZERO {
-                changed[idx].delta += residual;
+                changed[idx].delta = changed[idx].delta.checked_add(residual)?;
                 residual = Decimal::ZERO;
             } else {
-                let room = changed[idx].delta - changed[idx].floor;
+                let room = changed[idx].delta.checked_sub(changed[idx].floor)?;
                 if room > Decimal::ZERO {
                     let take = room.min(-residual);
-                    changed[idx].delta -= take;
-                    residual += take;
+                    changed[idx].delta = changed[idx].delta.checked_sub(take)?;
+                    residual = residual.checked_add(take)?;
                 }
             }
         }
@@ -314,6 +349,7 @@ async fn load_rows<'e, E: PgExecutor<'e>>(
               AND je.entry_type = 'sale_completion'
               AND jl.line_kind = 'charge'
               AND jl.account_id = c.ledger_account_id
+              AND ($1::uuid IS NULL OR s.customer_id = $1)
               AND NOT EXISTS (
                   SELECT 1
                   FROM journal_entries rev
@@ -332,6 +368,7 @@ async fn load_rows<'e, E: PgExecutor<'e>>(
               AND je.entry_type = 'debit_note'
               AND jl.line_kind = 'charge'
               AND jl.account_id = c.ledger_account_id
+              AND ($1::uuid IS NULL OR s.customer_id = $1)
               AND NOT EXISTS (
                   SELECT 1
                   FROM journal_entries rev
@@ -558,6 +595,18 @@ pub async fn preview_customer_price_updates<'e, E: PgExecutor<'e>>(
     settings: &PriceUpdateSettings,
     business_today: NaiveDate,
 ) -> Result<CustomerPriceUpdatePreview, sqlx::Error> {
+    if !settings.enabled {
+        return Ok(CustomerPriceUpdatePreview {
+            customer_id,
+            customer_name: String::new(),
+            customer_tax_id: None,
+            open_outstanding_total: Decimal::ZERO,
+            baseline_basket_total: Decimal::ZERO,
+            new_basket_total: Decimal::ZERO,
+            total_delta: Decimal::ZERO,
+            sales: Vec::new(),
+        });
+    }
     let rows = load_rows(executor, Some(customer_id)).await?;
     let Some(accumulator) = build_customer_accumulators(rows).into_iter().next() else {
         return Ok(CustomerPriceUpdatePreview {
@@ -582,6 +631,9 @@ pub async fn preview_all_customers_price_updates<'e, E: PgExecutor<'e>>(
     settings: &PriceUpdateSettings,
     business_today: NaiveDate,
 ) -> Result<Vec<CustomerPriceUpdatePreview>, sqlx::Error> {
+    if !settings.enabled {
+        return Ok(Vec::new());
+    }
     let rows = load_rows(executor, None).await?;
     let mut previews = Vec::new();
     for accumulator in build_customer_accumulators(rows) {
