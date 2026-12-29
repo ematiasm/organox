@@ -5,12 +5,14 @@ sources:
   - src/pdf/**
   - src/business_profile/**
   - migrations/0009_business_profile_document_footer.sql
+  - migrations/0011_debit_notes.sql
   - frontend/src/lib/pdf.ts
   - frontend/src/lib/components/pdf-actions.svelte
   - tests/pdf_sales.rs
   - tests/pdf_commercial.rs
   - tests/pdf_treasury_expenses.rs
   - tests/pdf_payroll.rs
+  - tests/pdf_debit_notes.rs
 verified: a1ad92f
 status: current
 ---
@@ -27,7 +29,7 @@ document through the same domain service and authorization guard as its `GET`
 endpoint, formats a localized JSON payload in Rust, compiles an embedded Typst
 template, and streams the bytes back.
 
-The design choices are consistent across all ten documents:
+The design choices are consistent across all eleven documents:
 
 - **On demand, nothing stored.** Re-rendering a document reflects the current
   public letterhead and settings, not a stored snapshot of the PDF.
@@ -37,8 +39,9 @@ The design choices are consistent across all ten documents:
   endpoint and render a diagonal localized watermark instead of being hidden.
 - **Public letterhead only.** Every PDF reads the business profile through
   `load_public_letterhead`, which excludes all `bank_*` columns.
-- **A4, plus 80 mm thermal tickets where the workflow asks for them.** Sales
-  and customer receipts support both; the other eight documents are A4 only.
+- **A4, plus 80 mm thermal tickets where the workflow asks for them.** Sales,
+  customer receipts and debit notes support both; the other eight documents are
+  A4 only.
 - **`en` and `es` locales** for labels, document-number prefixes, money,
   quantities, dates, times, timezone and hour format.
 - **Print and Download PDF actions in the browser** from the same PDF endpoint.
@@ -55,18 +58,21 @@ The design choices are consistent across all ten documents:
 | `src/pdf/i18n.rs` | Localized labels, standard notice and watermark words |
 | `src/pdf/commercial.rs` | Shared A4 commercial payload builder and optional signature block |
 | `src/pdf/sales.rs` | Sale payload and A4/80 mm renderers |
+| `src/pdf/debit_notes.rs` | Debit note payload and A4/80 mm renderers |
 | `src/pdf/purchases.rs`, `purchase_orders.rs`, `credit_notes.rs`, `purchase_returns.rs` | Commercial document payloads |
-| `src/pdf/treasury.rs` | Operational payments, customer receipts and supplier payments |
+| `src/pdf/treasury.rs` | Operational payments, customer receipts (including debit-note allocations and price-update breakdowns) and supplier payments |
 | `src/pdf/expenses.rs` | Expense payload |
 | `src/pdf/payroll_settlements.rs` | Owner-only payroll settlement payload and signature block |
 
 `OrganoxWorld` is self-contained:
 
 - **Templates are compiled in.** `include_str!` embeds every template under
-  `src/pdf/templates/` (`_common.typ`, `_base_a4.typ`, `_base_ticket80.typ`,
-  `commercial_a4.typ`, `sale_a4.typ`, `sale_ticket80.typ`). The world serves
-  them from an in-memory virtual filesystem; there is no template directory at
-  runtime.
+  `src/pdf/templates/` (`_common.typ` with the shared price-update breakdown
+  partial, `_base_a4.typ`, `_base_ticket80.typ`, `commercial_a4.typ`,
+  `sale_a4.typ`, `sale_ticket80.typ`, `debit_note_a4.typ`,
+  `debit_note_ticket80.typ`, and the remaining commercial/expense/payroll
+  layouts). The world serves them from an in-memory virtual filesystem; there
+  is no template directory at runtime.
 - **Fonts are parsed once.** `typst_assets::fonts()` is parsed into a static
   `LazyLock<Vec<Font>>` and its `FontBook` into a second `LazyLock`, shared by
   every request.
@@ -144,6 +150,7 @@ Document-number formatting (`format_doc_number`) uses localized prefixes:
 | Sale | `S-42` | `V-42` |
 | Purchase | `P-108` | `C-108` |
 | Credit note | `CN-7` | `NC-7` |
+| Debit note | `DN-7` | `ND-7` |
 | Purchase return | `PR-3` | `DP-3` |
 | Operational payment / customer receipt / supplier payment | `PAY-12` | `PAG-12` |
 | Expense | `EXP-000001` | `EXP-000001` |
@@ -169,12 +176,13 @@ Nested documents include their parent id:
 
 ```text
 GET /api/v1/customers/{id}/receipts/{receipt_id}/pdf
+GET /api/v1/customers/{id}/debit-notes/{debit_note_id}/pdf
 GET /api/v1/suppliers/{id}/payments/{payment_id}/pdf
 ```
 
 | Query parameter | Values | Default | Behavior |
 |---|---|---|---|
-| `format` | `a4`, `ticket80` | `a4` | `ticket80` is accepted only by sales and customer receipts; requesting it elsewhere is `400 Bad Request` |
+| `format` | `a4`, `ticket80` | `a4` | `ticket80` is accepted only by sales, customer receipts and debit notes; requesting it elsewhere is `400 Bad Request` |
 | `disposition` | `inline`, `attachment` | `inline` | Controls the `Content-Disposition` type |
 | `lang` | `en`, `es` | `app_settings.locale` | Overrides the document language for this request; any other value is `400` |
 
@@ -219,9 +227,9 @@ A document with a draft lifecycle is blocked with `409 Conflict`:
 - purchases (`status = draft`);
 - purchase orders (`status = draft`).
 
-Credit notes, purchase returns, operational payments/receipts, supplier
-payments, expenses and payroll settlements have no draft status in their domain
-models, so their PDFs are available for every persisted state.
+Credit notes, debit notes, purchase returns, operational payments/receipts,
+supplier payments, expenses and payroll settlements have no draft status in
+their domain models, so their PDFs are available for every persisted state.
 
 Voided, cancelled and reversed documents remain printable and carry a
 localized diagonal watermark:
@@ -230,7 +238,7 @@ localized diagonal watermark:
 |---|---|
 | Expense voided; payroll settlement voided | `VOID` / `ANULADO` |
 | Purchase order cancelled | `CANCELLED` / `CANCELADO` |
-| Credit note reversed; purchase return reversed; operational payment reversed; customer receipt reversed; supplier payment reversed | `REVERSED` / `REVERTIDO` |
+| Credit note reversed; debit note reversed; purchase return reversed; operational payment reversed; customer receipt reversed; supplier payment reversed | `REVERSED` / `REVERTIDO` |
 
 Sales and purchases have no void/cancel state in their current lifecycles
 (their statuses are `draft` / `completed`), so no watermark path exists for
@@ -252,18 +260,19 @@ endpoint. Every PDF uses the public letterhead/logo, standard notice, custom
 | 4 | Credit note | `GET /credit-notes/{id}/pdf` | A4 only (`ticket80` → `400`) | Any authenticated | No draft state; issuable/reversed | `is_reversed` → `REVERSED` / `REVERTIDO` | Parent sale reference, customer snapshot from parent sale (walk-in fallback), operator, created timestamp, returned items, total, debt cancelled, credit granted, refunds (method, wallet, amount), `payment_doc_number`, reason, reversed-at/reversal-reason metadata when reversed |
 | 5 | Purchase return | `GET /purchase-returns/{id}/pdf` | A4 only (`ticket80` → `400`) | Any authenticated | No draft state; issuable/reversed | `is_reversed` → `REVERSED` / `REVERTIDO` | Parent purchase reference, supplier name/tax ID, operator, created timestamp, returned items, total, debt cancelled, credit granted, refunds (method, wallet, amount), `payment_doc_number`, reason, reversed-at/reversal-reason metadata when reversed |
 | 6 | Operational payment | `GET /payments/{id}/pdf` | A4 only (`ticket80` → `400`) | Any authenticated; same `employee_payment` redaction as `GET /payments/{id}` | No draft state | `is_reversed` → `REVERSED` / `REVERTIDO` | Payment kind/direction, customer/supplier/employee party, linked document numbers (sale, purchase, credit note, purchase return, expense, payroll settlement), operator, timestamp, note, total, tenders (method, wallet, amount, reference, note), reversed-at/reason. For a `manager` on `employee_payment`, employee identity, payroll links, notes, reversal reason and tender reference/note are redacted; real totals, tenders (method/wallet/amount), doc number and watermark remain |
-| 7 | Customer receipt | `GET /customers/{id}/receipts/{receipt_id}/pdf` | A4 + `ticket80` | Any authenticated; tenders loaded through the operational payment read with role-based redaction | No draft state | `is_reversed` → `REVERSED` / `REVERTIDO` | Customer name/tax ID, available credit, operator, timestamp, reference, note, allocations table (sale document, amount), amount, allocated total, tenders (method, wallet, amount, reference, note), reversed-at/reason; `404` when the receipt is not under that customer |
+| 7 | Customer receipt | `GET /customers/{id}/receipts/{receipt_id}/pdf` | A4 + `ticket80` | Any authenticated; tenders loaded through the operational payment read with role-based redaction | No draft state | `is_reversed` → `REVERSED` / `REVERTIDO` | Customer name/tax ID, available credit, operator, timestamp, reference, note, allocations table (sale document, or `DN-m (S-n)` / `ND-m (V-n)` when the allocation targets a debit note, plus amount), itemized `price_updates` breakdown per allocated debit note (product, quantity, unpaid share, previous → new price, delta, total), amount, allocated total, tenders (method, wallet, amount, reference, note), reversed-at/reason; `404` when the receipt is not under that customer |
 | 8 | Supplier payment | `GET /suppliers/{id}/payments/{payment_id}/pdf` | A4 only (`ticket80` → `400`) | Any authenticated; tenders loaded with role-based redaction | No draft state | `is_reversed` → `REVERSED` / `REVERTIDO` | Supplier name/tax ID, operator, timestamp, reference, note, allocations table (purchase document, amount), amount, allocated total, tenders (method, wallet, amount, reference, note), reversed-at/reason; `404` on parent/payment mismatch |
 | 9 | Expense | `GET /expenses/{id}/pdf` | A4 only (`ticket80` → `400`) | Any authenticated | No draft state; statuses `pending`, `partial`, `paid`, `voided` | Voided → `VOID` / `ANULADO` | Category, payee, supplier when present, document type, external reference, description, expense date, due date, operator, note, total/paid/outstanding, payment records with kind, doc number, tenders, notes and reversal details for reversed payments |
 | 10 | Payroll settlement | `GET /payroll/settlements/{id}/pdf` | A4 only (`ticket80` → `400`) | **Owner-only** (`manager` → `403`, via `require_payroll_access`) | No draft state; derived statuses `pending`, `partial`, `paid`, `voided` | Voided → `VOID` / `ANULADO` | Employee display name and username, period start/end, settlement date, optional due date, operator, note, base amount, addition/deduction items and totals, net/paid/outstanding, payment list with status/tenders/note/reversal metadata, advance and payment allocations with active/reversed state, voided-at/reason, and employer/employee signature block |
+| 11 | Debit note | `GET /customers/{id}/debit-notes/{debit_note_id}/pdf` | A4 + `ticket80` | Any authenticated | No draft state; issuable/reversed | `is_reversed` → `REVERSED` / `REVERTIDO` | Origin sale reference, customer name/tax ID frozen on the note, operator, created timestamp, trigger source (`receipt`, manual customer, manual batch), unpaid share percent, note, price-update items (product, SKU, quantity, previous price, new price, delta), total, reversed-at/reversal-reason metadata when reversed; `404` when the note does not belong to that customer |
 
 Notes on filenames and localization in the matrix:
 
 - Sale numbers localize (`S-42` / `V-42`), as do purchase (`P-108` / `C-108`),
-  credit note (`CN-7` / `NC-7`), purchase return (`PR-3` / `DP-3`), payment
-  (`PAY-12` / `PAG-12`), and purchase order (`#42` / `N.º 42`). Expenses
-  (`EXP-000001`) and payroll settlements (`PAY-000001`) keep the same prefix
-  in both locales.
+  credit note (`CN-7` / `NC-7`), debit note (`DN-7` / `ND-7`), purchase return
+  (`PR-3` / `DP-3`), payment (`PAY-12` / `PAG-12`), and purchase order (`#42` /
+  `N.º 42`). Expenses (`EXP-000001`) and payroll settlements (`PAY-000001`) keep
+  the same prefix in both locales.
 - A customer receipt or supplier payment without an operational payment header
   falls back to a stable `receipt-<entry-uuid>` / `payment-<entry-uuid>`
   filename base.
@@ -281,8 +290,8 @@ A single utility module owns URL construction, fetch/error handling, Blob
 download and iframe print lifecycle:
 
 - **Path helpers:** `salePdfPath`, `commercialPdfPath(kind, id)`,
-  `paymentPdfPath`, `customerReceiptPdfPath`, `supplierPaymentPdfPath`,
-  `expensePdfPath`, `payrollSettlementPdfPath`.
+  `paymentPdfPath`, `customerReceiptPdfPath`, `customerDebitNotePdfPath`,
+  `supplierPaymentPdfPath`, `expensePdfPath`, `payrollSettlementPdfPath`.
 - **`isCommercialPdfAvailable(kind, status)`:** hides actions for drafts —
   purchases only when `completed`, purchase orders for `confirmed`,
   `converted` or `cancelled` (not `draft`), and credit notes / purchase returns
@@ -328,7 +337,8 @@ Wiring across the app:
 | Orders detail | Purchase order | A4 only; hidden while `draft` |
 | Credit note page and account dialog | Credit note | A4 only; available after reversal (watermark) |
 | Operational payment drawer | Operational payment | A4 only |
-| Account document dialog (customer receipt) | Customer receipt | A4 default with Ticket 80 mm switch |
+| Account document dialog (customer receipt) | Customer receipt | A4 default with Ticket 80 mm switch; shows `DN-` allocations and the price-update breakdown when present |
+| Account document dialog (debit note) | Debit note | A4 default with Ticket 80 mm switch; available after reversal (watermark) |
 | Account document dialog (supplier payment) | Supplier payment | A4 only |
 | Expense detail drawer and movement detail | Expense | A4 only |
 | Payroll settlement detail drawer | Payroll settlement | A4 only, owner-only workspace |
@@ -352,11 +362,16 @@ document's own status gate, not by the watermark.
     purchase returns: A4-only `400`, draft `409`, watermarks, localization,
     parent references, refunds and privacy.
   - `tests/pdf_treasury_expenses.rs` — operational payments (including
-    `manager` redaction on `employee_payment`), customer receipts A4/ticket80,
-    supplier payments, expenses, reversals/void watermark and privacy.
+    `manager` redaction on `employee_payment`), customer receipts A4/ticket80
+    (including `DN-` / `ND-` allocation formatting and the itemized price-update
+    breakdown), supplier payments, expenses, reversals/void watermark and
+    privacy.
   - `tests/pdf_payroll.rs` — owner-only `403` for managers, A4-only `400`,
     content/localization/signature block, void watermark and settings-locale
     fallback.
+  - `tests/pdf_debit_notes.rs` — unauthenticated `401`, unknown/wrong-customer
+    `404`, A4 and `ticket80` rendering, English/Spanish prefixes and content,
+    reversal watermark/metadata and PDF response headers.
   - `tests/business_profile.rs` — `document_footer` validation/round-trip and
     the `load_public_letterhead` projection excluding bank fields.
 - **Text extraction requirement:** integration tests that assert rendered text

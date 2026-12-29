@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "03-dos-pasos-revision-cobro.html",
+  "handoffs": {
+    "03-dos-pasos-revision-cobro.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-29T01:13:51.859Z",
+      "startedAt": "2026-12-29T01:14:19.853Z",
+      "implementedAt": "2026-12-29T12:52:27.313Z",
+      "note": "Implemented full stack on feat/unpaid-sale-price-updates: migrations 0010-0012, settings API & /settings/sales UI, debit-note ledger & proportional pricing engine, atomic receipt updates with owner waive checkbox, effective-price credit notes, A4/ticket80 Debit Note & Receipt PDFs, Artboard 03 Customer Drawer two-step collection + live 80mm/A4 ticket preview without redundant Available Credit card, /receivables batch dialog, and docs. Full make check green (280 lib + 4 bin/config + 1,029 integration + 294 frontend tests, 0 svelte-check errors/warnings, build OK)."
+    }
+  }
+}

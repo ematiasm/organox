@@ -60,11 +60,11 @@ make e2e PROBE=drawer     # single legacy probe
 
 - **Auth & security:** revocable DB sessions, `HttpOnly` + `SameSite=Strict` cookies, Argon2id, `owner`/`manager` RBAC, and per-account + per-IP login rate limiting (`429` + `Retry-After`).
 - **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost, shared price and shared category, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
-- **Sales & POS:** server-persisted cart with barcode scanning, split till payments, on-account checkout with credit limits and FIFO credit application, and partial/full credit notes.
+- **Sales & POS:** server-persisted cart with barcode scanning, split till payments, on-account checkout with credit limits and FIFO credit application, partial/full credit notes, and owner-configurable unpaid-sale price updates recorded as append-only debit notes (`DN-` / `ND-`).
 - **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, partial/full purchase returns settling debt first and refunding wallets or supplier credit, and purchase orders (Pedidos) generated from stock min/max with preferred supplier, configurable fallback, confirmation/cancellation and 1:1 conversion into a linked purchase draft.
-- **Accounts & wallets:** append-only customer receivables and supplier payables ledgers, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.
+- **Accounts & wallets:** append-only customer receivables and supplier payables ledgers with unpaid-sale price updates and debit notes, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.
 - **Payroll (owner-only):** employee payroll profiles linked 1:1 to users, `PAY-XXXXXX` settlements with base pay plus manual additions/deductions, FIFO advance credit, split-tender employee payments, accrual-only voids, payment reversals, manager-redacted shared payment/wallet reads, and the consolidated outflows payroll block.
-- **PDF documents:** on-demand embedded-Typst A4 and 80 mm thermal PDFs for all ten documents with public letterhead, English/Spanish localization, draft blocking, void/reversal watermarks, and browser Print/Download actions.
+- **PDF documents:** on-demand embedded-Typst A4 and 80 mm thermal PDFs for all eleven documents (including debit notes and receipt price-update breakdowns) with public letterhead, English/Spanish localization, draft blocking, void/reversal watermarks, and browser Print/Download actions.
 
 ## API & schema
 
@@ -84,7 +84,7 @@ curl -b jar.txt http://localhost:3000/api/v1/auth/me
 
 | Path | Role |
 |---|---|
-| `src/` | Axum API modules (`auth`, `catalog`, `sales`, `credit_notes`, `purchases`, `purchase_orders`, `purchase_returns`, `customers`, `customer_accounts`, `suppliers`, `supplier_accounts`, `payments`, `payroll`, `ratelimit`, `accounts`) |
+| `src/` | Axum API modules (`auth`, `catalog`, `sales`, `credit_notes`, `debit_notes`, `purchases`, `purchase_orders`, `purchase_returns`, `customers`, `customer_accounts`, `suppliers`, `supplier_accounts`, `payments`, `payroll`, `ratelimit`, `accounts`) |
 | `src/bin/` | Standalone CLIs: `migrate`, `create-user`, `openapi` |
 | `migrations/` | Immutable versioned SQL migrations (embedded into `migrate` at build time) |
 | `tests/` | Real-Postgres integration tests (`#[sqlx::test]` + in-memory Axum router) and compose/workflow guards |

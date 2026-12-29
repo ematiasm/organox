@@ -6,7 +6,11 @@ sources:
   - src/ledger/**
   - src/customer_accounts/**
   - src/payments/**
+  - src/debit_notes/**
   - migrations/0001_init.sql
+  - migrations/0010_debit_notes_enum.sql
+  - migrations/0011_debit_notes.sql
+  - migrations/0012_credit_note_line_reconciliation.sql
 verified: f53bfa9
 status: current
 ---
@@ -25,12 +29,14 @@ Why:
    the charged lines, with a quantity per line. Several notes may be issued
    against the same sale; summing what each note credited can never exceed the
    quantity sold per product. A second return is another document, not a rewrite
-   of the first one. The same ceiling applies to money: the totals of all notes
-   can never add up to more than the sale charged, however many notes the return
-   is split into. Per-note cent rounding must not turn a charged 66.66 into 70.00
-   of refunds; a note that would cross that line is rejected with a 409 that
-   names the money allowance left, and the note is refused whole — never
-   clamped into a smaller one.
+   of the first one. The same ceiling applies to money: the totals of all active
+   notes can never add up to more than the sale's effective charged total
+   (`sales.total + Σ active debit notes.total`, floored at zero), however many
+   notes the return is split into; per-line credits are also capped by the line's
+   effective total after active debit-note deltas. Per-note cent rounding must
+   not turn a charged 66.66 into 70.00 of refunds; a note that would cross that
+   line is rejected with a 409 that names the money allowance left, and the note
+   is refused whole — never clamped into a smaller one.
 2. **Returned goods always go back to stock.** Every credited line writes a new
    `stock_movements` row with reason `return` and `credit_note_id = note.id`, in
    the same transaction as the note. `stock_movements` stays append-only: stock
@@ -39,13 +45,18 @@ Why:
    - **Registered customer sale (Option A)**: the note posts one balanced
      `journal_entry` (`entry_type = 'credit_note'`, `credit_note_id = note.id`) with `Dr SalesRevenue (N)`
      and `Cr CustomerAR (return_credit = N)`, then allocates
-     `cancel = min(N, sale_outstanding)` from `return_credit` to the sale's
-     `charge` line and settles `surplus = N - cancel` according to `surplus_mode`:
+     `cancel = min(N, sale_outstanding)` from `return_credit` oldest-first across
+     the sale's open `charge` lines — the original `sale_completion` charge and
+     every active linked `debit_note` charge, in
+     `(journal_entries.seq ASC, journal_lines.line_no ASC)` order — and settles
+     `surplus = N - cancel` according to `surplus_mode`:
      - **`wallet_refund`** (default): splits `surplus` in integer cents across
        the tenders `(wallet_id, payment_method_id)` that actually collected cash
-       for that sale (upfront checkout payments plus allocated drawer receipts,
-       never prior credit-note surplus), each capped at its remaining refundable
-       capacity (`collected - prior_refunded`), with rounding leftovers going to
+       for that sale (upfront checkout payments plus allocated drawer receipts
+       allocated to the sale's original charge or any active linked debit-note
+       charge, via `allocated_tenders_for_sale`; never prior credit-note
+       surplus), each capped at its remaining refundable capacity
+       (`collected - prior_refunded`), with rounding leftovers going to
        the largest fractional remainders. For each positive tender share, posts
        `Dr CustomerAR (return_refund)` / `Cr Wallet (cash_leg)` (paired 1:1 via
        `counterpart_line_id`) and allocates `return_credit -> return_refund`
@@ -71,18 +82,25 @@ Why:
      across the original tenders within their remaining refundable capacities,
      and records one `payments` header (`credit_note_refund`/`outflow`,
      `customer_id = NULL`) plus `payment_tenders` 1:1 with the `cash_leg` lines.
-4. **The total is the server's number.** The note copies the `unit_price`
-   frozen on each `sale_items` line, computes the subtotals and the total, and
-   stores it. The client sends only an optional reason, `{product_id, quantity}` lines,
-   and the optional `surplus_mode` and `idempotency_key`: no price, no total,
-   no way to decide what the customer is owed.
+4. **The total is the server's number.** On a sale without active debit notes,
+   the note uses the `unit_price` frozen on each `sale_items` line verbatim and
+   computes the subtotals and total from it. On a revalued sale (one with active
+   debit notes), each line is valued at its effective adjusted price for the
+   requested remaining quantity, with `credit_note_items.line_total` storing the
+   exact remaining line value for a final return when cent rounding cannot
+   represent it as `quantity * unit_price`; the note computes the subtotals and
+   total from that effective valuation and stores them. The client sends only an
+   optional reason, `{product_id, quantity}` lines, and the optional
+   `surplus_mode` and `idempotency_key`: no price, no total, no way to decide
+   what the customer is owed.
 5. **Only a `completed` sale can be credited.** A draft sale is a `409` whose
    detail says the sale is not completed; an unknown or discarded draft sale is
    `404`. An empty line list, a product that is not on the sale, a
    non-positive quantity or a reason longer than 200 characters is `422`; a
    quantity above what is still returnable is a `409` whose detail names what is
-   left, and so is a note whose refunds would cross the sale total, naming the
-   money allowance left.
+   left, and so is a note whose refunds would cross the sale's effective
+   charged total (`sales.total + Σ active debit notes.total`), naming the money
+   allowance left.
    Errors are RFC 7807 documents: a client matches the status and shows the
    `detail`, never a machine code. A rejected note writes nothing: no note, no
    stock movement, no ledger entry. The create transaction locks the sale row
@@ -104,9 +122,10 @@ the evidence of what came back and where the money went.
 Issued credit-note lines never read the live catalog for display. When a note
 is created, each `credit_note_items` row copies the parent completed sale
 line's frozen snapshot: `product_name`, optional `sku` (`NULL` preserved), and
-`unit_code`, alongside the frozen `unit_price`. `item_rows` reads those stored
-columns directly, so renaming a product, changing its SKU, or changing its unit
-later never rewrites a historical note.
+`unit_code`, alongside the frozen `unit_price` (or the effective adjusted unit
+price on a revalued sale, with optional `line_total`). `item_rows` reads those
+stored columns directly, so renaming a product, changing its SKU, or changing
+its unit later never rewrites a historical note.
 
 The return screen has the same discipline: `creditable_lines` reads
 `product_name`, `sku`, and `unit_code` from the completed parent `sale_items`
@@ -142,16 +161,109 @@ schema itself binds every credited line to the sale line it reverses:
   (`migrations/0001_init.sql:1505`) backs the per-line quantity sum and the
   composite foreign-key lookup.
 - Deferred constraint trigger `credit_note_items_fit_sale_line_check`
-  (`migrations/0001_init.sql:2724-2727`, function
-  `credit_note_items_fit_sale_line()` at `:2621-2656`) runs at commit, requires
-  `credit_note_items.unit_price = sale_items.unit_price`, and caps
+  (`migrations/0001_init.sql:2724-2727`, redefined by
+  `migrations/0011_debit_notes.sql` and
+  `migrations/0012_credit_note_line_reconciliation.sql`) runs at commit, caps
   `SUM(credit_note_items.quantity)` per `sale_item_id` at
-  `sale_items.quantity` across every note of the sale.
+  `sale_items.quantity` across every active note of the sale, and enforces the
+  effective-price ceiling described below.
 
 Both composite foreign keys use `ON DELETE RESTRICT`. The service already
 enforces these rules and answers `409`/`422`; the schema is the backstop. The
-money ceiling remains `credit_notes_total_ceiling_check`
-(`migrations/0001_init.sql:2714-2717`).
+active-note money ceiling is `credit_notes_total_ceiling_check`
+(`migrations/0001_init.sql:2714-2717`, function `credit_notes_fit_sale_total()`
+redefined by `migrations/0011_debit_notes.sql`).
+
+## Revalued sales: effective prices and debit notes
+
+A sale with one or more active (non-reversed) debit notes is valued at its
+effective adjusted price. Reversed debit notes are ignored, so a sale with no
+active debit note keeps the exact original `sale_items.unit_price` behavior.
+
+### Effective price calculation
+
+For a sale line, let `active_item_deltas` be the sum of
+`debit_note_items.delta_amount` from active debit notes of that sale, and
+`line_effective_total = max(round(sale_items.unit_price * sale_items.quantity) + active_item_deltas, 0)`.
+Already-credited amounts on the line use the stored `credit_note_items.line_total`
+when present, otherwise `round(quantity * unit_price)`. For a remaining quantity
+`q = sale_items.quantity - credited_quantity` and
+`remaining_value = max(line_effective_total - credited_amount, 0)`, the
+service computes:
+
+- `exact = remaining_value / q`;
+- the database window `[floor_cents(exact), ceil_cents(exact)]`;
+- `effective_unit_price_for(q)` prefers `round_money(exact)` clamped to that
+  window, and falls back to `floor_cents(remaining_value / q)` clamped to the
+  same window when `round_money(q * candidate)` would exceed `remaining_value`;
+  this never overshoots the line total.
+- `effective_line_pricing_for(q)` returns an explicit `line_total` when the line
+  is revalued (an active delta or a prior credit used a price other than the
+  raw sale `unit_price`) and `q` equals the whole remaining quantity and
+  `round_money(q * unit_price) != remaining_value`. The explicit value is
+  `remaining_value`, so a final return settles the odd-cent residue exactly
+  (for example, a 100-unit line whose effective total is 1000.50 and whose
+  rounded price would yield 1000.00 credits the exact 1000.50 rather than
+  drifting by a cent). Otherwise `line_total` is
+  `NULL` and `subtotal = round(quantity * unit_price)`.
+
+`credit_note_items.line_total` is nullable `numeric(12,2)` (`>= 0`) added by
+`migrations/0012_credit_note_line_reconciliation.sql`. It is allowed only after
+a debit-note revaluation; on an unrevalued line the trigger rejects a non-null
+value and requires `unit_price = sale_items.unit_price`.
+
+### Database ceilings and guards
+
+- **Sale total (`credit_notes_fit_sale_total`)**: requires a completed sale and
+  caps active credit-note totals at
+  `GREATEST(sales.total + Σ active debit_notes.total, 0)`. Active means the
+  document's journal entry has no reversal entry.
+- **Line (`credit_note_items_fit_sale_line`)**: always enforces
+  `Σ active credited quantity <= sale_items.quantity`. When
+  `active_item_deltas = 0` and no prior active credit on the line used a
+  revalued price, it requires `unit_price = sale_items.unit_price` and
+  `line_total IS NULL`. Revalued lines require `unit_price` inside the
+  `[floor_cents, ceil_cents]` window above, allow `line_total` only when the
+  requested quantity is the whole remaining quantity and equals
+  `remaining_value`, and cap
+  `prior_credited_amount + COALESCE(line_total, round(quantity * unit_price)) <= line_effective_total`.
+  Reversed notes and reversed debit notes are excluded, matching the service
+  predicate (`active_item_deltas == 0 && !has_revalued_prior_credits`).
+- **Debit-note reversal (`debit_note_reversal_fits_credit_notes`)**: deferred
+  trigger on `journal_entries`; when a reversal entry reverses a `debit_note`
+  journal entry, it rejects the reversal if active credit-note totals would
+  exceed the restored `sales.total + remaining active debit notes.total`, or if
+  any affected sale line's active credited amount would exceed its restored
+  effective cap. SQLSTATE `23514` surfaces as `409 Conflict` on
+  `POST /api/v1/customers/{id}/debit-notes/{debit_note_id}/reverse`.
+
+### Multi-charge debt cancellation and refund capacity
+
+Debt cancellation and wallet refund capacity span every active charge of the
+sale, not just the original sale charge:
+
+- `open_charge_lines_for_sale` returns open `charge` lines for the original
+  `sale_completion` entry and active `debit_note` entries, ordered by
+  `(journal_entries.seq ASC, journal_lines.line_no ASC)`. The credit note's
+  `return_credit` cancels `min(note_total, open_outstanding)` across those
+  charges in that order before any surplus is refunded or converted to
+  customer credit.
+- `debt_cancelled` / `credit_granted` read `ledger_allocations` and count a
+  target `charge` when `COALESCE(target_debit_note.sale_id, target_entry.sale_id)`
+  equals the credited sale, so allocations to both the original charge and
+  active debit-note charges are reported.
+- `allocated_tenders_for_sale` computes refundable capacity per
+  `(wallet_id, payment_method_id)` as active `payment` allocations targeting any
+  active charge of the sale (original `sale_completion` charge or active
+  `debit_note` charge; upfront or drawer receipts), minus active `credit_note`
+  `cash_leg` refunds already issued for that sale, in
+  `(first journal entry seq, first line_no, wallet_id, payment_method_id)`
+  order. Only positive remaining capacity is returned. Walk-in sales keep
+  `walkin_tenders_for_sale` on their `sale_completion` cash legs.
+- Reversing a credit note that cancelled debt across charges restores both the
+  original sale charge and the debit-note charges; reversing the debit note is
+  still blocked while active effective-price credit notes would not fit under
+  the restored cap.
 
 ## Contra-entry reversals (`POST /api/v1/credit-notes/{id}/reverse`)
 
@@ -207,7 +319,10 @@ reverse it via `POST /api/v1/credit-notes/{id}/reverse` with
   (`refunded_so_far`, `creditable_lines`, `remaining_tenders`, and the DB
   triggers `credit_notes_fit_sale_total` / `credit_note_items_fit_sale_line`)
   exclude reversed credit notes, so freed quantities, amounts, and wallet tender
-  refund capacities can be re-credited on a new credit note.
+  refund capacities can be re-credited on a new credit note. Active debit notes
+  raise the effective ceilings, and reversing a debit note is refused while
+  active effective-price credit notes would exceed the restored ceiling
+  (`debit_note_reversal_fits_credit_notes`).
 
 ## API
 
@@ -255,10 +370,12 @@ the first response was lost or the two requests arrive at the same time.
 - `sale_id`, `sale_doc_number` (`sales.doc_number`, `null` while draft),
   `sale_status`, `customer_id`, `customer_name`, `customer_tax_id`
   (frozen on the parent completed sale; `null` for anonymous sales or
-  customers without a tax ID at completion), `sale_total`, `refunded_total`
-  (the notes' totals, never more than `sale_total`), `refundable_total`
+  customers without a tax ID at completion), `sale_total` (effective charged
+  total: `max(sales.total + Σ active debit notes.total, 0)`), `refunded_total`
+  (active notes' totals, never more than `sale_total`), `refundable_total`
   (`max(sale_total − refunded_total, 0)`: the money allowance create still
-  enforces, so a client sees the same limit the 409 raises), `sale_outstanding`,
+  enforces, so a client sees the same limit the 409 raises), `sale_outstanding`
+  (across the sale's original charge and active debit-note charges),
   `wallet_refundable_capacity`.
 - `items[]`: `product_id`, `product_name`, `product_sku`, `unit_code`,
   `quantity`, `unit_price`, `credited_quantity`, `returnable_quantity`.

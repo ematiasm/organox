@@ -278,226 +278,224 @@
 </script>
 
 <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
-	<SheetContent side="right" class="overflow-y-auto sm:max-w-xl lg:max-w-2xl">
-		{#if creating || (customer && editing)}
-			<SheetHeader>
-				<SheetTitle>{creating ? t('customers.new') : t('customers.edit')}</SheetTitle>
-				<SheetDescription>
-					{creating ? t('common.serverValidates') : customer?.name}
-				</SheetDescription>
-			</SheetHeader>
+	<SheetContent side="right" class="sm:max-w-xl lg:max-w-2xl">
+		<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+			{#if creating || (customer && editing)}
+				<SheetHeader>
+					<SheetTitle>{creating ? t('customers.new') : t('customers.edit')}</SheetTitle>
+					<SheetDescription>
+						{creating ? t('common.serverValidates') : customer?.name}
+					</SheetDescription>
+				</SheetHeader>
 
-			<form
-				class="grid gap-4 px-4"
-				onsubmit={(e) => {
-					e.preventDefault();
-					creating ? saveCreate() : saveEdit();
-				}}
-			>
-				<div class="grid gap-2">
-					<Label for="name">{t('common.name')}</Label>
-					<Input id="name" bind:value={form.name} required maxlength={120} />
-				</div>
+				<form
+					class="grid gap-4 px-4"
+					onsubmit={(e) => {
+						e.preventDefault();
+						creating ? saveCreate() : saveEdit();
+					}}
+				>
+					<div class="grid gap-2">
+						<Label for="name">{t('common.name')}</Label>
+						<Input id="name" bind:value={form.name} required maxlength={120} />
+					</div>
 
-				<div class="grid gap-2">
-					<Label for="tax_id">{t('common.document')}</Label>
-					<!-- Empty keeps the current document on edit (the API cannot clear
-					     it) and omits it on create. The server enforces uniqueness. -->
-					<Input
-						id="tax_id"
-						bind:value={form.tax_id}
-						maxlength={32}
-						placeholder={optionalPlaceholder()}
-					/>
-				</div>
+					<div class="grid gap-2">
+						<Label for="tax_id">{t('common.document')}</Label>
+						<!-- Empty keeps the current document on edit (the API cannot clear
+						     it) and omits it on create. The server enforces uniqueness. -->
+						<Input
+							id="tax_id"
+							bind:value={form.tax_id}
+							maxlength={32}
+							placeholder={optionalPlaceholder()}
+						/>
+					</div>
 
-				<div class="grid gap-2">
-					<Label for="email">{t('common.email')}</Label>
-					<Input
-						id="email"
-						bind:value={form.email}
-						maxlength={120}
-						placeholder={optionalPlaceholder()}
-					/>
-				</div>
+					<div class="grid gap-2">
+						<Label for="email">{t('common.email')}</Label>
+						<Input
+							id="email"
+							bind:value={form.email}
+							maxlength={120}
+							placeholder={optionalPlaceholder()}
+						/>
+					</div>
 
-				<div class="grid gap-2">
-					<Label for="phone">{t('common.phone')}</Label>
-					<Input
-						id="phone"
-						bind:value={form.phone}
-						maxlength={40}
-						placeholder={optionalPlaceholder()}
-					/>
-				</div>
+					<div class="grid gap-2">
+						<Label for="phone">{t('common.phone')}</Label>
+						<Input
+							id="phone"
+							bind:value={form.phone}
+							maxlength={40}
+							placeholder={optionalPlaceholder()}
+						/>
+					</div>
 
-				<div class="grid gap-2">
-					<Label for="credit_limit">{t('common.creditLimit')}</Label>
-					<Input
-						id="credit_limit"
-						type="text"
-						inputmode="decimal"
-						bind:value={form.credit_limit}
-						placeholder={t('customers.creditLimitPlaceholder')}
-						class="tabular-nums"
-					/>
-					<p class="text-xs text-muted-foreground">
-						{t('customers.creditLimitHint')}
-					</p>
-				</div>
+					<div class="grid gap-2">
+						<Label for="credit_limit">{t('common.creditLimit')}</Label>
+						<Input
+							id="credit_limit"
+							type="text"
+							inputmode="decimal"
+							bind:value={form.credit_limit}
+							placeholder={t('customers.creditLimitPlaceholder')}
+							class="tabular-nums"
+						/>
+						<p class="text-xs text-muted-foreground">
+							{t('customers.creditLimitHint')}
+						</p>
+					</div>
 
-				<div class="grid gap-2">
-					<Label for="payment_term_days">{t('common.paymentTerm')}</Label>
-					<Input
-						id="payment_term_days"
-						type="text"
-						inputmode="numeric"
-						bind:value={form.payment_term_days}
-						placeholder={t('customers.paymentTermPlaceholder')}
-						class="tabular-nums"
-					/>
-					<p class="text-xs text-muted-foreground">
-						{t('customers.paymentTermHint')}
-					</p>
-				</div>
-
-				{#if formError}
-					<p class="text-sm text-destructive">{formError}</p>
-				{/if}
-
-				<div class="flex justify-end gap-2">
-					<Button
-						type="button"
-						variant="outline"
-						onclick={() => (creating ? onClose() : cancelEdit())}>{t('common.cancel')}</Button
-					>
-					<Button type="submit" disabled={saving}>
-						{saving ? t('common.saving') : creating ? t('customers.create') : t('common.save')}
-					</Button>
-				</div>
-			</form>
-		{:else if customer}
-			<SheetHeader class="gap-3 border-b border-border pb-4">
-				<div class="flex items-center gap-2 pr-8">
-					<SheetTitle>{customer.name}</SheetTitle>
-					<Badge variant={customer.is_active ? 'outline' : 'secondary'}>
-						{t(activeLabelKey(customer.is_active))}
-					</Badge>
-				</div>
-
-				<div class="rounded-lg border border-border bg-muted/30 p-3">
-					<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-						<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-							{t('customers.details')}
-						</span>
-						<div class="flex items-center gap-1.5">
-							<Button variant="outline" size="xs" onclick={startEdit}>{t('common.edit')}</Button>
-							{#if confirmDeactivate}
-								<Button variant="destructive" size="xs" disabled={deactivating} onclick={deactivate}>
-									{deactivating ? t('common.deactivating') : t('common.confirmDeactivation')}
-								</Button>
-								<Button variant="ghost" size="xs" onclick={() => (confirmDeactivate = false)}>
-									{t('common.cancel')}
-								</Button>
-							{:else}
-								<!-- Two steps instead of a dialog: one extra click, no new component,
-								     and the destructive button stays visible as the price of the action. -->
-								<Button
-									variant="destructive"
-									size="xs"
-									onclick={() => (confirmDeactivate = true)}>{t('common.deactivate')}</Button
-								>
-							{/if}
-						</div>
+					<div class="grid gap-2">
+						<Label for="payment_term_days">{t('common.paymentTerm')}</Label>
+						<Input
+							id="payment_term_days"
+							type="text"
+							inputmode="numeric"
+							bind:value={form.payment_term_days}
+							placeholder={t('customers.paymentTermPlaceholder')}
+							class="tabular-nums"
+						/>
+						<p class="text-xs text-muted-foreground">
+							{t('customers.paymentTermHint')}
+						</p>
 					</div>
 
 					{#if formError}
-						<p class="mb-2 text-xs text-destructive" role="alert">{formError}</p>
+						<p class="text-sm text-destructive">{formError}</p>
 					{/if}
 
-					<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
-						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">{t('common.document')}</dt>
-							<dd class="truncate font-medium">{customer.tax_id ?? t('common.none')}</dd>
-						</div>
-						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">{t('common.email')}</dt>
-							<dd class="truncate">{customer.email ?? t('common.none')}</dd>
-						</div>
-						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">{t('common.phone')}</dt>
-							<dd class="truncate">{customer.phone ?? t('common.none')}</dd>
-						</div>
-						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">{t('common.creditLimit')}</dt>
-							<dd class="truncate tabular-nums font-medium">
-								{creditLimitLabel(customer.credit_limit)}
-							</dd>
-						</div>
-						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">{t('common.paymentTerm')}</dt>
-							<dd class="truncate tabular-nums font-medium">
-								{paymentTermLabel(customer.payment_term_days)}
-							</dd>
-						</div>
-						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">{t('common.created')}</dt>
-							<dd class="truncate text-muted-foreground">{formatDateTime(customer.created_at)}</dd>
-						</div>
-						<div class="min-w-0">
-							<dt class="text-[11px] text-muted-foreground">{t('common.updated')}</dt>
-							<dd class="truncate text-muted-foreground">{formatDateTime(customer.updated_at)}</dd>
-						</div>
-					</dl>
-				</div>
-			</SheetHeader>
+					<div class="flex justify-end gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							onclick={() => (creating ? onClose() : cancelEdit())}>{t('common.cancel')}</Button
+						>
+						<Button type="submit" disabled={saving}>
+							{saving ? t('common.saving') : creating ? t('customers.create') : t('common.save')}
+						</Button>
+					</div>
+				</form>
+			{:else if customer}
+				<SheetHeader class="gap-3 border-b border-border pb-4">
+					<div class="flex items-center gap-2 pr-8">
+						<SheetTitle>{customer.name}</SheetTitle>
+						<Badge variant={customer.is_active ? 'outline' : 'secondary'}>
+							{t(activeLabelKey(customer.is_active))}
+						</Badge>
+					</div>
 
-			<AccountPanel
-				party="customer"
-				entityId={customer.id}
-				balance={customer.balance}
-				availableCredit={customer.available_credit}
-				customerName={customer.name}
-				onMutated={onSaved}
-				onCollectionPreviewChange={handlePreviewChange}
-			/>
-		{:else}
-			<SheetHeader>
-				<SheetTitle>{t('customers.notFound')}</SheetTitle>
-				<SheetDescription>{t('customers.notFoundDescription')}</SheetDescription>
-			</SheetHeader>
+					<div class="rounded-lg border border-border bg-muted/30 p-3">
+						<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+							<span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+								{t('customers.details')}
+							</span>
+							<div class="flex items-center gap-1.5">
+								<Button variant="outline" size="xs" onclick={startEdit}>{t('common.edit')}</Button>
+								{#if confirmDeactivate}
+									<Button variant="destructive" size="xs" disabled={deactivating} onclick={deactivate}>
+										{deactivating ? t('common.deactivating') : t('common.confirmDeactivation')}
+									</Button>
+									<Button variant="ghost" size="xs" onclick={() => (confirmDeactivate = false)}>
+										{t('common.cancel')}
+									</Button>
+								{:else}
+									<!-- Two steps instead of a dialog: one extra click, no new component,
+									     and the destructive button stays visible as the price of the action. -->
+									<Button
+										variant="destructive"
+										size="xs"
+										onclick={() => (confirmDeactivate = true)}>{t('common.deactivate')}</Button
+									>
+								{/if}
+							</div>
+						</div>
+
+						{#if formError}
+							<p class="mb-2 text-xs text-destructive" role="alert">{formError}</p>
+						{/if}
+
+						<dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
+							<div class="min-w-0">
+								<dt class="text-[11px] text-muted-foreground">{t('common.document')}</dt>
+								<dd class="truncate font-medium">{customer.tax_id ?? t('common.none')}</dd>
+							</div>
+							<div class="min-w-0">
+								<dt class="text-[11px] text-muted-foreground">{t('common.email')}</dt>
+								<dd class="truncate">{customer.email ?? t('common.none')}</dd>
+							</div>
+							<div class="min-w-0">
+								<dt class="text-[11px] text-muted-foreground">{t('common.phone')}</dt>
+								<dd class="truncate">{customer.phone ?? t('common.none')}</dd>
+							</div>
+							<div class="min-w-0">
+								<dt class="text-[11px] text-muted-foreground">{t('common.creditLimit')}</dt>
+								<dd class="truncate tabular-nums font-medium">
+									{creditLimitLabel(customer.credit_limit)}
+								</dd>
+							</div>
+							<div class="min-w-0">
+								<dt class="text-[11px] text-muted-foreground">{t('common.paymentTerm')}</dt>
+								<dd class="truncate tabular-nums font-medium">
+									{paymentTermLabel(customer.payment_term_days)}
+								</dd>
+							</div>
+							<div class="min-w-0">
+								<dt class="text-[11px] text-muted-foreground">{t('common.created')}</dt>
+								<dd class="truncate text-muted-foreground">{formatDateTime(customer.created_at)}</dd>
+							</div>
+							<div class="min-w-0">
+								<dt class="text-[11px] text-muted-foreground">{t('common.updated')}</dt>
+								<dd class="truncate text-muted-foreground">{formatDateTime(customer.updated_at)}</dd>
+							</div>
+						</dl>
+					</div>
+				</SheetHeader>
+
+				<AccountPanel
+					party="customer"
+					entityId={customer.id}
+					balance={customer.balance}
+					availableCredit={customer.available_credit}
+					customerName={customer.name}
+					onMutated={onSaved}
+					onCollectionPreviewChange={handlePreviewChange}
+				/>
+			{:else}
+				<SheetHeader>
+					<SheetTitle>{t('customers.notFound')}</SheetTitle>
+					<SheetDescription>{t('customers.notFoundDescription')}</SheetDescription>
+				</SheetHeader>
+			{/if}
+		</div>
+		{#if previewTicket}
+			<div class="absolute top-4 right-full z-10 mr-4 hidden w-[360px] min-[1180px]:block">
+				<CustomerReceiptTicketPreview
+					ticket={previewTicket}
+					{businessName}
+					{businessMeta}
+				/>
+			</div>
+			<div class="absolute right-4 bottom-4 z-10 min-[1180px]:hidden">
+				{#if !narrowPreviewOpen}
+					<Button type="button" variant="outline" size="sm" onclick={() => (narrowPreviewOpen = true)}>
+						{t('account.receiptPreview.title')}
+					</Button>
+				{/if}
+			</div>
+			{#if narrowPreviewOpen}
+				<div
+					class="absolute inset-x-2 bottom-16 z-20 max-h-[72vh] overflow-y-auto rounded-lg border border-border bg-popover p-3 shadow-lg min-[1180px]:hidden"
+				>
+					<CustomerReceiptTicketPreview
+						ticket={previewTicket}
+						{businessName}
+						{businessMeta}
+						onClose={() => (narrowPreviewOpen = false)}
+					/>
+				</div>
+			{/if}
 		{/if}
 	</SheetContent>
 </Sheet>
-
-{#if previewTicket}
-	<div
-		class="fixed top-4 z-[60] hidden w-[360px] min-[1180px]:block"
-		style="right: calc(0.5rem + 42rem + 1rem);"
-	>
-		<CustomerReceiptTicketPreview
-			ticket={previewTicket}
-			{businessName}
-			{businessMeta}
-		/>
-	</div>
-	<div class="fixed right-4 bottom-4 z-[60] min-[1180px]:hidden">
-		{#if !narrowPreviewOpen}
-			<Button type="button" variant="outline" size="sm" onclick={() => (narrowPreviewOpen = true)}>
-				{t('account.receiptPreview.title')}
-			</Button>
-		{/if}
-	</div>
-	{#if narrowPreviewOpen}
-		<div
-			class="fixed inset-x-2 bottom-16 z-[70] max-h-[72vh] overflow-y-auto rounded-lg border border-border bg-popover p-3 shadow-lg min-[1180px]:hidden"
-		>
-			<CustomerReceiptTicketPreview
-				ticket={previewTicket}
-				{businessName}
-				{businessMeta}
-				onClose={() => (narrowPreviewOpen = false)}
-			/>
-		</div>
-	{/if}
-{/if}
