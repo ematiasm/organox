@@ -152,8 +152,23 @@ pub struct CreditableLine {
     /// Product SKU snapshot from the completed parent `sale_items` line.
     pub product_sku: Option<String>,
     pub quantity: Decimal,
+    /// Effective per-unit price: the frozen sale price when no active debit
+    /// note touches the line, otherwise the rounded effective value per
+    /// remaining unit. Validate a concrete return quantity through
+    /// [`Self::effective_unit_price_for`], which honors the database trigger's
+    /// cent-floor/ceiling window and cumulative cap.
     pub unit_price: Decimal,
     pub credited_quantity: Decimal,
+    /// Rounded subtotals already credited on this line by active notes.
+    pub credited_amount: Decimal,
+    /// Sum of active (non-reversed) debit-note item deltas for this line.
+    pub active_item_deltas: Decimal,
+    /// Whether any active prior credit on this line used a price other than
+    /// the sale's frozen `unit_price`.
+    pub has_revalued_prior_credits: bool,
+    /// Effective line total after active debit notes, floored at zero:
+    /// `max(round(unit_price * quantity) + active_item_deltas, 0)`.
+    pub line_effective_total: Decimal,
     /// Unit code snapshot from the completed parent `sale_items` line: a
     /// return line is a quantity write, so it must obey the same
     /// whole-quantity rule as the sale line did.
@@ -162,9 +177,63 @@ pub struct CreditableLine {
     pub unit_allows_fractional: bool,
 }
 
+fn floor_cents(value: Decimal) -> Decimal {
+    (value * Decimal::ONE_HUNDRED).floor() / Decimal::ONE_HUNDRED
+}
+
+fn ceil_cents(value: Decimal) -> Decimal {
+    (value * Decimal::ONE_HUNDRED).ceil() / Decimal::ONE_HUNDRED
+}
+
 impl CreditableLine {
     pub fn returnable_quantity(&self) -> Decimal {
         self.quantity - self.credited_quantity
+    }
+
+    /// The unit price for returning `quantity` units on this line.
+    ///
+    /// With no active debit note the sale's frozen `unit_price` is used
+    /// verbatim, matching `credit_note_items_fit_sale_line()`. With an active
+    /// debit note the price sits in the trigger's `[floor, ceil]` window around
+    /// `remaining_value / remaining_qty`, preferring the cent-rounded value.
+    /// When the rounded price would make `quantity * unit_price` exceed the
+    /// remaining line value (an odd-cent cap, especially on a full return),
+    /// fall back to flooring `remaining_value / quantity`, which is always
+    /// inside the trigger window and never overshoots the line total.
+    pub fn effective_unit_price_for(&self, quantity: Decimal) -> Decimal {
+        if self.active_item_deltas.is_zero() && !self.has_revalued_prior_credits {
+            return self.unit_price;
+        }
+        let remaining_qty = self.returnable_quantity();
+        if remaining_qty <= Decimal::ZERO || quantity <= Decimal::ZERO {
+            return self.unit_price;
+        }
+        let remaining_value = (self.line_effective_total - self.credited_amount).max(Decimal::ZERO);
+        let exact = remaining_value / remaining_qty;
+        let min = floor_cents(exact);
+        let max = ceil_cents(exact);
+        let candidate = crate::money::round_money(exact).clamp(min, max);
+        if crate::money::round_money(quantity * candidate) <= remaining_value {
+            candidate
+        } else {
+            floor_cents(remaining_value / quantity).clamp(min, max)
+        }
+    }
+
+    /// Price, optional explicit line total, and subtotal for a return quantity.
+    pub fn effective_line_pricing_for(
+        &self,
+        quantity: Decimal,
+    ) -> (Decimal, Option<Decimal>, Decimal) {
+        let unit_price = self.effective_unit_price_for(quantity);
+        let remaining_value = (self.line_effective_total - self.credited_amount).max(Decimal::ZERO);
+        let subtotal = crate::money::round_money(quantity * unit_price);
+        let revalued = self.active_item_deltas != Decimal::ZERO || self.has_revalued_prior_credits;
+        if revalued && quantity == self.returnable_quantity() && subtotal != remaining_value {
+            (unit_price, Some(remaining_value), remaining_value)
+        } else {
+            (unit_price, None, subtotal)
+        }
     }
 }
 
@@ -431,6 +500,10 @@ mod tests {
             quantity: dec!(10),
             unit_price: dec!(1500.50),
             credited_quantity: dec!(4),
+            credited_amount: Decimal::ZERO,
+            active_item_deltas: Decimal::ZERO,
+            has_revalued_prior_credits: false,
+            line_effective_total: dec!(15005.00),
             unit_code: "g".into(),
             unit_allows_fractional: true,
         };

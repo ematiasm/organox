@@ -4069,3 +4069,645 @@ async fn credit_note_reads_and_replay_preserve_legacy_wallet_refund_without_paym
     assert_eq!(replay["payment_doc_number"], Value::Null);
     assert_eq!(replay["refunds"][0]["amount"], "40.00");
 }
+
+// --- T6: credit notes at effective adjusted price (S5) ------------------
+
+async fn set_catalog_price(pool: &PgPool, product: Uuid, price: Decimal) {
+    sqlx::query("UPDATE products SET price = $2 WHERE id = $1")
+        .bind(product)
+        .bind(price)
+        .execute(pool)
+        .await
+        .expect("update catalog price");
+}
+
+async fn enable_price_updates(pool: &PgPool) {
+    use organox::settings::model::{UnpaidSalePriceUpdateDirection, UnpaidSalePriceUpdateTiming};
+
+    organox::settings::repository::update_with_unpaid_sale_price_updates(
+        pool,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(true),
+        Some(UnpaidSalePriceUpdateTiming::Immediately),
+        Some(UnpaidSalePriceUpdateDirection::UpOnly),
+        None,
+    )
+    .await
+    .expect("enable price updates");
+}
+
+async fn emit_revaluation_debit_note(
+    pool: &PgPool,
+    actor: Uuid,
+    customer: Uuid,
+) -> organox::debit_notes::model::DebitNoteDetail {
+    use organox::debit_notes::service::{self as debit_notes, EmitCustomerInput};
+
+    debit_notes::emit_customer(
+        pool,
+        customer,
+        EmitCustomerInput {
+            sale_ids: None,
+            note: None,
+            idempotency_key: None,
+            actor_id: actor,
+        },
+    )
+    .await
+    .expect("emit debit note")
+    .debit_notes
+    .into_iter()
+    .next()
+    .expect("emitted debit note")
+}
+
+async fn open_sale_charges(
+    pool: &PgPool,
+    sale: Uuid,
+) -> Vec<organox::ledger::model::OpenChargeLine> {
+    organox::ledger::repository::open_charge_lines_for_sale(pool, sale)
+        .await
+        .expect("open charge lines")
+}
+
+#[sqlx::test]
+async fn full_return_on_unpaid_revalued_sale_credits_and_cancels_effective_total(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let sale = sale_part_on_account(
+        &pool,
+        actor,
+        product,
+        dec!(2),
+        Some(customer),
+        None,
+        dec!(0),
+    )
+    .await;
+
+    set_catalog_price(&pool, product, dec!(120.00)).await;
+    enable_price_updates(&pool).await;
+    let debit_note = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(debit_note.note.total, dec!(40.00));
+
+    let summary = credit_notes::for_sale(&pool, sale)
+        .await
+        .expect("credit summary");
+    assert_eq!(summary.sale_total, dec!(240.00));
+    assert_eq!(summary.refundable_total, dec!(240.00));
+    assert_eq!(summary.lines[0].unit_price, dec!(120.00));
+
+    let note = credit_notes::create(&pool, sale, actor, "Full return", &[line(product, dec!(2))])
+        .await
+        .expect("credit note");
+    assert_eq!(note.note.total, dec!(240.00));
+    assert_eq!(note.items[0].unit_price, dec!(120.00));
+    assert_eq!(note.debt_cancelled, dec!(240.00));
+    assert_eq!(note.credit_granted, Decimal::ZERO);
+    assert!(note.refunds.is_empty());
+
+    assert!(
+        open_sale_charges(&pool, sale).await.is_empty(),
+        "both the sale charge and its debit-note charge are settled"
+    );
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.balance, Decimal::ZERO);
+    assert_eq!(position.outstanding_total, Decimal::ZERO);
+    assert!(position.is_consistent());
+}
+
+#[sqlx::test]
+async fn partial_and_full_returns_on_partially_paid_revalued_sale_refund_all_tenders(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+    let wallet = wallet_of(&pool, method).await;
+
+    let sale = sale_part_on_account(
+        &pool,
+        actor,
+        product,
+        dec!(2),
+        Some(customer),
+        Some(method),
+        dec!(100.00),
+    )
+    .await;
+    assert_eq!(balance(&pool, wallet).await, dec!(100.00));
+
+    set_catalog_price(&pool, product, dec!(120.00)).await;
+    enable_price_updates(&pool).await;
+    let debit_note = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(debit_note.note.total, dec!(20.00));
+
+    let summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(summary.sale_total, dec!(220.00));
+    assert_eq!(summary.lines[0].unit_price, dec!(110.00));
+
+    let first = credit_notes::create(&pool, sale, actor, "First unit", &[line(product, dec!(1))])
+        .await
+        .expect("first credit note");
+    assert_eq!(first.note.total, dec!(110.00));
+    assert_eq!(first.debt_cancelled, dec!(110.00));
+    assert_eq!(first.credit_granted, Decimal::ZERO);
+    assert!(first.refunds.is_empty());
+
+    let remaining: Decimal = open_sale_charges(&pool, sale)
+        .await
+        .into_iter()
+        .map(|line| line.outstanding)
+        .sum();
+    assert_eq!(remaining, dec!(10.00));
+
+    // Collect the last 10 against the sale: the sale charge is already fully
+    // covered, so this payment lands on the debit-note charge line.
+    let _receipt = organox::customer_accounts::service::collect(
+        &pool,
+        customer,
+        organox::customer_accounts::service::CollectInput {
+            payment_method_id: method,
+            amount: dec!(10.00),
+            allocations: &[(sale, dec!(10.00))],
+            idempotency_key: None,
+            reference_number: None,
+            note: None,
+            actor,
+        },
+    )
+    .await
+    .expect("receipt");
+    assert!(open_sale_charges(&pool, sale).await.is_empty());
+    assert_eq!(balance(&pool, wallet).await, dec!(110.00));
+
+    let second = credit_notes::create(&pool, sale, actor, "Second unit", &[line(product, dec!(1))])
+        .await
+        .expect("second credit note");
+    assert_eq!(second.note.total, dec!(110.00));
+    assert_eq!(second.debt_cancelled, Decimal::ZERO);
+    assert_eq!(second.credit_granted, Decimal::ZERO);
+    assert_eq!(second.refunds.len(), 1);
+    assert_eq!(second.refunds[0].amount, dec!(110.00));
+    assert_eq!(balance(&pool, wallet).await, Decimal::ZERO);
+
+    let final_summary = credit_notes::for_sale(&pool, sale)
+        .await
+        .expect("final summary");
+    assert_eq!(final_summary.sale_total, dec!(220.00));
+    assert_eq!(final_summary.refunded_total, dec!(220.00));
+    assert_eq!(final_summary.refundable_total, Decimal::ZERO);
+    assert!(open_sale_charges(&pool, sale).await.is_empty());
+
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.balance, Decimal::ZERO);
+    assert_eq!(position.outstanding_total, Decimal::ZERO);
+    assert!(position.is_consistent());
+}
+
+#[sqlx::test]
+async fn full_return_on_odd_cent_debit_note_cap_succeeds_without_trigger_failure(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(10.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let method = cash(&pool).await;
+    let wallet = wallet_of(&pool, method).await;
+
+    // 2 @ 10.00 = 20.00 with 10.00 paid on account leaves a 0.5 unpaid ratio;
+    // raising the catalog price by 0.01 emits a 0.01 debit note and a 20.01 cap.
+    let sale = sale_part_on_account(
+        &pool,
+        actor,
+        product,
+        dec!(2),
+        Some(customer),
+        Some(method),
+        dec!(10.00),
+    )
+    .await;
+    set_catalog_price(&pool, product, dec!(10.01)).await;
+    enable_price_updates(&pool).await;
+    let debit_note = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(debit_note.note.total, dec!(0.01));
+
+    let summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(summary.sale_total, dec!(20.01));
+
+    let note = credit_notes::create(
+        &pool,
+        sale,
+        actor,
+        "Full odd-cent return",
+        &[line(product, dec!(2))],
+    )
+    .await
+    .expect("odd-cent cap full return");
+    assert_eq!(note.note.total, dec!(20.01));
+    assert_eq!(note.debt_cancelled, dec!(10.01));
+    assert_eq!(note.credit_granted, Decimal::ZERO);
+    assert_eq!(note.refunds.len(), 1);
+    assert_eq!(note.refunds[0].amount, dec!(10.00));
+    assert_eq!(balance(&pool, wallet).await, Decimal::ZERO);
+
+    assert!(open_sale_charges(&pool, sale).await.is_empty());
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.balance, Decimal::ZERO);
+    assert_eq!(position.outstanding_total, Decimal::ZERO);
+}
+
+#[sqlx::test]
+async fn return_after_reversed_debit_note_reverts_to_original_unit_price(pool: PgPool) {
+    use organox::debit_notes::service::{self as debit_notes, ReverseDebitNoteInput};
+
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let sale = sale_part_on_account(
+        &pool,
+        actor,
+        product,
+        dec!(2),
+        Some(customer),
+        None,
+        dec!(0),
+    )
+    .await;
+
+    set_catalog_price(&pool, product, dec!(120.00)).await;
+    enable_price_updates(&pool).await;
+    let debit_note = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(debit_note.note.total, dec!(40.00));
+
+    let before = credit_notes::for_sale(&pool, sale)
+        .await
+        .expect("summary before reversal");
+    assert_eq!(before.sale_total, dec!(240.00));
+    assert_eq!(before.lines[0].unit_price, dec!(120.00));
+
+    debit_notes::reverse(
+        &pool,
+        customer,
+        debit_note.note.id,
+        ReverseDebitNoteInput {
+            reason: "Price corrected".into(),
+            idempotency_key: None,
+            actor_id: actor,
+        },
+    )
+    .await
+    .expect("reverse debit note");
+
+    let after = credit_notes::for_sale(&pool, sale)
+        .await
+        .expect("summary after reversal");
+    assert_eq!(after.sale_total, dec!(200.00));
+    assert_eq!(after.lines[0].unit_price, dec!(100.00));
+
+    let note = credit_notes::create(
+        &pool,
+        sale,
+        actor,
+        "Return after reversal",
+        &[line(product, dec!(1))],
+    )
+    .await
+    .expect("credit note");
+    assert_eq!(note.note.total, dec!(100.00));
+    assert_eq!(note.items[0].unit_price, dec!(100.00));
+    assert_eq!(note.debt_cancelled, dec!(100.00));
+    assert_eq!(note.credit_granted, Decimal::ZERO);
+    assert!(note.refunds.is_empty());
+}
+
+#[sqlx::test]
+async fn reversing_credit_note_that_cancelled_a_debit_note_charge_restores_both_charges(
+    pool: PgPool,
+) {
+    use organox::credit_notes::service::ReverseCreditNoteInput;
+
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let sale = sale_part_on_account(
+        &pool,
+        actor,
+        product,
+        dec!(2),
+        Some(customer),
+        None,
+        dec!(0),
+    )
+    .await;
+
+    set_catalog_price(&pool, product, dec!(120.00)).await;
+    enable_price_updates(&pool).await;
+    let debit_note = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(debit_note.note.total, dec!(40.00));
+
+    let note = credit_notes::create(&pool, sale, actor, "Full return", &[line(product, dec!(2))])
+        .await
+        .expect("credit note");
+    assert_eq!(note.note.total, dec!(240.00));
+    assert_eq!(note.debt_cancelled, dec!(240.00));
+    assert!(open_sale_charges(&pool, sale).await.is_empty());
+
+    let reversed = credit_notes::reverse(
+        &pool,
+        note.note.id,
+        ReverseCreditNoteInput {
+            reason: "Return undone".into(),
+            idempotency_key: None,
+            actor_id: actor,
+        },
+    )
+    .await
+    .expect("reverse credit note");
+    assert!(reversed.note.is_reversed);
+
+    let open = open_sale_charges(&pool, sale).await;
+    assert_eq!(open.len(), 2);
+    let sale_charge = open
+        .iter()
+        .find(|line| line.debit_note_id.is_none())
+        .expect("original sale charge");
+    assert_eq!(sale_charge.outstanding, dec!(200.00));
+    let dn_charge = open
+        .iter()
+        .find(|line| line.debit_note_id == Some(debit_note.note.id))
+        .expect("debit-note charge");
+    assert_eq!(dn_charge.outstanding, dec!(40.00));
+
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.balance, dec!(240.00));
+    assert_eq!(position.outstanding_total, dec!(240.00));
+    assert!(position.is_consistent());
+
+    let reissued = credit_notes::create(
+        &pool,
+        sale,
+        actor,
+        "Return again",
+        &[line(product, dec!(2))],
+    )
+    .await
+    .expect("reissued credit note");
+    assert_eq!(reissued.note.total, dec!(240.00));
+    assert_eq!(reissued.debt_cancelled, dec!(240.00));
+    assert!(open_sale_charges(&pool, sale).await.is_empty());
+}
+
+#[sqlx::test]
+async fn non_revalued_sale_preserves_original_unit_price_and_credit_summary(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let sale = sale_part_on_account(
+        &pool,
+        actor,
+        product,
+        dec!(2),
+        Some(customer),
+        None,
+        dec!(0),
+    )
+    .await;
+
+    let summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(summary.sale_total, dec!(200.00));
+    assert_eq!(summary.refundable_total, dec!(200.00));
+    assert_eq!(summary.lines[0].unit_price, dec!(100.00));
+
+    let note = credit_notes::create(
+        &pool,
+        sale,
+        actor,
+        "One unit back",
+        &[line(product, dec!(1))],
+    )
+    .await
+    .expect("credit note");
+    assert_eq!(note.note.total, dec!(100.00));
+    assert_eq!(note.items[0].unit_price, dec!(100.00));
+    assert_eq!(note.debt_cancelled, dec!(100.00));
+    assert_eq!(note.credit_granted, Decimal::ZERO);
+    assert!(note.refunds.is_empty());
+}
+
+async fn return_one_unit(pool: &PgPool, sale: Uuid, actor: Uuid, product: Uuid) -> Decimal {
+    credit_notes::create(pool, sale, actor, "Return", &[line(product, dec!(1))])
+        .await
+        .expect("credit note")
+        .note
+        .total
+}
+
+#[sqlx::test]
+async fn returns_use_remaining_effective_value_when_active_deltas_net_to_zero(pool: PgPool) {
+    use organox::debit_notes::service::{self as debit_notes, ReverseDebitNoteInput};
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    enable_price_updates(&pool).await;
+    sqlx::query("UPDATE app_settings SET unpaid_sale_price_update_direction = 'both'")
+        .execute(&pool)
+        .await
+        .expect("allow decreases");
+    let buyer = Some(customer);
+    let sale = sale_part_on_account(&pool, actor, product, dec!(2), buyer, None, dec!(0)).await;
+    set_catalog_price(&pool, product, dec!(101.00)).await;
+    let plus = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(plus.note.total, dec!(2.00));
+    let total = return_one_unit(&pool, sale, actor, product).await;
+    assert_eq!(total, dec!(101.00));
+    set_catalog_price(&pool, product, dec!(99.00)).await;
+    let minus = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(minus.note.total, dec!(-2.00));
+    let summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(summary.lines[0].unit_price, dec!(99.00));
+    let total = return_one_unit(&pool, sale, actor, product).await;
+    assert_eq!(total, dec!(99.00));
+    let final_summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(final_summary.refunded_total, dec!(200.00));
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.balance, Decimal::ZERO);
+    set_catalog_price(&pool, product, dec!(100.00)).await;
+    let sale = sale_part_on_account(&pool, actor, product, dec!(2), buyer, None, dec!(0)).await;
+    set_catalog_price(&pool, product, dec!(120.00)).await;
+    let plus = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(plus.note.total, dec!(40.00));
+    let total = return_one_unit(&pool, sale, actor, product).await;
+    assert_eq!(total, dec!(120.00));
+    let recovery = ReverseDebitNoteInput {
+        reason: "Price corrected".into(),
+        idempotency_key: None,
+        actor_id: actor,
+    };
+    debit_notes::reverse(&pool, customer, plus.note.id, recovery)
+        .await
+        .expect("reverse debit note");
+    let summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(summary.sale_total, dec!(200.00));
+    assert_eq!(summary.lines[0].unit_price, dec!(80.00));
+    let total = return_one_unit(&pool, sale, actor, product).await;
+    assert_eq!(total, dec!(80.00));
+    let final_summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(final_summary.refunded_total, dec!(200.00));
+    let position = ledger::account_position(&pool, customer)
+        .await
+        .expect("position");
+    assert_eq!(position.balance, Decimal::ZERO);
+}
+
+#[rustfmt::skip]
+#[sqlx::test]
+async fn net_zero_debit_deltas_after_revalued_return_uses_remaining_value(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let sale = sale_part_on_account(&pool, actor, product, dec!(3), Some(customer), None, dec!(0)).await;
+    enable_price_updates(&pool).await;
+    sqlx::query("UPDATE app_settings SET unpaid_sale_price_update_direction = 'both'").execute(&pool).await.expect("both");
+    set_catalog_price(&pool, product, dec!(98.00)).await;
+    assert_eq!(emit_revaluation_debit_note(&pool, actor, customer).await.note.total, dec!(-6.00));
+    let first = credit_notes::create(&pool, sale, actor, "One", &[line(product, dec!(1))]).await.expect("first");
+    assert_eq!(first.note.total, dec!(98.00));
+    set_catalog_price(&pool, product, dec!(101.00)).await;
+    assert_eq!(emit_revaluation_debit_note(&pool, actor, customer).await.note.total, dec!(6.00));
+    let rest = credit_notes::create(&pool, sale, actor, "Rest", &[line(product, dec!(2))]).await.expect("rest");
+    assert_eq!(rest.note.total, dec!(202.00));
+    assert_eq!(rest.items[0].unit_price, dec!(101.00));
+    assert_eq!(credit_notes::for_sale(&pool, sale).await.expect("summary").refunded_total, dec!(300.00));
+}
+
+#[rustfmt::skip]
+#[sqlx::test]
+async fn unrevalued_fractional_returns_keep_base_price_across_rounding(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Sugar", dec!(10.01)).await;
+    let filler = seed_product(&pool, "Flour", dec!(100.00)).await;
+    assign_gram_unit(&pool, product).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    stock(&pool, actor, filler, dec!(1)).await;
+    let (sale, _) = sales::open_draft(&pool, actor).await.expect("draft");
+    sales::add_item(&pool, sale, product, dec!(2.000)).await.expect("item");
+    sales::add_item(&pool, sale, filler, dec!(1)).await.expect("filler");
+    let total = sales::get(&pool, sale).await.expect("sale").total();
+    let method = cash(&pool).await;
+    let payment = [SalePaymentInput { payment_method_id: method, amount: total, reference_number: None, note: None }];
+    sales::complete(&pool, sale, actor, &payment).await.expect("charge");
+    for _ in 0..4 {
+        let note = credit_notes::create(&pool, sale, actor, "Part", &[line(product, dec!(0.500))]).await.expect("part");
+        assert_eq!(note.note.total, dec!(5.01));
+        assert_eq!(note.items[0].unit_price, dec!(10.01));
+    }
+    assert_eq!(credit_notes::for_sale(&pool, sale).await.expect("summary").refunded_total, dec!(20.04));
+}
+
+#[rustfmt::skip]
+#[sqlx::test]
+async fn reversed_revaluation_after_partial_return_uses_remaining_value(pool: PgPool) {
+    use organox::debit_notes::service::{self as debit_notes, ReverseDebitNoteInput};
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let sale = sale_part_on_account(&pool, actor, product, dec!(3), Some(customer), None, dec!(0)).await;
+    enable_price_updates(&pool).await;
+    set_catalog_price(&pool, product, dec!(120.00)).await;
+    let dn = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(dn.note.total, dec!(60.00));
+    let first = credit_notes::create(&pool, sale, actor, "One", &[line(product, dec!(1))]).await.expect("first");
+    assert_eq!(first.note.total, dec!(120.00));
+    let recovery = ReverseDebitNoteInput { reason: "Corrected".into(), idempotency_key: None, actor_id: actor };
+    debit_notes::reverse(&pool, customer, dn.note.id, recovery).await.expect("reverse");
+    for _ in 0..2 {
+        let note = credit_notes::create(&pool, sale, actor, "Next", &[line(product, dec!(1))]).await.expect("next");
+        assert_eq!(note.note.total, dec!(90.00));
+        assert_eq!(note.items[0].unit_price, dec!(90.00));
+    }
+    assert_eq!(credit_notes::for_sale(&pool, sale).await.expect("summary").refunded_total, dec!(300.00));
+}
+
+#[rustfmt::skip]
+#[sqlx::test]
+async fn full_odd_cent_revalued_return_credits_exact_remaining_value(pool: PgPool) {
+    let (actor, _) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(10.00)).await;
+    stock(&pool, actor, product, dec!(200)).await;
+    let method = cash(&pool).await;
+    let wallet = wallet_of(&pool, method).await;
+    let sale = sale_part_on_account(&pool, actor, product, dec!(100), Some(customer), Some(method), dec!(500.00)).await;
+    set_catalog_price(&pool, product, dec!(10.01)).await;
+    enable_price_updates(&pool).await;
+    let debit_note = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(debit_note.note.total, dec!(0.50));
+    let summary = credit_notes::for_sale(&pool, sale).await.expect("summary");
+    assert_eq!(summary.sale_total, dec!(1000.50));
+    let note = credit_notes::create(&pool, sale, actor, "Full return", &[line(product, dec!(100))]).await.expect("full return");
+    assert_eq!(note.note.total, dec!(1000.50));
+    assert_eq!(note.debt_cancelled, dec!(500.50));
+    assert_eq!(note.credit_granted, Decimal::ZERO); assert_eq!(note.refunds.len(), 1); assert_eq!(note.refunds[0].amount, dec!(500.00));
+    assert_eq!(balance(&pool, wallet).await, Decimal::ZERO);
+    assert!(open_sale_charges(&pool, sale).await.is_empty());
+    let position = ledger::account_position(&pool, customer).await.expect("position");
+    assert_eq!(position.balance, Decimal::ZERO);
+    assert_eq!(position.outstanding_total, Decimal::ZERO);
+    assert!(position.is_consistent());
+
+    // Splitting the same return into 50 + 50 lands on the same exact total.
+    set_catalog_price(&pool, product, dec!(10.00)).await;
+    let split_sale = sale_part_on_account(&pool, actor, product, dec!(100), Some(customer), Some(method), dec!(500.00)).await;
+    set_catalog_price(&pool, product, dec!(10.01)).await;
+    let split_dn = emit_revaluation_debit_note(&pool, actor, customer).await; assert_eq!(split_dn.note.total, dec!(0.50));
+    let first = credit_notes::create(&pool, split_sale, actor, "First 50", &[line(product, dec!(50))]).await.expect("first");
+    let second = credit_notes::create(&pool, split_sale, actor, "Last 50", &[line(product, dec!(50))]).await.expect("second");
+    assert_eq!(first.note.total, dec!(500.50)); assert_eq!(second.note.total, dec!(500.00));
+    assert_eq!(first.note.total + second.note.total, note.note.total);
+    assert!(open_sale_charges(&pool, split_sale).await.is_empty());
+}
+
+#[rustfmt::skip]
+#[sqlx::test]
+async fn debit_note_reversal_blocked_when_credits_exceed_restored_sale_total(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let customer = seed_customer(&pool, "Ana").await;
+    let product = seed_product(&pool, "Flour", dec!(100.00)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+    let sale = sale_part_on_account(&pool, actor, product, dec!(10), Some(customer), None, dec!(0)).await;
+    set_catalog_price(&pool, product, dec!(120.00)).await;
+    enable_price_updates(&pool).await;
+    let debit_note = emit_revaluation_debit_note(&pool, actor, customer).await;
+    assert_eq!(debit_note.note.total, dec!(200.00));
+    let note = credit_notes::create(&pool, sale, actor, "Return 9", &[line(product, dec!(9))]).await.expect("credit");
+    assert_eq!(note.note.total, dec!(1080.00));
+    let cookie = login_cookie(&pool, &password).await;
+    let uri = format!("/api/v1/customers/{customer}/debit-notes/{}/reverse", debit_note.note.id);
+    let (status, body) = post_json(&pool, &cookie, uri, serde_json::json!({ "reason": "Corrected price" })).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+    let position = ledger::account_position(&pool, customer).await.expect("position");
+    assert_eq!(position.balance, dec!(120.00)); assert_eq!(position.available_credit, Decimal::ZERO);
+    assert_eq!(position.outstanding_total, dec!(120.00)); assert!(position.is_consistent());
+}

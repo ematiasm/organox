@@ -880,6 +880,120 @@ where
     Ok(rows)
 }
 
+/// Remaining cash-refundable capacity per `(wallet, payment_method)` for a
+/// registered customer's sale, aggregating payments allocated to the sale's
+/// original `sale_completion` charge and every active linked debit-note charge.
+/// Prior `return_refund` cash legs on credit notes of the same sale are
+/// subtracted per tender.
+pub async fn allocated_tenders_for_sale<'e, E>(
+    executor: E,
+    sale_id: Uuid,
+    credit_note_ids: &[Uuid],
+) -> Result<Vec<RefundableTender>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let rows: Vec<(Uuid, Uuid, String, Uuid, String, Decimal)> = sqlx::query_as(
+        r#"
+        WITH sale_charge_lines AS (
+            SELECT jl.id AS line_id
+            FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN debit_notes dn ON dn.id = je.debit_note_id
+            WHERE jl.line_kind = 'charge'
+              AND jl.debit > 0
+              AND (
+                  (je.entry_type = 'sale_completion' AND je.sale_id = $1)
+                  OR (je.entry_type = 'debit_note' AND dn.sale_id = $1)
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = je.id
+              )
+        ),
+        paid_by_tender AS (
+            SELECT w.id AS wallet_id,
+                   w.ledger_account_id AS wallet_account_id,
+                   cp.payment_method_id,
+                   SUM(a.amount) AS paid,
+                   MIN(je.seq) AS first_seq,
+                   MIN(jl.line_no) AS first_line_no
+            FROM ledger_allocations a
+            JOIN sale_charge_lines scl ON scl.line_id = a.target_line_id
+            JOIN journal_lines jl ON jl.id = a.source_line_id
+            JOIN journal_entries je ON je.id = jl.entry_id
+            JOIN journal_lines cp ON cp.id = jl.counterpart_line_id
+            JOIN wallets w ON w.ledger_account_id = cp.account_id
+            WHERE jl.line_kind = 'payment'
+              AND cp.payment_method_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = je.id
+              )
+            GROUP BY w.id, w.ledger_account_id, cp.payment_method_id
+        ),
+        refunded_by_tender AS (
+            SELECT w.id AS wallet_id,
+                   jl.payment_method_id,
+                   SUM(jl.debit + jl.credit) AS refunded
+            FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
+            JOIN wallets w ON w.ledger_account_id = jl.account_id
+            WHERE jl.line_kind = 'cash_leg'
+              AND je.credit_note_id = ANY($2::uuid[])
+              AND jl.payment_method_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM journal_entries rev
+                  WHERE rev.reverses_entry_id = je.id
+              )
+            GROUP BY w.id, jl.payment_method_id
+        )
+        SELECT p.wallet_id,
+               p.wallet_account_id,
+               w.name,
+               p.payment_method_id,
+               pm.name,
+               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+        FROM paid_by_tender p
+        JOIN wallets w ON w.id = p.wallet_id
+        JOIN payment_methods pm ON pm.id = p.payment_method_id
+        LEFT JOIN refunded_by_tender r
+               ON r.wallet_id = p.wallet_id
+              AND r.payment_method_id = p.payment_method_id
+        WHERE p.paid - COALESCE(r.refunded, 0) > 0
+        ORDER BY p.first_seq ASC, p.first_line_no ASC, p.wallet_id ASC, p.payment_method_id ASC
+        "#,
+    )
+    .bind(sale_id)
+    .bind(credit_note_ids)
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                wallet_id,
+                wallet_account_id,
+                wallet_name,
+                payment_method_id,
+                payment_method_name,
+                remaining,
+            )| RefundableTender {
+                wallet_id,
+                wallet_account_id,
+                wallet_name,
+                payment_method_id,
+                payment_method_name,
+                remaining,
+            },
+        )
+        .collect())
+}
+
 /// Remaining cash-refundable capacity per `(wallet, payment_method)` for an
 /// anonymous walk-in sale (no AR `charge` line).
 pub async fn walkin_tenders_for_sale<'e, E>(
