@@ -1,4 +1,5 @@
 <script lang="ts" generics="Row extends AgingRow">
+	import type { Snippet } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -17,8 +18,13 @@
 
 	let {
 		data,
-		config
-	}: { data: AgingPageData<Row>; config: AgingPartyConfig<Row> } = $props();
+		config,
+		headerActions
+	}: {
+		data: AgingPageData<Row>;
+		config: AgingPartyConfig<Row>;
+		headerActions?: Snippet;
+	} = $props();
 
 	let search = $state('');
 	let pendingSearch: ReturnType<typeof setTimeout> | undefined;
@@ -110,9 +116,12 @@
 		<h1 class="text-xl font-semibold tracking-tight">{t(config.title)}</h1>
 		<p class="mt-1 text-sm text-muted-foreground">{t(config.subtitle)}</p>
 	</div>
-	<Button variant="outline" size="sm" disabled={refreshing} onclick={refresh}>
-		{refreshing ? t('reports.aging.refreshing') : t('reports.aging.refresh')}
-	</Button>
+	<div class="flex items-center gap-2">
+		{@render headerActions?.()}
+		<Button variant="outline" size="sm" disabled={refreshing} onclick={refresh}>
+			{refreshing ? t('reports.aging.refreshing') : t('reports.aging.refresh')}
+		</Button>
+	</div>
 </div>
 
 <div class="mb-4 grid gap-3 sm:grid-cols-3">
