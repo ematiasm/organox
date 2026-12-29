@@ -21,6 +21,10 @@
 		time_format: 'auto',
 		allow_out_of_stock_sales: false,
 		order_supplier_fallback: 'last_supplier',
+		unpaid_sale_price_update_enabled: false,
+		unpaid_sale_price_update_timing: 'immediately',
+		unpaid_sale_price_update_direction: 'up_only',
+		unpaid_sale_price_update_allow_waive: true,
 		updated_at: ''
 	});
 	let timezone = $state('UTC');

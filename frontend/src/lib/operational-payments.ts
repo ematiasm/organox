@@ -415,11 +415,18 @@ export function counterpartyFromPayment(
 /** Map a customer account statement entry kind to its document-number prefix kind. */
 export function customerStatementDocKind(
 	kind: AccountEntryKind,
-	entry?: { credit_note_id?: string | null; sale_id?: string | null }
+	entry?: {
+		credit_note_id?: string | null;
+		debit_note_id?: string | null;
+		sale_id?: string | null;
+	}
 ): DocNumberKind {
 	switch (kind) {
 		case 'sale_charge':
 			return 'sale';
+		case 'debit_note':
+		case 'price_credit':
+			return 'debit_note';
 		case 'credit_note':
 		case 'return_refund':
 			return 'credit_note';
@@ -428,6 +435,7 @@ export function customerStatementDocKind(
 			return 'payment';
 		case 'reversal':
 			if (entry?.credit_note_id) return 'credit_note';
+			if (entry?.debit_note_id) return 'debit_note';
 			if (entry?.sale_id) return 'sale';
 			return 'payment';
 	}

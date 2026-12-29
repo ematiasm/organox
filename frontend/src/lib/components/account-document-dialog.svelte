@@ -206,6 +206,28 @@
 							doc?.kind === 'sale' ? doc.sale.doc_number : e.doc_number
 						)
 					};
+				case 'debit_note':
+					return {
+						title: t('account.document.debitNoteTitle'),
+						subtitle: t('account.document.debitNoteSubtitle', {
+							when: formatDateTime(e.created_at)
+						}),
+						docNumber: formatDocNumber(
+							'debit_note',
+							e.debit_note_doc_number ?? e.doc_number
+						)
+					};
+				case 'price_credit':
+					return {
+						title: t('account.document.priceCreditTitle'),
+						subtitle: t('account.document.priceCreditSubtitle', {
+							when: formatDateTime(e.created_at)
+						}),
+						docNumber: formatDocNumber(
+							'debit_note',
+							e.debit_note_doc_number ?? e.doc_number
+						)
+					};
 				case 'credit_note':
 					return {
 						title: t('account.document.creditNoteTitle'),
@@ -256,7 +278,11 @@
 							when: formatDateTime(e.created_at)
 						}),
 						docNumber: formatDocNumber(
-							e.credit_note_id ? 'credit_note' : 'payment',
+							e.credit_note_id
+								? 'credit_note'
+								: e.debit_note_id
+									? 'debit_note'
+									: 'payment',
 							e.doc_number
 						)
 					};
