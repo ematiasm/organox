@@ -979,7 +979,7 @@
 			<button
 				type="button"
 				class={cn(
-					'w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+					'min-w-0 w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
 					inspected === null
 						? 'border-primary bg-card'
 						: 'border-border bg-muted/35 hover:bg-muted/55'
@@ -1021,7 +1021,7 @@
 			</button>
 			{:else if data.linkedDraftUnavailable}
 			<div
-				class="w-full rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-left"
+				class="min-w-0 w-full rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-left"
 				role="status"
 			>
 				<div class="text-sm font-semibold">{t('purchases.linkedDraftUnavailableTitle')}</div>
@@ -1064,7 +1064,7 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="grid gap-2">
+				<div class="grid min-w-0 grid-cols-1 gap-2">
 					{#each data.historyItems as purchase (purchase.id)}
 						{@const purchaseDocNumber = formatDocNumber('purchase', purchase.doc_number)}
 						{@const stamp = purchase.completed_at ?? purchase.created_at}
@@ -1073,7 +1073,7 @@
 						{@const purchaseReturns = data.returnsByPurchaseId[purchase.id] ?? []}
 						<div
 							class={cn(
-								'rounded-lg border px-3 py-2.5 transition-colors',
+								'min-w-0 rounded-lg border px-3 py-2.5 transition-colors',
 								isSelected
 									? 'border-ring bg-card'
 									: 'border-border bg-card hover:bg-muted/55'
@@ -1082,7 +1082,7 @@
 						>
 							<button
 								type="button"
-								class="grid w-full cursor-pointer gap-1 text-left focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+								class="grid w-full min-w-0 cursor-pointer grid-cols-1 gap-1 text-left focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
 								onclick={() => (inspected = purchase)}
 							>
 								<div class="flex items-baseline justify-between gap-2">
@@ -1369,7 +1369,7 @@
 
 		<!-- Card 1: Supplier, Purchase date & Invoice reference -->
 		<section
-			class="mb-4 grid gap-3.5 rounded-xl border border-border bg-card p-5"
+			class="mb-4 grid min-w-0 grid-cols-1 gap-3.5 rounded-xl border border-border bg-card p-5"
 			aria-labelledby="draft-supplier-heading"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -1382,7 +1382,7 @@
 			</div>
 
 			<div class="reference-grid">
-				<div class="cell-supplier grid gap-1.5">
+				<div class="cell-supplier grid min-w-0 grid-cols-1 gap-1.5">
 					<PartyPicker
 						party="supplier"
 						id="draft-supplier"
@@ -1400,7 +1400,7 @@
 					{/if}
 				</div>
 
-				<div class="cell-reference grid gap-1.5">
+				<div class="cell-reference grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for="purchase-external-reference">
 						{t('purchases.externalReferenceOptional')}
 					</Label>
@@ -1416,7 +1416,7 @@
 					/>
 				</div>
 
-				<div class="cell-purchase grid gap-1.5">
+				<div class="cell-purchase grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for="draft-purchase-date">{t('purchases.purchaseDate')}</Label>
 					<Input
 						id="draft-purchase-date"
@@ -1428,7 +1428,7 @@
 					/>
 				</div>
 
-				<div class="cell-due grid gap-1.5">
+				<div class="cell-due grid min-w-0 grid-cols-1 gap-1.5">
 					<div class="flex items-center justify-between gap-2">
 						<Label for="draft-due-date">{t('common.dueDate')}</Label>
 						{#if dueDateInput !== ''}
@@ -1454,7 +1454,7 @@
 					/>
 				</div>
 
-				<div class="cell-note grid gap-1.5">
+				<div class="cell-note grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
 					<Input
 						id="purchase-note"
@@ -1468,7 +1468,7 @@
 
 		<!-- Card 2: Items -->
 		<section
-			class="mb-4 grid gap-3.5 rounded-xl border border-border bg-card p-5"
+			class="mb-4 grid min-w-0 grid-cols-1 gap-3.5 rounded-xl border border-border bg-card p-5"
 			aria-labelledby="draft-items-heading"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -1562,7 +1562,9 @@
 						<TableBody>
 							{#each draft.items as item (item.product_id)}
 								<TableRow>
-									<TableCell class="font-medium">{item.product_name}</TableCell>
+									<TableCell class="whitespace-normal font-medium [overflow-wrap:anywhere]">
+										{item.product_name}
+									</TableCell>
 									{#if editingProductId === item.product_id}
 										<TableCell class="text-right">
 											<Input
@@ -1669,7 +1671,7 @@
 
 		<!-- Card 3: Settlement -->
 		<section
-			class="mb-4 grid gap-4 rounded-xl border border-border bg-card p-5"
+			class="mb-4 grid min-w-0 grid-cols-1 gap-4 rounded-xl border border-border bg-card p-5"
 			aria-labelledby="draft-settlement-heading"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -2038,23 +2040,27 @@
 				</div>
 			</SheetHeader>
 
-			<div class="grid flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
+			<div class="grid min-w-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto px-5 py-4">
 				{#if inspected.external_reference || inspected.note}
-					<section aria-labelledby="drawer-meta-heading">
+					<section class="min-w-0" aria-labelledby="drawer-meta-heading">
 						<h3 class="mb-2 text-sm font-semibold" id="drawer-meta-heading">
 							{t('purchases.invoiceDetails')}
 						</h3>
-						<dl class="grid divide-y divide-border/60 rounded-lg border border-border text-sm">
+						<dl class="grid min-w-0 grid-cols-1 divide-y divide-border/60 rounded-lg border border-border text-sm">
 							{#if inspected.external_reference}
-								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
-									<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
-									<dd class="text-right font-medium">{inspected.external_reference}</dd>
+								<div class="flex min-w-0 items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="shrink-0 text-muted-foreground">{t('purchases.externalReference')}</dt>
+									<dd class="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
+										{inspected.external_reference}
+									</dd>
 								</div>
 							{/if}
 							{#if inspected.note}
-								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
-									<dt class="text-muted-foreground">{t('common.note')}</dt>
-									<dd class="text-right font-medium">{inspected.note}</dd>
+								<div class="flex min-w-0 items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="shrink-0 text-muted-foreground">{t('common.note')}</dt>
+									<dd class="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
+										{inspected.note}
+									</dd>
 								</div>
 							{/if}
 						</dl>
@@ -2062,7 +2068,7 @@
 				{/if}
 
 				<!-- Received items -->
-				<section aria-labelledby="drawer-items-heading">
+				<section class="min-w-0" aria-labelledby="drawer-items-heading">
 					<div class="mb-2 flex items-baseline justify-between gap-2">
 						<h3 class="text-sm font-semibold" id="drawer-items-heading">
 							{t('purchases.receivedItems')}
@@ -2087,7 +2093,7 @@
 								<TableBody>
 									{#each inspected.items as item (item.product_id)}
 										<TableRow>
-											<TableCell>
+											<TableCell class="whitespace-normal [overflow-wrap:anywhere]">
 												<div class="font-medium">{item.product_name}</div>
 												{#if item.product_sku}
 													<span class="block font-mono text-[0.72rem] text-muted-foreground">
@@ -2113,7 +2119,7 @@
 				</section>
 
 				<!-- Payments -->
-				<section aria-labelledby="drawer-payments-heading">
+				<section class="min-w-0" aria-labelledby="drawer-payments-heading">
 					<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
 						<h3 class="text-sm font-semibold" id="drawer-payments-heading">
 							{t('purchases.payments')}
@@ -2139,7 +2145,7 @@
 								<TableBody>
 									{#each inspected.payments as payment, index (index)}
 										<TableRow>
-											<TableCell class="whitespace-normal">
+											<TableCell class="whitespace-normal [overflow-wrap:anywhere]">
 												<div class="font-medium">{payment.payment_method_name}</div>
 												{#if payment.reference_number}
 													<div class="mt-0.5 font-mono text-xs text-muted-foreground">
@@ -2175,7 +2181,7 @@
 
 				<!-- Issued returns, nested like in the ledger and the supplier drawer -->
 				{#if inspectedReturns.length > 0}
-					<section aria-labelledby="drawer-returns-heading">
+					<section class="min-w-0" aria-labelledby="drawer-returns-heading">
 						<h3 class="mb-2 text-sm font-semibold" id="drawer-returns-heading">
 							{t('purchaseReturn.issuedTitle')}
 						</h3>

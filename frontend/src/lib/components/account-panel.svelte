@@ -2245,12 +2245,14 @@
 									</span>
 								</div>
 								{#if item.entry.referenceNumber}
-									<div class="font-mono text-xs text-muted-foreground">
+									<div class="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
 										{t('common.reference')}: {item.entry.referenceNumber}
 									</div>
 								{/if}
 								{#if item.entry.note}
-									<div class="text-xs text-muted-foreground">{item.entry.note}</div>
+									<div class="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+										{item.entry.note}
+									</div>
 								{/if}
 							{/if}
 						</div>
