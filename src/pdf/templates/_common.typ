@@ -10,12 +10,33 @@
   }
 }
 
+// Unbroken tokens longer than this many clusters get zero-width break
+// opportunities, so long references, SKUs and names wrap inside their cell
+// instead of running past the page margin.
+#let max-unbroken-clusters = 24
+
+#let break-long-token(token) = {
+  if token.clusters().len() <= max-unbroken-clusters {
+    token
+  } else {
+    token.clusters().join("\u{200B}")
+  }
+}
+
+// Collapse every whitespace run (spaces, tabs, newlines) to one space and make
+// long tokens breakable. Typst drops tabs silently and does not break unbroken
+// words on its own.
+#let normalize-text(value) = {
+  let parts = value.split()
+  if parts.len() == 0 { "" } else { parts.map(break-long-token).join(" ") }
+}
+
 #let clean(value) = {
   if value == none {
     none
   } else if type(value) == str {
-    let trimmed = value.trim()
-    if trimmed == "" { none } else { trimmed }
+    let normalized = normalize-text(value)
+    if normalized == "" { none } else { normalized }
   } else {
     none
   }
@@ -212,7 +233,7 @@
   let cells = ()
   for row in rows {
     for cell in row {
-      let value = if cell == none { "" } else { str(cell) }
+      let value = if cell == none { "" } else { normalize-text(str(cell)) }
       cells.push(text(size: if compact { 7.5pt } else { 9pt }, value))
     }
   }
