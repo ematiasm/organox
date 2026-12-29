@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIResponse, type Page } from '@playwright/test';
+import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
 
 function requiredEnv(name: string): string {
 	const value = process.env[name];
@@ -58,6 +58,35 @@ async function expectPdf(response: APIResponse, label: string): Promise<void> {
 	const bytes = await response.body();
 	expect(bytes.length, `${label} bytes`).toBeGreaterThan(5);
 	expect(bytes.subarray(0, 5).toString('latin1'), `${label} magic`).toBe('%PDF-');
+}
+
+async function expectNoHorizontalOverflow(locator: Locator, label: string): Promise<void> {
+	const metrics = await locator.evaluate((element) => ({
+		scrollWidth: element.scrollWidth,
+		clientWidth: element.clientWidth
+	}));
+	expect(metrics.scrollWidth, `${label} scroll width`).toBeLessThanOrEqual(metrics.clientWidth);
+}
+
+async function expectInsideViewport(
+	page: Page,
+	locator: Locator,
+	label: string
+): Promise<void> {
+	const box = await locator.boundingBox();
+	if (!box) throw new Error(`${label} has no bounding box`);
+	const viewport = page.viewportSize();
+	if (!viewport) throw new Error('viewport size is missing');
+	expect(box.x, `${label} left edge`).toBeGreaterThanOrEqual(0);
+	expect(box.x + box.width, `${label} right edge`).toBeLessThanOrEqual(viewport.width);
+}
+
+async function expectNotClipped(locator: Locator, label: string): Promise<void> {
+	const metrics = await locator.evaluate((element) => ({
+		scrollWidth: element.scrollWidth,
+		clientWidth: element.clientWidth
+	}));
+	expect(metrics.scrollWidth, `${label} clipped width`).toBeLessThanOrEqual(metrics.clientWidth);
 }
 
 type WalletSeed = {
@@ -342,6 +371,9 @@ test('owner configures price updates, collects partially, reads DN- PDFs and bat
 	await expect(preview).toContainText('Original sale balance');
 	await expect(preview).toContainText('Adjusted balance');
 	await expect(preview).toContainText('+40.00');
+	await expect(preview).toContainText('Payment to record');
+	await expect(preview).toContainText('Not selected yet');
+	await expect(preview).not.toContainText('No payment collected');
 
 	const format80 = preview.getByRole('button', { name: '80mm', exact: true });
 	const formatA4 = preview.getByRole('button', { name: 'A4', exact: true });
@@ -518,6 +550,100 @@ test('owner configures price updates, collects partially, reads DN- PDFs and bat
 	}>(page, 'GET', `/api/v1/customers/${customer.id}/account`, { status: 200 });
 	expect(account.pending_price_update_total).toBe('0.00');
 	expect(account.pending_price_updates).toEqual([]);
+
+	expect(errors.pageErrors).toEqual([]);
+	expect(errors.consoleErrors).toEqual([]);
+});
+
+test('mobile 390px customer drawer keeps both collection steps inside the viewport', async ({
+	page
+}) => {
+	test.setTimeout(90_000);
+	const username = requiredEnv('E2E_USERNAME');
+	const password = requiredEnv('E2E_PASSWORD');
+	const stamp = randomUUID().slice(0, 8);
+	const errors = watchErrors(page);
+
+	await login(page, username, password);
+	await api<{ unpaid_sale_price_update_enabled: boolean }>(page, 'PATCH', '/api/v1/settings', {
+		data: {
+			unpaid_sale_price_update_enabled: true,
+			unpaid_sale_price_update_timing: 'immediately',
+			unpaid_sale_price_update_direction: 'up_only',
+			unpaid_sale_price_update_allow_waive: true
+		},
+		status: 200
+	});
+
+	const wallet = await seedWalletAndMethod(page, stamp);
+	const product = await seedProduct(page, stamp, 'mobile', '100.00');
+	const customer = await seedCustomer(page, stamp, 'mobile');
+	await seedOnAccountSale(page, {
+		customerId: customer.id,
+		productId: product.id,
+		quantity: '2',
+		onAccount: '200.00'
+	});
+	await updateProductPrice(page, product.id, '120.00');
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto(`/customers?id=${customer.id}`);
+	const drawer = page.locator('[data-slot="sheet-content"]');
+	await expect(drawer).toBeVisible();
+	const drawerBody = drawer.locator('[data-slot="drawer-body"]');
+	const previewBar = drawer.locator('[data-slot="receipt-preview-bar"]');
+	await expectNoHorizontalOverflow(drawerBody, 'customer drawer body');
+
+	await drawer.getByRole('button', { name: 'Collect payment', exact: true }).click();
+	const collectionForm = drawer.locator('form').filter({ hasText: 'Review price updates' });
+	await expect(collectionForm.getByRole('tab', { name: /Review price updates/ })).toHaveAttribute(
+		'aria-selected',
+		'true'
+	);
+	await expectNoHorizontalOverflow(drawerBody, 'collection step 1');
+	await expect(previewBar).toBeVisible();
+
+	const reviewTab = collectionForm.getByRole('tab', { name: /Review price updates/ });
+	const paymentTab = collectionForm.getByRole('tab', { name: /Payment & receipt/ });
+	const closeStep = collectionForm.getByRole('button', { name: 'Close', exact: true });
+	for (const [label, locator] of [
+		['review step chip', reviewTab],
+		['payment step chip', paymentTab],
+		['collection close button', closeStep]
+	] as const) {
+		await expectInsideViewport(page, locator, label);
+		await expectNotClipped(locator, label);
+	}
+
+	await collectionForm
+		.getByRole('button', { name: /Continue to payment \(240\.00\)/ })
+		.click();
+	await expect(collectionForm.getByRole('tab', { name: /Payment & receipt/ })).toHaveAttribute(
+		'aria-selected',
+		'true'
+	);
+	await expectNoHorizontalOverflow(drawerBody, 'collection step 2');
+
+	const noteInput = drawer.locator('#receipt-note');
+	await expect(noteInput).toBeVisible();
+	await noteInput.scrollIntoViewIfNeeded();
+	await expectInsideViewport(page, noteInput, 'note input');
+	await expect(previewBar).toBeVisible();
+	const noteBox = await noteInput.boundingBox();
+	const barBox = await previewBar.boundingBox();
+	if (!noteBox || !barBox) throw new Error('note input and preview bar need bounding boxes');
+	const overlaps =
+		noteBox.x < barBox.x + barBox.width &&
+		barBox.x < noteBox.x + noteBox.width &&
+		noteBox.y < barBox.y + barBox.height &&
+		barBox.y < noteBox.y + noteBox.height;
+	expect(overlaps, 'mobile receipt preview bar overlaps the note input').toBe(false);
+
+	await drawer.locator('#receipt-method').click();
+	await page
+		.getByRole('option', { name: new RegExp(wallet.methodName) })
+		.first()
+		.click();
 
 	expect(errors.pageErrors).toEqual([]);
 	expect(errors.consoleErrors).toEqual([]);

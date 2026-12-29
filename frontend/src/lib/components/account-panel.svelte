@@ -1286,9 +1286,9 @@
 </script>
 
 <!-- Unified balance card (customer) / balance + credit cards (supplier) + actions -->
-<section class="grid gap-3 border-b border-border px-4 pb-4">
+<section class="grid min-w-0 grid-cols-1 gap-3 border-b border-border px-4 pb-4">
 	{#if party === 'customer'}
-		<div class="grid gap-2.5 rounded-lg border border-border bg-card p-3">
+		<div class="grid min-w-0 grid-cols-1 gap-2.5 rounded-lg border border-border bg-card p-3">
 			<div class="flex flex-wrap items-start justify-between gap-3">
 				<div>
 					<div class="text-xs text-muted-foreground">{t('common.balance')}</div>
@@ -1310,11 +1310,11 @@
 			</div>
 			{#if pendingPriceTotalCents !== 0n}
 				<div
-					class="flex items-start gap-2 rounded-md border border-warn/45 bg-warn/12 px-2.5 py-2 text-xs leading-snug"
+					class="flex min-w-0 flex-wrap items-start gap-2 rounded-md border border-warn/45 bg-warn/12 px-2.5 py-2 text-xs leading-snug"
 					data-tone="warn"
 				>
 					<span class="mt-1 size-2 shrink-0 rounded-full bg-warn" aria-hidden="true"></span>
-					<p>
+					<p class="min-w-0 break-words">
 						{t('account.balance.pendingPriceUpdate', {
 							delta: signedMoney(formatCents(pendingPriceTotalCents)),
 							total: formatMoney(pendingUpdatedBalanceCents)
@@ -1324,7 +1324,7 @@
 			{/if}
 		</div>
 	{:else}
-		<div class="grid grid-cols-2 gap-3">
+		<div class="grid min-w-0 grid-cols-2 gap-3">
 			<div class="rounded-lg border border-border bg-muted/30 p-3">
 				<div class="text-xs text-muted-foreground">{t('common.balance')}</div>
 				<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">
@@ -1467,15 +1467,15 @@
 
 	{#if activeForm === 'primary'}
 		<form
-			class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
+			class="grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
 			onsubmit={submitPrimary}
 		>
 			{#if hasPriceUpdateFlow}
 				<div
-					class="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/35 p-1.5"
+					class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/35 p-1.5"
 				>
 					<div
-						class="flex min-w-0 flex-1 items-center gap-1.5"
+						class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
 						role="tablist"
 						aria-label={t('account.collection.stepsLabel')}
 					>
@@ -1533,6 +1533,7 @@
 						type="button"
 						variant="ghost"
 						size="xs"
+						class="shrink-0"
 						disabled={submitting}
 						onclick={() => (activeForm = null)}
 					>
@@ -1555,10 +1556,10 @@
 			{/if}
 
 			{#if hasPriceUpdateFlow && collectionStep === 1}
-				<div class="grid gap-3">
+				<div class="grid min-w-0 grid-cols-1 gap-3">
 					{#if canWaive}
 						<label
-							class="grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-md border border-primary/35 bg-primary/[0.07] p-2.5"
+							class="grid min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-md border border-primary/35 bg-primary/[0.07] p-2.5"
 						>
 							<input
 								type="checkbox"
@@ -1566,8 +1567,10 @@
 								bind:checked={applyPriceUpdates}
 								disabled={submitting}
 							/>
-							<span class="grid gap-0.5">
-								<span class="flex flex-wrap items-center gap-1.5 text-sm font-semibold leading-tight">
+							<span class="grid min-w-0 grid-cols-1 gap-0.5">
+								<span
+									class="flex min-w-0 flex-wrap items-center gap-1.5 text-sm font-semibold leading-tight"
+								>
 									{t('account.priceUpdate.applyToggle')}
 									<Badge
 										variant="outline"
@@ -1576,31 +1579,35 @@
 										{t('enums.role.owner')}
 									</Badge>
 								</span>
-								<span class="text-xs text-muted-foreground">{applyToggleSummary}</span>
+								<span class="break-words text-xs text-muted-foreground">
+									{applyToggleSummary}
+								</span>
 							</span>
 						</label>
 					{:else}
 						<div
-							class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-md border border-border bg-muted/40 p-2.5"
+							class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-md border border-border bg-muted/40 p-2.5"
 						>
 							<input type="checkbox" class="mt-0.5 size-4 accent-primary" checked disabled />
-							<span class="grid gap-0.5">
-								<span class="text-sm font-semibold leading-tight">
+							<span class="grid min-w-0 grid-cols-1 gap-0.5">
+								<span class="break-words text-sm font-semibold leading-tight">
 									{t('account.priceUpdate.applyToggle')}
 								</span>
-								<span class="text-xs text-muted-foreground">{applyToggleSummary}</span>
+								<span class="break-words text-xs text-muted-foreground">
+									{applyToggleSummary}
+								</span>
 							</span>
 						</div>
 					{/if}
 
-					<div class="grid gap-2.5">
+					<div class="grid min-w-0 grid-cols-1 gap-2.5">
 						{#each pendingSales as sale (sale.sale_id)}
 							{@const percent = formatUnpaidPercent(sale.unpaid_ratio)}
 							{@const updatedDue = applyPriceUpdates
 								? sale.updated_outstanding
 								: sale.base_outstanding}
-							<article class="overflow-hidden rounded-md border border-border bg-background/60">
-								<div class="flex items-start justify-between gap-3 p-2.5">
+							<article class="min-w-0 overflow-hidden rounded-md border border-border bg-background/60">
+								<div class="flex min-w-0 items-start justify-between gap-3 p-2.5">
 									<div class="min-w-0">
 										<div class="flex flex-wrap items-center gap-1.5">
 											<span class="font-mono text-xs font-semibold tabular-nums">
@@ -1639,7 +1646,7 @@
 									{#each sale.items as item (item.sale_item_id)}
 										{@const qty = `${Number(item.net_quantity)}${item.unit_code ? ` ${item.unit_code}` : ''}`}
 										<li class="flex items-baseline justify-between gap-3 py-1.5 text-xs">
-											<span class="grid min-w-0 gap-0.5">
+											<span class="grid min-w-0 grid-cols-1 gap-0.5">
 												<span class="break-words font-medium">{item.product_name}</span>
 												<span class="text-[11px] text-muted-foreground tabular-nums">
 													{#if percent === '100'}
@@ -1707,6 +1714,7 @@
 								type="button"
 								variant="ghost"
 								size="sm"
+								class="h-auto max-w-full whitespace-normal"
 								disabled={submitting || !applyPriceUpdates}
 								onclick={emitDebitNotesOnly}
 							>
@@ -1720,8 +1728,8 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="grid gap-3 sm:grid-cols-2">
-					<div class="grid gap-1.5">
+				<div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+					<div class="grid min-w-0 grid-cols-1 gap-1.5">
 						<Label for={adapter.primary.methodId}>
 							{hasPriceUpdateFlow
 								? t('account.collection.paymentMethodWallet')
@@ -1754,7 +1762,7 @@
 						{/if}
 					</div>
 
-					<div class="grid gap-1.5">
+					<div class="grid min-w-0 grid-cols-1 gap-1.5">
 						<div class="flex items-center justify-between gap-2">
 							<Label for={adapter.primary.amountId}>{t('account.amount')}</Label>
 							{#if hasPriceUpdateFlow}
@@ -1783,8 +1791,8 @@
 					</div>
 				</div>
 
-				<div class="grid gap-3 sm:grid-cols-2">
-					<div class="grid gap-1.5">
+				<div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+					<div class="grid min-w-0 grid-cols-1 gap-1.5">
 						<Label for={adapter.primary.referenceId}>{t('account.referenceNumber')}</Label>
 						<Input
 							id={adapter.primary.referenceId}
@@ -1792,11 +1800,12 @@
 							placeholder={t('account.referencePlaceholder')}
 							bind:value={referenceNumber}
 							maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
+							class="w-full min-w-0"
 							disabled={submitting}
 						/>
 					</div>
 
-					<div class="grid gap-1.5">
+					<div class="grid min-w-0 grid-cols-1 gap-1.5">
 						<Label for={adapter.primary.noteId}>{t('common.note')}</Label>
 						<Input
 							id={adapter.primary.noteId}
@@ -1804,13 +1813,14 @@
 							placeholder={t(adapter.primary.notePlaceholder)}
 							bind:value={note}
 							maxlength={240}
+							class="w-full min-w-0"
 							disabled={submitting}
 						/>
 					</div>
 				</div>
 
 				{#if account && effectiveOpenDocs.length > 0}
-					<div class="grid gap-2">
+					<div class="grid min-w-0 grid-cols-1 gap-2">
 						<div class="flex items-center justify-between gap-2">
 							<span class="text-xs font-medium text-muted-foreground">
 								{hasPriceUpdateFlow
@@ -1839,7 +1849,7 @@
 							</div>
 						</div>
 
-						<div class="grid gap-2 rounded-md border border-border bg-background/40 p-2.5">
+						<div class="grid min-w-0 grid-cols-1 gap-2 rounded-md border border-border bg-background/40 p-2.5">
 							{#each effectiveOpenDocs as doc (doc.id)}
 								{@const openDocNumber = formatDocNumber(adapter.chargeDocKind, doc.docNumber)}
 								<div class="flex items-center justify-between gap-3 text-xs">
@@ -1965,7 +1975,7 @@
 		/>
 	{:else if activeForm === 'refund'}
 		<form
-			class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
+			class="grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
 			onsubmit={submitCreditRefund}
 		>
 			<div class="flex items-center justify-between gap-2">
@@ -2008,8 +2018,8 @@
 				{/if}
 			{/if}
 
-			<div class="grid gap-3 sm:grid-cols-2">
-				<div class="grid gap-1.5">
+			<div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+				<div class="grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for={adapter.refund.methodId}>{t('account.paymentMethod')}</Label>
 					{#if methods.length === 0}
 						<p class="text-xs text-destructive">
@@ -2038,7 +2048,7 @@
 					{/if}
 				</div>
 
-				<div class="grid gap-1.5">
+				<div class="grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for={adapter.refund.amountId}>{t('account.amount')}</Label>
 					<Input
 						id={adapter.refund.amountId}
@@ -2058,8 +2068,8 @@
 				</div>
 			</div>
 
-			<div class="grid gap-3 sm:grid-cols-2">
-				<div class="grid gap-1.5">
+			<div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+				<div class="grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for={adapter.refund.referenceId}>{t('account.referenceNumber')}</Label>
 					<Input
 						id={adapter.refund.referenceId}
@@ -2067,11 +2077,12 @@
 						placeholder={t('account.referencePlaceholder')}
 						bind:value={refundReferenceNumber}
 						maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
+						class="w-full min-w-0"
 						disabled={submitting}
 					/>
 				</div>
 
-				<div class="grid gap-1.5">
+				<div class="grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for={adapter.refund.noteId}>{t('common.note')}</Label>
 					<Input
 						id={adapter.refund.noteId}
@@ -2080,6 +2091,7 @@
 						bind:value={refundNote}
 						required
 						maxlength={240}
+						class="w-full min-w-0"
 						disabled={submitting}
 					/>
 				</div>
@@ -2106,7 +2118,7 @@
 </section>
 
 <!-- Unified balance ledger: charges (+ nested reversing documents), movements, refunds -->
-<section class="grid gap-3 px-4 pb-6" data-slot="balance-ledger">
+<section class="grid min-w-0 grid-cols-1 gap-3 px-4 pb-6" data-slot="balance-ledger">
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
 			{t('account.ledger')}
@@ -2130,7 +2142,7 @@
 			{t('account.empty')}
 		</div>
 	{:else if account}
-		<div class="grid gap-2">
+		<div class="grid min-w-0 grid-cols-1 gap-2">
 			{#each account.items as item (item.entry.id)}
 				{@const entryDocNumber = item.entry.docKind
 					? formatDocNumber(item.entry.docKind, item.entry.docNumber)
@@ -2144,7 +2156,7 @@
 							selectedDoc = item.entry.dialogTarget;
 						}}
 					>
-						<div class="min-w-0 grid gap-1">
+						<div class="min-w-0 grid grid-cols-1 gap-1">
 							{#if item.entry.isCharge && item.entry.refId}
 								<div class="flex flex-wrap items-center gap-1.5">
 									<span class="text-xs font-medium">
@@ -2264,7 +2276,7 @@
 					</button>
 
 					{#if item.nested.length > 0}
-						<div class="grid border-t border-border bg-background/30">
+						<div class="grid min-w-0 grid-cols-1 border-t border-border bg-background/30">
 							{#each item.nested as nested (nested.id)}
 								{@const nestedDocNumber = nested.docKind
 									? formatDocNumber(nested.docKind, nested.docNumber)

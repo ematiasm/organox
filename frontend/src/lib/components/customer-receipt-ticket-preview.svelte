@@ -190,10 +190,12 @@
 		<div class="grid gap-1">
 			<div class="flex justify-between gap-2 font-semibold">
 				<span>
-					{#if ticket.paid || !isZeroMoney(ticket.data.paymentAmount)}
+					{#if ticket.paid}
 						{t('account.receiptPreview.paidToday', {
 							docNumber: ticket.receiptDocNumber ?? t('common.none')
 						})}
+					{:else if !isZeroMoney(ticket.data.paymentAmount)}
+						{t('account.receiptPreview.plannedPayment')}
 					{:else}
 						{t('account.receiptPreview.noPaymentCollected')}
 					{/if}
@@ -203,7 +205,13 @@
 			<div class="flex justify-between gap-2 text-[10px] text-muted-foreground">
 				<span>{t('account.receiptPreview.method')}</span>
 				<span class="text-right">
-					{ticket.methodLabel ?? t('account.receiptPreview.noPaymentCollected')}
+					{#if ticket.methodLabel}
+						{ticket.methodLabel}
+					{:else if isZeroMoney(ticket.data.paymentAmount)}
+						{t('account.receiptPreview.noPaymentCollected')}
+					{:else}
+						{t('account.receiptPreview.methodPending')}
+					{/if}
 				</span>
 			</div>
 			{#if ticket.note}

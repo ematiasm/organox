@@ -278,8 +278,15 @@
 </script>
 
 <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
-	<SheetContent side="right" class="sm:max-w-xl lg:max-w-2xl">
-		<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+	<SheetContent
+		side="right"
+		class="flex w-full max-w-full min-w-0 flex-col overflow-hidden sm:max-w-[600px] min-[1180px]:overflow-visible"
+	>
+		<div class="flex h-full min-h-0 min-w-0 flex-col">
+			<div
+				class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 sm:px-6"
+				data-slot="drawer-body"
+			>
 			{#if creating || (customer && editing)}
 				<SheetHeader>
 					<SheetTitle>{creating ? t('customers.new') : t('customers.edit')}</SheetTitle>
@@ -379,8 +386,8 @@
 				</form>
 			{:else if customer}
 				<SheetHeader class="gap-3 border-b border-border pb-4">
-					<div class="flex items-center gap-2 pr-8">
-						<SheetTitle>{customer.name}</SheetTitle>
+					<div class="flex min-w-0 items-center gap-2 pr-8">
+						<SheetTitle class="min-w-0 break-words">{customer.name}</SheetTitle>
 						<Badge variant={customer.is_active ? 'outline' : 'secondary'}>
 							{t(activeLabelKey(customer.is_active))}
 						</Badge>
@@ -468,6 +475,25 @@
 					<SheetDescription>{t('customers.notFoundDescription')}</SheetDescription>
 				</SheetHeader>
 			{/if}
+			</div>
+			{#if previewTicket}
+				<div
+					class="shrink-0 border-t border-border bg-background px-4 py-2.5 min-[1180px]:hidden"
+					data-slot="receipt-preview-bar"
+				>
+					{#if !narrowPreviewOpen}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="w-full"
+							onclick={() => (narrowPreviewOpen = true)}
+						>
+							{t('account.receiptPreview.title')}
+						</Button>
+					{/if}
+				</div>
+			{/if}
 		</div>
 		{#if previewTicket}
 			<div class="absolute top-4 right-full z-10 mr-4 hidden w-[360px] min-[1180px]:block">
@@ -477,16 +503,9 @@
 					{businessMeta}
 				/>
 			</div>
-			<div class="absolute right-4 bottom-4 z-10 min-[1180px]:hidden">
-				{#if !narrowPreviewOpen}
-					<Button type="button" variant="outline" size="sm" onclick={() => (narrowPreviewOpen = true)}>
-						{t('account.receiptPreview.title')}
-					</Button>
-				{/if}
-			</div>
 			{#if narrowPreviewOpen}
 				<div
-					class="absolute inset-x-2 bottom-16 z-20 max-h-[72vh] overflow-y-auto rounded-lg border border-border bg-popover p-3 shadow-lg min-[1180px]:hidden"
+					class="absolute inset-x-2 bottom-16 z-20 max-h-[70vh] overflow-y-auto rounded-lg border border-border bg-popover p-3 shadow-lg min-[1180px]:hidden"
 				>
 					<CustomerReceiptTicketPreview
 						ticket={previewTicket}
