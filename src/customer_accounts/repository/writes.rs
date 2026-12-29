@@ -229,18 +229,26 @@ struct OpenChargeLine {
     outstanding: Decimal,
 }
 
+#[derive(sqlx::FromRow)]
+struct OpenChargeLineRow {
+    sale_id: Uuid,
+    charge_line_id: Uuid,
+    outstanding: Decimal,
+}
+
 async fn open_charge_lines(
     conn: &mut PgConnection,
     account_id: Uuid,
 ) -> Result<Vec<OpenChargeLine>, RepoError> {
-    let rows = sqlx::query!(
+    let rows: Vec<OpenChargeLineRow> = sqlx::query_as(
         r#"
         SELECT jl.id AS charge_line_id,
-               je.sale_id AS "sale_id!: Uuid",
-               (jl.debit - COALESCE(a.used, 0))::numeric(14, 2) AS "outstanding!: Decimal"
+               s.id AS sale_id,
+               (jl.debit - COALESCE(a.used, 0))::numeric(14, 2) AS outstanding
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
-        JOIN sales s ON s.id = je.sale_id
+        LEFT JOIN debit_notes dn ON dn.id = je.debit_note_id
+        JOIN sales s ON s.id = COALESCE(je.sale_id, dn.sale_id)
         LEFT JOIN LATERAL (
             SELECT SUM(la.amount) AS used
             FROM ledger_allocations la
@@ -254,16 +262,20 @@ async fn open_charge_lines(
         ) a ON TRUE
         WHERE jl.account_id = $1
           AND jl.line_kind = 'charge'
+          AND (
+              (je.entry_type = 'sale_completion' AND je.sale_id = s.id)
+              OR (je.entry_type = 'debit_note' AND dn.sale_id = s.id)
+          )
           AND NOT EXISTS (
               SELECT 1
               FROM journal_entries rev
               WHERE rev.reverses_entry_id = je.id
           )
           AND jl.debit - COALESCE(a.used, 0) > 0
-        ORDER BY s.completed_at ASC, je.sale_id ASC
+        ORDER BY s.completed_at ASC, s.id ASC, je.seq ASC, jl.line_no ASC
         "#,
-        account_id
     )
+    .bind(account_id)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -290,6 +302,23 @@ pub async fn record_receipt(
     ensure_distinct_ids(receipt.allocations)
         .map_err(|sale_id| RepoError::DuplicateAllocation { sale_id })?;
 
+    let open_charges = open_charge_lines(tx, lock.account_id()).await?;
+    let mut sale_order: Vec<Uuid> = Vec::new();
+    let mut sale_lines: HashMap<Uuid, Vec<OpenChargeLine>> = HashMap::new();
+    for charge in open_charges {
+        if !sale_lines.contains_key(&charge.sale_id) {
+            sale_order.push(charge.sale_id);
+        }
+        sale_lines.entry(charge.sale_id).or_default().push(charge);
+    }
+    let total_by_sale: HashMap<Uuid, Decimal> = sale_lines
+        .iter()
+        .map(|(sale_id, lines)| {
+            let total = lines.iter().map(|line| line.outstanding).sum();
+            (*sale_id, total)
+        })
+        .collect();
+
     let mut explicit_sum = Decimal::ZERO;
     for &(sale_id, amount) in receipt.allocations {
         ensure_cents(amount)?;
@@ -313,16 +342,10 @@ pub async fn record_receipt(
             return Err(RepoError::SaleNotChargeable);
         }
 
-        let Some((_, charged, used)) =
-            ledger::charge_line_for_sale(&mut **tx, lock.account_id(), sale_id).await?
-        else {
-            return Err(RepoError::OutstandingExceeded {
-                requested: amount,
-                outstanding: Decimal::ZERO,
-            });
-        };
-
-        let outstanding = charged - used;
+        let outstanding = total_by_sale
+            .get(&sale_id)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
         if amount > outstanding {
             return Err(RepoError::OutstandingExceeded {
                 requested: amount,
@@ -343,15 +366,12 @@ pub async fn record_receipt(
         });
     }
 
-    let open_charges = open_charge_lines(tx, lock.account_id()).await?;
-    let charge_line_by_sale: HashMap<Uuid, Uuid> = open_charges
-        .iter()
-        .map(|c| (c.sale_id, c.charge_line_id))
-        .collect();
     let merged = crate::money::allocate_oldest_first(
         receipt.amount,
         receipt.allocations,
-        open_charges.iter().map(|c| (c.sale_id, c.outstanding)),
+        sale_order
+            .iter()
+            .map(|sale_id| (*sale_id, total_by_sale[sale_id])),
     );
 
     let cash_line = NewJournalLine::debit(
@@ -370,12 +390,33 @@ pub async fn record_receipt(
     let mut allocs: Vec<NewAllocation> = Vec::with_capacity(merged.len());
     let mut allocated_sale_ids: Vec<Uuid> = Vec::with_capacity(merged.len());
     for (sale_id, amount) in merged {
-        let charge_line_id = charge_line_by_sale[&sale_id];
-        allocs.push(NewAllocation {
-            source_line_id: payment_line_id,
-            target_line_id: charge_line_id,
-            amount,
-        });
+        let lines = sale_lines
+            .get(&sale_id)
+            .ok_or(RepoError::OutstandingExceeded {
+                requested: amount,
+                outstanding: Decimal::ZERO,
+            })?;
+        let mut remaining = amount;
+        for line in lines {
+            if remaining <= Decimal::ZERO {
+                break;
+            }
+            let take = remaining.min(line.outstanding);
+            if take > Decimal::ZERO {
+                allocs.push(NewAllocation {
+                    source_line_id: payment_line_id,
+                    target_line_id: line.charge_line_id,
+                    amount: take,
+                });
+                remaining -= take;
+            }
+        }
+        if remaining > Decimal::ZERO {
+            return Err(RepoError::OutstandingExceeded {
+                requested: remaining,
+                outstanding: Decimal::ZERO,
+            });
+        }
         allocated_sale_ids.push(sale_id);
     }
 

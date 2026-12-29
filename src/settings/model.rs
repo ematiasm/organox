@@ -119,6 +119,72 @@ impl FromStr for OrderSupplierFallback {
     }
 }
 
+/// When unpaid-sale price updates may be applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnpaidSalePriceUpdateTiming {
+    /// Apply price updates as soon as eligible.
+    Immediately,
+    /// Apply price updates only after the sale's due date has passed.
+    AfterDueDate,
+}
+
+impl UnpaidSalePriceUpdateTiming {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnpaidSalePriceUpdateTiming::Immediately => "immediately",
+            UnpaidSalePriceUpdateTiming::AfterDueDate => "after_due_date",
+        }
+    }
+}
+
+impl FromStr for UnpaidSalePriceUpdateTiming {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "immediately" => Ok(UnpaidSalePriceUpdateTiming::Immediately),
+            "after_due_date" => Ok(UnpaidSalePriceUpdateTiming::AfterDueDate),
+            other => Err(format!(
+                "invalid unpaid sale price update timing {other:?} (expected \"immediately\" or \"after_due_date\")"
+            )),
+        }
+    }
+}
+
+/// Direction allowed when updating prices on unpaid sales.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnpaidSalePriceUpdateDirection {
+    /// Only apply catalog price increases.
+    UpOnly,
+    /// Apply both increases and decreases.
+    Both,
+}
+
+impl UnpaidSalePriceUpdateDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnpaidSalePriceUpdateDirection::UpOnly => "up_only",
+            UnpaidSalePriceUpdateDirection::Both => "both",
+        }
+    }
+}
+
+impl FromStr for UnpaidSalePriceUpdateDirection {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "up_only" => Ok(UnpaidSalePriceUpdateDirection::UpOnly),
+            "both" => Ok(UnpaidSalePriceUpdateDirection::Both),
+            other => Err(format!(
+                "invalid unpaid sale price update direction {other:?} (expected \"up_only\" or \"both\")"
+            )),
+        }
+    }
+}
+
 /// Persisted general store settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
@@ -131,5 +197,17 @@ pub struct AppSettings {
     /// Supplier fallback mode for purchase-order generation. Defaults to
     /// `last_supplier`.
     pub order_supplier_fallback: OrderSupplierFallback,
+    /// Whether unpaid customer sale prices are updated automatically. Defaults
+    /// to `false`.
+    pub unpaid_sale_price_update_enabled: bool,
+    /// When unpaid-sale price updates may be applied. Defaults to
+    /// `immediately`.
+    pub unpaid_sale_price_update_timing: UnpaidSalePriceUpdateTiming,
+    /// Whether updates may decrease prices as well as increase them. Defaults
+    /// to `up_only`.
+    pub unpaid_sale_price_update_direction: UnpaidSalePriceUpdateDirection,
+    /// Whether an owner may waive pending price updates while collecting a
+    /// receipt. Defaults to `true`.
+    pub unpaid_sale_price_update_allow_waive: bool,
     pub updated_at: DateTime<Utc>,
 }

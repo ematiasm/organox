@@ -33,6 +33,8 @@ export const MOVEMENT_REASON_LABEL = {
 /** Ledger badges for the customer account statement entry kinds. */
 export const CUSTOMER_ENTRY_LABEL = {
 	sale_charge: 'enums.customerEntry.saleCharge',
+	debit_note: 'enums.customerEntry.debitNote',
+	price_credit: 'enums.customerEntry.priceCredit',
 	receipt: 'enums.customerEntry.receipt',
 	credit_note: 'enums.customerEntry.creditNote',
 	return_refund: 'enums.customerEntry.returnRefund',

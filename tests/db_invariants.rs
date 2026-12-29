@@ -8199,10 +8199,12 @@ async fn debit_note_reversal_restores_original_credit_note_price_and_cap(pool: P
     .expect("insert reversal lines");
     tx.commit().await.expect("commit reversal");
 
-    // After reversal, the original price 10.00 is authoritative again.
+    // After reversing the +20.00 debit note, 1 unit was already credited at the
+    // revalued 12.00 price, leaving 88.00 of effective value across 9 units, so
+    // the reconciled unit-price range is [9.77, 9.78].
     let wrong_note = try_insert_credit_note_header(&pool, sale, actor, dec!(0.00))
         .await
-        .expect("insert zero-total credit note header");
+        .expect("insert zero-total credit note header for rejected prices");
     let err = try_insert_credit_note_item(
         &pool,
         wrong_note,
@@ -8219,12 +8221,9 @@ async fn debit_note_reversal_restores_original_credit_note_price_and_cap(pool: P
         "unexpected error: {err}"
     );
 
-    let restored_note = try_insert_credit_note_header(&pool, sale, actor, dec!(10.00))
-        .await
-        .expect("insert restored-price credit note");
-    try_insert_credit_note_item(
+    let err = try_insert_credit_note_item(
         &pool,
-        restored_note,
+        wrong_note,
         sale,
         sale_item,
         product,
@@ -8232,20 +8231,142 @@ async fn debit_note_reversal_restores_original_credit_note_price_and_cap(pool: P
         dec!(10.00),
     )
     .await
-    .expect("original price accepted after reversal");
+    .expect_err("original base price must be rejected while a prior revalued credit exists");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
 
-    // Cap returns to 100.00: existing notes total 22.00, so 79.00 overflows and
-    // 78.00 reaches the restored ceiling exactly.
-    let over = try_insert_credit_note_header(&pool, sale, actor, dec!(79.00))
+    let restored_note = try_insert_credit_note_header(&pool, sale, actor, dec!(9.78))
+        .await
+        .expect("insert reconciled-price credit note");
+    try_insert_credit_note_item(
+        &pool,
+        restored_note,
+        sale,
+        sale_item,
+        product,
+        dec!(1),
+        dec!(9.78),
+    )
+    .await
+    .expect("reconciled remaining-value price must be accepted after reversal");
+
+    // Existing notes now total 21.78 (12.00 + 9.78), so 78.23 overflows the
+    // 100.00 ceiling while 78.22 reaches it exactly.
+    let over = try_insert_credit_note_header(&pool, sale, actor, dec!(78.23))
         .await
         .expect_err("over-crediting restored total must be rejected");
     assert!(
         over.to_string().contains("exceeds sale"),
         "unexpected error: {over}"
     );
-    try_insert_credit_note_header(&pool, sale, actor, dec!(78.00))
+    try_insert_credit_note_header(&pool, sale, actor, dec!(78.22))
         .await
         .expect("credit notes up to the restored total must be accepted");
+
+    // With no prior revalued credit notes, reversing a debit note restores the
+    // exact original base price 10.00 under Case 1.
+    let (base_sale, base_sale_item) = seed_completed_sale_with_item(
+        &pool,
+        actor,
+        customer,
+        product,
+        dec!(4),
+        dec!(10.00),
+        dec!(40.00),
+    )
+    .await;
+    let base_prior = try_insert_credit_note_header(&pool, base_sale, actor, dec!(10.00))
+        .await
+        .expect("insert base-price credit note before debit note");
+    try_insert_credit_note_item(
+        &pool,
+        base_prior,
+        base_sale,
+        base_sale_item,
+        product,
+        dec!(1),
+        dec!(10.00),
+    )
+    .await
+    .expect("base price accepted before debit note");
+
+    let (base_debit_note, _) = seed_debit_note_with_item(
+        &pool,
+        actor,
+        base_sale,
+        base_sale_item,
+        product,
+        customer,
+        dec!(10.00),
+    )
+    .await;
+    let (base_debit_entry, _) =
+        seed_debit_note_entry(&pool, actor, base_debit_note, ar_account, dec!(10.00), true).await;
+
+    let mut tx = pool.begin().await.expect("begin base reversal tx");
+    let base_reversal_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, entry_type, reverses_entry_id, created_by)
+         VALUES ($1, 'reversal', $2, $3)",
+    )
+    .bind(base_reversal_id)
+    .bind(base_debit_entry)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await
+    .expect("insert base reversal header");
+    sqlx::query(
+        "INSERT INTO journal_lines
+            (id, entry_id, line_no, account_id, line_kind, debit, credit)
+         VALUES
+           ($1, $3, 1, $4, 'reversal_leg', 0.00, 10.00),
+           ($2, $3, 2, $5, 'reversal_leg', 10.00, 0.00)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(base_reversal_id)
+    .bind(ar_account)
+    .bind(Uuid::parse_str(SALES_REVENUE_ACCOUNT).unwrap())
+    .execute(&mut *tx)
+    .await
+    .expect("insert base reversal lines");
+    tx.commit().await.expect("commit base reversal");
+
+    let base_wrong = try_insert_credit_note_header(&pool, base_sale, actor, dec!(0.00))
+        .await
+        .expect("insert zero-total credit note header for rejected base price");
+    let err = try_insert_credit_note_item(
+        &pool,
+        base_wrong,
+        base_sale,
+        base_sale_item,
+        product,
+        dec!(1),
+        dec!(12.00),
+    )
+    .await
+    .expect_err("non-base price must be rejected after base debit-note reversal");
+    assert!(
+        err.to_string().contains("does not match sale item"),
+        "unexpected error: {err}"
+    );
+
+    let base_restored = try_insert_credit_note_header(&pool, base_sale, actor, dec!(10.00))
+        .await
+        .expect("insert base-price restored credit note");
+    try_insert_credit_note_item(
+        &pool,
+        base_restored,
+        base_sale,
+        base_sale_item,
+        product,
+        dec!(1),
+        dec!(10.00),
+    )
+    .await
+    .expect("exact original base price must be accepted after base debit-note reversal");
 }
 
 #[rustfmt::skip]

@@ -93,6 +93,33 @@ export type CollectReceiptRequest = components['schemas']['CollectReceiptRequest
 export type ReceiptAllocationRequest = components['schemas']['ReceiptAllocationRequest'];
 export type Receipt = components['schemas']['ReceiptResponse'];
 export type ReceiptLog = components['schemas']['ReceiptLogResponse'];
+export type EmittedDebitNote = components['schemas']['EmittedDebitNoteResponse'];
+export type DebitNote = components['schemas']['DebitNoteResponse'];
+export type DebitNoteItem = components['schemas']['DebitNoteItemResponse'];
+export type DebitNoteTriggerSource = components['schemas']['DebitNoteTriggerSource'];
+export type EmitCustomerDebitNotesRequest =
+	components['schemas']['EmitCustomerDebitNotesRequest'];
+export type EmitCustomerDebitNotesResponse =
+	components['schemas']['EmitCustomerDebitNotesResponse'];
+export type ReverseDebitNoteRequest = components['schemas']['ReverseDebitNoteRequest'];
+export type CustomerPriceUpdatePreview =
+	components['schemas']['CustomerPriceUpdatePreviewResponse'];
+export type BatchPriceUpdatePreview =
+	components['schemas']['BatchPriceUpdatePreviewResponse'];
+export type BatchCustomerPriceUpdatePreview =
+	components['schemas']['BatchCustomerPriceUpdatePreviewResponse'];
+export type SalePriceUpdatePreview = components['schemas']['SalePriceUpdatePreviewResponse'];
+export type SalePriceUpdateItem = components['schemas']['SalePriceUpdateItemResponse'];
+export type ApplyBatchPriceUpdatesRequest =
+	components['schemas']['ApplyBatchPriceUpdatesRequest'];
+export type ApplyBatchPriceUpdatesResponse =
+	components['schemas']['ApplyBatchPriceUpdatesResponse'];
+export type PendingPriceUpdate = components['schemas']['PendingPriceUpdateResponse'];
+export type PendingPriceUpdateItem = components['schemas']['PendingPriceUpdateItemResponse'];
+export type UnpaidSalePriceUpdateDirection =
+	components['schemas']['UnpaidSalePriceUpdateDirection'];
+export type UnpaidSalePriceUpdateTiming =
+	components['schemas']['UnpaidSalePriceUpdateTiming'];
 export type RefundCreditRequest = components['schemas']['RefundCreditRequest'];
 export type CreditRefund = components['schemas']['CreditRefundResponse'];
 export type Receivables = components['schemas']['ReceivablesResponse'];
@@ -989,6 +1016,58 @@ export const api = {
 			method: 'POST',
 			body
 		}),
+
+	getCustomerPriceUpdatePreview: (customerId: string) =>
+		request<CustomerPriceUpdatePreview>(
+			`/api/v1/customers/${encodeURIComponent(customerId)}/price-updates/preview`
+		),
+
+	emitCustomerDebitNotes: (
+		customerId: string,
+		body: EmitCustomerDebitNotesRequest,
+		idempotencyKey?: string
+	) => {
+		const payload: EmitCustomerDebitNotesRequest =
+			idempotencyKey !== undefined ? { ...body, idempotency_key: idempotencyKey } : body;
+		return request<EmitCustomerDebitNotesResponse>(
+			`/api/v1/customers/${encodeURIComponent(customerId)}/debit-notes`,
+			{ method: 'POST', body: payload }
+		);
+	},
+
+	getCustomerDebitNote: (customerId: string, debitNoteId: string) =>
+		request<DebitNote>(
+			`/api/v1/customers/${encodeURIComponent(customerId)}/debit-notes/${encodeURIComponent(debitNoteId)}`
+		),
+
+	reverseCustomerDebitNote: (
+		customerId: string,
+		debitNoteId: string,
+		body: ReverseDebitNoteRequest,
+		idempotencyKey?: string
+	) => {
+		const payload: ReverseDebitNoteRequest =
+			idempotencyKey !== undefined ? { ...body, idempotency_key: idempotencyKey } : body;
+		return request<DebitNote>(
+			`/api/v1/customers/${encodeURIComponent(customerId)}/debit-notes/${encodeURIComponent(debitNoteId)}/reverse`,
+			{ method: 'POST', body: payload }
+		);
+	},
+
+	getBatchPriceUpdatePreview: () =>
+		request<BatchPriceUpdatePreview>('/api/v1/accounts/receivables/price-updates/preview'),
+
+	applyBatchPriceUpdates: (
+		body: ApplyBatchPriceUpdatesRequest,
+		idempotencyKey?: string
+	) => {
+		const payload: ApplyBatchPriceUpdatesRequest =
+			idempotencyKey !== undefined ? { ...body, idempotency_key: idempotencyKey } : body;
+		return request<ApplyBatchPriceUpdatesResponse>(
+			'/api/v1/accounts/receivables/price-updates/apply',
+			{ method: 'POST', body: payload }
+		);
+	},
 
 	refundCustomerCredit: (customerId: string, body: RefundCreditRequest) =>
 		request<CreditRefund>(`/api/v1/customers/${encodeURIComponent(customerId)}/credit-refunds`, {

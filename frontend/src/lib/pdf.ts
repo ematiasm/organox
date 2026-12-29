@@ -160,6 +160,11 @@ export function customerReceiptPdfPath(customerId: string, receiptId: string): s
 	return `/api/v1/customers/${encodeURIComponent(customerId)}/receipts/${encodeURIComponent(receiptId)}/pdf`;
 }
 
+/** Build the A4/ticket80 PDF API path for a customer debit note. */
+export function customerDebitNotePdfPath(customerId: string, debitNoteId: string): string {
+	return `/api/v1/customers/${encodeURIComponent(customerId)}/debit-notes/${encodeURIComponent(debitNoteId)}/pdf`;
+}
+
 /** Build the A4 PDF API path for a supplier payment. */
 export function supplierPaymentPdfPath(supplierId: string, paymentId: string): string {
 	return `/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments/${encodeURIComponent(paymentId)}/pdf`;

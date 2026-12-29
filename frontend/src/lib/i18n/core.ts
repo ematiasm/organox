@@ -228,6 +228,7 @@ export type DocNumberKind =
 	| 'sale'
 	| 'purchase'
 	| 'credit_note'
+	| 'debit_note'
 	| 'purchase_return'
 	| 'payment'
 	| 'expense'
@@ -239,6 +240,7 @@ export const DOC_NUMBER_PREFIX = {
 		sale: 'S-',
 		purchase: 'P-',
 		credit_note: 'CN-',
+		debit_note: 'DN-',
 		purchase_return: 'PR-',
 		payment: 'PAY-',
 		expense: 'EXP-',
@@ -248,6 +250,7 @@ export const DOC_NUMBER_PREFIX = {
 		sale: 'V-',
 		purchase: 'C-',
 		credit_note: 'NC-',
+		debit_note: 'ND-',
 		purchase_return: 'DP-',
 		payment: 'PAG-',
 		expense: 'EXP-',

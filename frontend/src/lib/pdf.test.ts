@@ -5,6 +5,7 @@ import { ApiError } from './api/client.ts';
 import {
 	buildPdfUrl,
 	commercialPdfPath,
+	customerDebitNotePdfPath,
 	customerReceiptPdfPath,
 	downloadPdf,
 	expensePdfPath,
@@ -122,6 +123,28 @@ describe('Phase 3 Treasury and Expenses PDF paths', () => {
 		assert.equal(
 			customerReceiptPdfPath('a/b?c', 'r/1?x'),
 			'/api/v1/customers/a%2Fb%3Fc/receipts/r%2F1%3Fx/pdf'
+		);
+	});
+
+	it('builds encoded customer debit note paths with format and language options', () => {
+		assert.equal(
+			customerDebitNotePdfPath('cust-1', 'dn-1'),
+			'/api/v1/customers/cust-1/debit-notes/dn-1/pdf'
+		);
+		assert.equal(
+			customerDebitNotePdfPath('a/b?c', 'd/1?x'),
+			'/api/v1/customers/a%2Fb%3Fc/debit-notes/d%2F1%3Fx/pdf'
+		);
+		assert.equal(
+			buildPdfUrl(customerDebitNotePdfPath('cust-1', 'dn-1'), {
+				format: 'ticket80',
+				lang: 'es'
+			}),
+			'/api/v1/customers/cust-1/debit-notes/dn-1/pdf?format=ticket80&lang=es'
+		);
+		assert.equal(
+			buildPdfUrl(customerDebitNotePdfPath('cust-1', 'dn-1'), { format: 'a4', lang: 'en' }),
+			'/api/v1/customers/cust-1/debit-notes/dn-1/pdf?format=a4&lang=en'
 		);
 	});
 

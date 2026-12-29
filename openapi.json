@@ -135,6 +135,128 @@
         }
       }
     },
+    "/api/v1/accounts/receivables/price-updates/apply": {
+      "post": {
+        "tags": [
+          "debit_notes"
+        ],
+        "summary": "Apply manual price updates in a batch across customers (owner-only).",
+        "operationId": "debit_notes_apply_batch_price_updates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyBatchPriceUpdatesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Existing debit notes returned for a repeated idempotency key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyBatchPriceUpdatesResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Batch debit notes emitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyBatchPriceUpdatesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can apply batch price updates",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Price updates disabled, no eligible sales, busy customer account, or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid note, idempotency key, or selected customer/sale",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/receivables/price-updates/preview": {
+      "get": {
+        "tags": [
+          "debit_notes"
+        ],
+        "summary": "Global batch preview of unpaid-sale price updates (owner-only).",
+        "operationId": "debit_notes_get_batch_price_update_preview",
+        "responses": {
+          "200": {
+            "description": "Global batch preview across customers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchPriceUpdatePreviewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can preview batch price updates",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -1563,6 +1685,424 @@
         }
       }
     },
+    "/api/v1/customers/{id}/debit-notes": {
+      "post": {
+        "tags": [
+          "debit_notes"
+        ],
+        "summary": "Emit manual price-update debit notes for one customer (owner-only).",
+        "operationId": "debit_notes_emit_customer_debit_notes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmitCustomerDebitNotesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Existing debit notes returned for a repeated idempotency key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmitCustomerDebitNotesResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Debit notes emitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmitCustomerDebitNotesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can emit debit notes",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Price updates disabled, no eligible sales, busy customer account, or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid note, idempotency key, or selected sale",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/customers/{id}/debit-notes/{debit_note_id}": {
+      "get": {
+        "tags": [
+          "debit_notes"
+        ],
+        "summary": "One debit note with its lines and reversal state.",
+        "operationId": "debit_notes_get_debit_note",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "debit_note_id",
+            "in": "path",
+            "description": "Debit note ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Debit note detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebitNoteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer or debit note",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/customers/{id}/debit-notes/{debit_note_id}/pdf": {
+      "get": {
+        "tags": [
+          "debit_notes"
+        ],
+        "summary": "Render a debit note as an A4 document or an 80mm thermal ticket.",
+        "operationId": "debit_notes_get_debit_note_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "debit_note_id",
+            "in": "path",
+            "description": "Debit note ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Debit note PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer or debit note",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/customers/{id}/debit-notes/{debit_note_id}/reverse": {
+      "post": {
+        "tags": [
+          "debit_notes"
+        ],
+        "summary": "Reverse a debit note via an auditable contra-entry (owner-only).",
+        "operationId": "debit_notes_reverse_debit_note",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "debit_note_id",
+            "in": "path",
+            "description": "Debit note ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReverseDebitNoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Debit note reversed (or idempotent replay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebitNoteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only owners can reverse debit notes",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer or debit note",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already reversed, active credit notes block reversal, busy customer account, or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Blank/oversized reason or invalid idempotency key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/customers/{id}/price-updates/preview": {
+      "get": {
+        "tags": [
+          "debit_notes"
+        ],
+        "summary": "Live price-update preview for one customer's unpaid sales.",
+        "operationId": "debit_notes_get_customer_price_update_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live price-update preview for this customer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPriceUpdatePreviewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/customers/{id}/receipts": {
       "get": {
         "tags": [
@@ -1709,6 +2249,16 @@
               }
             }
           },
+          "403": {
+            "description": "A non-owner attempted to waive pending price updates",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Unknown customer, or an allocation names an unknown sale",
             "content": {
@@ -1720,7 +2270,7 @@
             }
           },
           "409": {
-            "description": "Busy customer account, or a reused idempotency key (different payload or another entry kind)",
+            "description": "Busy customer account, a reused idempotency key, a disallowed waiver, or an expected price-adjustment total mismatch",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9041,7 +9591,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Read general store settings (business timezone, default locale, hour\nformat, the out-of-stock sales policy and the purchase-order supplier\nfallback).",
+        "summary": "Read general store settings (business timezone, default locale, hour\nformat, the out-of-stock sales policy, the purchase-order supplier fallback\nand the unpaid-sale price-update configuration).",
         "description": "Available to any authenticated user so the client can format timestamps and\ncompute the store's local calendar day.",
         "operationId": "get_settings",
         "responses": {
@@ -9115,7 +9665,7 @@
             }
           },
           "422": {
-            "description": "Invalid timezone, locale, hour format or order supplier fallback",
+            "description": "Invalid timezone, locale, hour format, order supplier fallback or unpaid sale price update setting",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10818,13 +11368,29 @@
             ],
             "format": "uuid"
           },
+          "debit_note_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the debit note."
+          },
+          "debit_note_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Debit note whose ledger entry produced this line, when applicable."
+          },
           "doc_number": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "Sequential document number of the originating sale (`sale_charge`),\ncredit note (`credit_note`, `return_refund`), operational payment\n(`receipt`, `credit_refund`), or reversed document (`reversal`); `null`\nfor legacy baseline entries lacking a `payments` header."
+            "description": "Sequential document number of the originating sale (`sale_charge`,\n`debit_note`, `price_credit`), credit note (`credit_note`,\n`return_refund`), operational payment (`receipt`, `credit_refund`),\nor reversed document (`reversal`); `null` for legacy baseline entries."
           },
           "id": {
             "type": "string",
@@ -10873,6 +11439,29 @@
             ],
             "description": "Optional external payment reference recorded on the paired tender."
           },
+          "reversal_entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Journal entry id of the contra-entry reversal, when this entry was\nreversed by one."
+          },
+          "reversal_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reason recorded on the contra-entry reversal."
+          },
+          "reversed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Timestamp when the contra-entry reversal was posted."
+          },
           "reverses_entry_id": {
             "type": [
               "string",
@@ -10885,6 +11474,14 @@
             "type": "string",
             "description": "Customer's running balance immediately after this entry.",
             "example": "150.00"
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential document number of the originating sale, when applicable."
           },
           "sale_id": {
             "type": [
@@ -11031,6 +11628,156 @@
           "h12",
           "h23"
         ]
+      },
+      "ApplyBatchPriceUpdatesRequest": {
+        "type": "object",
+        "properties": {
+          "customer_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Optional subset of customers to update."
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "sale_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Optional subset of sales to update."
+          }
+        }
+      },
+      "ApplyBatchPriceUpdatesResponse": {
+        "type": "object",
+        "required": [
+          "customer_count",
+          "sale_count",
+          "total_delta",
+          "debit_notes"
+        ],
+        "properties": {
+          "customer_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "debit_notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DebitNoteResponse"
+            }
+          },
+          "sale_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_delta": {
+            "type": "string"
+          }
+        }
+      },
+      "BatchCustomerPriceUpdatePreviewResponse": {
+        "type": "object",
+        "required": [
+          "customer_id",
+          "customer_name",
+          "open_outstanding_total",
+          "total_delta",
+          "sales"
+        ],
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "customer_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "open_outstanding_total": {
+            "type": "string"
+          },
+          "sales": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SalePriceUpdatePreviewResponse"
+            }
+          },
+          "total_delta": {
+            "type": "string"
+          }
+        }
+      },
+      "BatchPriceUpdatePreviewResponse": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "timing",
+          "direction",
+          "allow_waive",
+          "customer_count",
+          "sale_count",
+          "total_delta",
+          "customers"
+        ],
+        "properties": {
+          "allow_waive": {
+            "type": "boolean"
+          },
+          "customer_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchCustomerPriceUpdatePreviewResponse"
+            }
+          },
+          "direction": {
+            "$ref": "#/components/schemas/UnpaidSalePriceUpdateDirection"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sale_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timing": {
+            "$ref": "#/components/schemas/UnpaidSalePriceUpdateTiming"
+          },
+          "total_delta": {
+            "type": "string"
+          }
+        }
       },
       "BulkPricingItemRequest": {
         "type": "object",
@@ -11401,6 +12148,21 @@
           "amount": {
             "type": "string",
             "example": "150.00"
+          },
+          "apply_price_updates": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether pending unpaid-sale price updates are applied atomically with\nthis receipt. Defaults to `true`; an owner may waive them with `false`."
+          },
+          "expected_price_adjustment_total": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional concurrency guard: the exact sum of the debit notes emitted by\nthis receipt. A mismatch rolls the whole collection back.",
+            "example": "40.00"
           },
           "idempotency_key": {
             "type": [
@@ -12689,6 +13451,8 @@
         "description": "Why a customer's AR sub-ledger moved.",
         "enum": [
           "sale_charge",
+          "debit_note",
+          "price_credit",
           "receipt",
           "credit_note",
           "return_refund",
@@ -12706,7 +13470,9 @@
           "outstanding_total",
           "entries",
           "entries_total",
-          "outstanding_sales"
+          "outstanding_sales",
+          "pending_price_update_total",
+          "pending_price_updates"
         ],
         "properties": {
           "available_credit": {
@@ -12746,6 +13512,18 @@
             "type": "string",
             "description": "Sum of what every open sale still owes.",
             "example": "100.00"
+          },
+          "pending_price_update_total": {
+            "type": "string",
+            "description": "Sum of live pending price-update deltas (`\"0.00\"` when disabled or none).",
+            "example": "40.00"
+          },
+          "pending_price_updates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingPriceUpdateResponse"
+            },
+            "description": "Live per-sale pending price-update previews."
           }
         }
       },
@@ -12790,6 +13568,67 @@
             "type": "integer",
             "format": "int64",
             "description": "How many customers the filters match in total, ignoring the page. A client\nneeds this to tell a full page from the last one."
+          }
+        }
+      },
+      "CustomerPriceUpdatePreviewResponse": {
+        "type": "object",
+        "required": [
+          "customer_id",
+          "customer_name",
+          "enabled",
+          "timing",
+          "direction",
+          "allow_waive",
+          "open_outstanding_total",
+          "baseline_basket_total",
+          "new_basket_total",
+          "total_delta",
+          "sales"
+        ],
+        "properties": {
+          "allow_waive": {
+            "type": "boolean"
+          },
+          "baseline_basket_total": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "customer_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "$ref": "#/components/schemas/UnpaidSalePriceUpdateDirection"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "new_basket_total": {
+            "type": "string"
+          },
+          "open_outstanding_total": {
+            "type": "string"
+          },
+          "sales": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SalePriceUpdatePreviewResponse"
+            }
+          },
+          "timing": {
+            "$ref": "#/components/schemas/UnpaidSalePriceUpdateTiming"
+          },
+          "total_delta": {
+            "type": "string"
           }
         }
       },
@@ -12870,6 +13709,178 @@
           }
         }
       },
+      "DebitNoteItemResponse": {
+        "type": "object",
+        "required": [
+          "sale_item_id",
+          "product_id",
+          "product_name",
+          "unit_code",
+          "net_quantity",
+          "previous_unit_price",
+          "new_unit_price",
+          "delta_amount"
+        ],
+        "properties": {
+          "delta_amount": {
+            "type": "string"
+          },
+          "net_quantity": {
+            "type": "string"
+          },
+          "new_unit_price": {
+            "type": "string"
+          },
+          "previous_unit_price": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "sale_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_code": {
+            "type": "string"
+          }
+        }
+      },
+      "DebitNoteResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "sale_id",
+          "customer_id",
+          "customer_name",
+          "total",
+          "unpaid_ratio",
+          "baseline_basket_total",
+          "new_basket_total",
+          "trigger_source",
+          "items",
+          "is_reversed",
+          "created_at"
+        ],
+        "properties": {
+          "baseline_basket_total": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "customer_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_reversed": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DebitNoteItemResponse"
+            }
+          },
+          "new_basket_total": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reversal_entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reversal_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reversed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sale_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "total": {
+            "type": "string"
+          },
+          "trigger_source": {
+            "$ref": "#/components/schemas/DebitNoteTriggerSource"
+          },
+          "unpaid_ratio": {
+            "type": "string"
+          }
+        }
+      },
+      "DebitNoteTriggerSource": {
+        "type": "string",
+        "description": "Where the price update was triggered from.",
+        "enum": [
+          "receipt",
+          "manual_customer",
+          "manual_batch"
+        ]
+      },
       "DraftResponse": {
         "type": "object",
         "required": [
@@ -12884,6 +13895,94 @@
           "reused": {
             "type": "boolean",
             "description": "`true` if the existing open draft was reused."
+          }
+        }
+      },
+      "EmitCustomerDebitNotesRequest": {
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "sale_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Optional subset of the customer's eligible sales. Omit to update every\nsale with a pending price change."
+          }
+        }
+      },
+      "EmitCustomerDebitNotesResponse": {
+        "type": "object",
+        "required": [
+          "customer_id",
+          "total_delta",
+          "debit_notes"
+        ],
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "debit_notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DebitNoteResponse"
+            }
+          },
+          "total_delta": {
+            "type": "string"
+          }
+        }
+      },
+      "EmittedDebitNoteResponse": {
+        "type": "object",
+        "description": "One debit note emitted atomically by a receipt.",
+        "required": [
+          "id",
+          "doc_number",
+          "sale_id",
+          "total"
+        ],
+        "properties": {
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sale_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "total": {
+            "type": "string",
+            "example": "40.00"
           }
         }
       },
@@ -13613,6 +14712,7 @@
           "receipt",
           "payment",
           "credit_note",
+          "debit_note",
           "purchase_return",
           "credit_refund",
           "expense",
@@ -13628,6 +14728,7 @@
           "payment",
           "return_credit",
           "return_refund",
+          "price_credit",
           "credit_refund",
           "cash_leg",
           "revenue_leg",
@@ -15886,6 +16987,115 @@
           "ticket80"
         ]
       },
+      "PendingPriceUpdateItemResponse": {
+        "type": "object",
+        "description": "One product line in a pending unpaid-sale price-update preview.",
+        "required": [
+          "sale_item_id",
+          "product_id",
+          "product_name",
+          "unit_code",
+          "net_quantity",
+          "previous_unit_price",
+          "new_unit_price",
+          "delta_amount"
+        ],
+        "properties": {
+          "delta_amount": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "net_quantity": {
+            "type": "string",
+            "example": "2"
+          },
+          "new_unit_price": {
+            "type": "string",
+            "example": "120.00"
+          },
+          "previous_unit_price": {
+            "type": "string",
+            "example": "100.00"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "sale_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_code": {
+            "type": "string"
+          }
+        }
+      },
+      "PendingPriceUpdateResponse": {
+        "type": "object",
+        "description": "Live price-update preview for one open sale.",
+        "required": [
+          "sale_id",
+          "open_outstanding",
+          "unpaid_ratio",
+          "baseline_basket_total",
+          "new_basket_total",
+          "delta_total",
+          "updated_outstanding",
+          "items"
+        ],
+        "properties": {
+          "baseline_basket_total": {
+            "type": "string",
+            "example": "200.00"
+          },
+          "delta_total": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingPriceUpdateItemResponse"
+            }
+          },
+          "new_basket_total": {
+            "type": "string",
+            "example": "240.00"
+          },
+          "open_outstanding": {
+            "type": "string",
+            "example": "200.00"
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sale_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "unpaid_ratio": {
+            "type": "string",
+            "example": "1.000000"
+          },
+          "updated_outstanding": {
+            "type": "string",
+            "example": "240.00"
+          }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "RFC 7807 error body. Same shape for every status code.",
@@ -17367,6 +18577,22 @@
             "type": "string",
             "format": "date-time"
           },
+          "debit_note_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of that debit note."
+          },
+          "debit_note_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Debit note whose charge line was allocated, when applicable."
+          },
           "sale_doc_number": {
             "type": [
               "integer",
@@ -17392,7 +18618,8 @@
           "allocated_total",
           "allocations",
           "is_reversed",
-          "created_at"
+          "created_at",
+          "price_adjustments"
         ],
         "properties": {
           "allocated_total": {
@@ -17459,6 +18686,13 @@
             ],
             "format": "uuid"
           },
+          "price_adjustments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptPriceAdjustmentResponse"
+            },
+            "description": "Frozen price-adjustment breakdown of every debit note allocated by this\nreceipt (detail endpoint; empty on list rows)."
+          },
           "receipt_id": {
             "type": "string",
             "format": "uuid"
@@ -17503,6 +18737,95 @@
           }
         }
       },
+      "ReceiptPriceAdjustmentItemResponse": {
+        "type": "object",
+        "description": "One frozen price-update line shown on a receipt's allocated debit note.",
+        "required": [
+          "product_name",
+          "unit_code",
+          "net_quantity",
+          "previous_unit_price",
+          "new_unit_price",
+          "delta_amount"
+        ],
+        "properties": {
+          "delta_amount": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "net_quantity": {
+            "type": "string",
+            "example": "2"
+          },
+          "new_unit_price": {
+            "type": "string",
+            "example": "120.00"
+          },
+          "previous_unit_price": {
+            "type": "string",
+            "example": "100.00"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_code": {
+            "type": "string"
+          }
+        }
+      },
+      "ReceiptPriceAdjustmentResponse": {
+        "type": "object",
+        "description": "One debit note allocated by a receipt, with its frozen line breakdown.",
+        "required": [
+          "id",
+          "doc_number",
+          "sale_id",
+          "unpaid_ratio",
+          "total",
+          "items"
+        ],
+        "properties": {
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptPriceAdjustmentItemResponse"
+            }
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sale_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "total": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "unpaid_ratio": {
+            "type": "string",
+            "example": "1.000000"
+          }
+        }
+      },
       "ReceiptResponse": {
         "type": "object",
         "required": [
@@ -17510,7 +18833,8 @@
           "wallet_movement_id",
           "balance",
           "available_credit",
-          "allocations"
+          "allocations",
+          "emitted_debit_notes"
         ],
         "properties": {
           "allocations": {
@@ -17536,6 +18860,13 @@
             ],
             "format": "int64",
             "description": "Sequential human-readable payment document number (`payments.doc_number`),\nor `null` for legacy baseline replays."
+          },
+          "emitted_debit_notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmittedDebitNoteResponse"
+            },
+            "description": "Debit notes emitted atomically by this receipt."
           },
           "operational_payment_id": {
             "type": [
@@ -17957,6 +19288,27 @@
           }
         }
       },
+      "ReverseDebitNoteRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this debit note is being reversed. Required, non-blank after\ntrimming, at most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
+          }
+        }
+      },
       "ReversePaymentRequest": {
         "type": "object",
         "description": "Request payload for reversing a standalone operational account payment via\nan auditable contra-entry.",
@@ -18247,6 +19599,102 @@
           }
         }
       },
+      "SalePriceUpdateItemResponse": {
+        "type": "object",
+        "required": [
+          "sale_item_id",
+          "product_id",
+          "product_name",
+          "unit_code",
+          "net_quantity",
+          "previous_unit_price",
+          "new_unit_price",
+          "delta_amount"
+        ],
+        "properties": {
+          "delta_amount": {
+            "type": "string"
+          },
+          "net_quantity": {
+            "type": "string"
+          },
+          "new_unit_price": {
+            "type": "string"
+          },
+          "previous_unit_price": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "sale_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_code": {
+            "type": "string"
+          }
+        }
+      },
+      "SalePriceUpdatePreviewResponse": {
+        "type": "object",
+        "required": [
+          "sale_id",
+          "base_outstanding",
+          "delta_total",
+          "updated_outstanding",
+          "unpaid_ratio",
+          "items"
+        ],
+        "properties": {
+          "base_outstanding": {
+            "type": "string"
+          },
+          "delta_total": {
+            "type": "string"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SalePriceUpdateItemResponse"
+            }
+          },
+          "sale_doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sale_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "unpaid_ratio": {
+            "type": "string"
+          },
+          "updated_outstanding": {
+            "type": "string"
+          }
+        }
+      },
       "SaleResponse": {
         "type": "object",
         "required": [
@@ -18509,6 +19957,10 @@
           "time_format",
           "allow_out_of_stock_sales",
           "order_supplier_fallback",
+          "unpaid_sale_price_update_enabled",
+          "unpaid_sale_price_update_timing",
+          "unpaid_sale_price_update_direction",
+          "unpaid_sale_price_update_allow_waive",
           "updated_at"
         ],
         "properties": {
@@ -18532,6 +19984,22 @@
             "type": "string",
             "description": "IANA timezone name used for business calendar dates (for example\n`America/Argentina/Buenos_Aires` or `UTC`).",
             "example": "America/Argentina/Buenos_Aires"
+          },
+          "unpaid_sale_price_update_allow_waive": {
+            "type": "boolean",
+            "description": "Whether an owner may waive pending price updates while collecting a\nreceipt. Defaults to `true`."
+          },
+          "unpaid_sale_price_update_direction": {
+            "$ref": "#/components/schemas/UnpaidSalePriceUpdateDirection",
+            "description": "Whether updates may decrease prices as well as increase them: `up_only`\n(default) or `both`."
+          },
+          "unpaid_sale_price_update_enabled": {
+            "type": "boolean",
+            "description": "Whether unpaid customer sale prices are updated automatically. Defaults\nto `false`."
+          },
+          "unpaid_sale_price_update_timing": {
+            "$ref": "#/components/schemas/UnpaidSalePriceUpdateTiming",
+            "description": "When unpaid-sale price updates may be applied: `immediately` (default)\nor `after_due_date`."
           },
           "updated_at": {
             "type": "string",
@@ -19425,6 +20893,22 @@
           }
         }
       },
+      "UnpaidSalePriceUpdateDirection": {
+        "type": "string",
+        "description": "Direction allowed when updating prices on unpaid sales.",
+        "enum": [
+          "up_only",
+          "both"
+        ]
+      },
+      "UnpaidSalePriceUpdateTiming": {
+        "type": "string",
+        "description": "When unpaid-sale price updates may be applied.",
+        "enum": [
+          "immediately",
+          "after_due_date"
+        ]
+      },
       "UpdateBusinessProfileRequest": {
         "type": "object",
         "description": "Tri-state partial update for the business profile (`owner`-only):\nomitted keeps the current value, explicit `null` or a blank string\nclears it, a non-blank string trims and sets it.",
@@ -20002,6 +21486,44 @@
             ],
             "description": "IANA timezone name recognized by PostgreSQL (`pg_timezone_names`).",
             "example": "America/Argentina/Buenos_Aires"
+          },
+          "unpaid_sale_price_update_allow_waive": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether an owner may waive pending price updates while collecting a\nreceipt. Omitted keeps the current value.",
+            "example": true
+          },
+          "unpaid_sale_price_update_direction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnpaidSalePriceUpdateDirection",
+                "description": "Whether updates may decrease prices as well as increase them (`up_only`\nor `both`). Omitted keeps the current value."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unpaid_sale_price_update_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether unpaid customer sale prices are updated automatically. Omitted\nkeeps the current value.",
+            "example": false
+          },
+          "unpaid_sale_price_update_timing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnpaidSalePriceUpdateTiming",
+                "description": "When unpaid-sale price updates may be applied (`immediately` or\n`after_due_date`). Omitted keeps the current value."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -20412,6 +21934,10 @@
     {
       "name": "customer_accounts",
       "description": "Customer accounts: debt and collections"
+    },
+    {
+      "name": "debit_notes",
+      "description": "Append-only price-update debit notes for unpaid sales"
     },
     {
       "name": "sales",

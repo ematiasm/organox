@@ -155,9 +155,10 @@ const IDEMPOTENCY_KEY_UNIQUE: &str = "credit_notes_sale_idempotency_key_unique";
 
 /// Remaining cash-refundable capacity per `(wallet_id, payment_method_id)` for
 /// this sale under Option A:
-/// - Registered customer: `payment` lines allocated to the sale's AR `charge`
-///   line (both upfront and drawer receipts), minus prior `cash_leg` refunds
-///   on credit notes of this sale.
+/// - Registered customer: `payment` lines allocated to any active `charge` line
+///   of the sale — the original `sale_completion` charge and every active
+///   linked debit-note charge (both upfront and drawer receipts) — minus prior
+///   `cash_leg` refunds on credit notes of this sale.
 /// - Walk-in sale: `cash_leg` debits on the sale's `sale_completion` journal
 ///   entry, minus prior `cash_leg` refunds on credit notes of this sale.
 async fn remaining_tenders(
@@ -184,30 +185,10 @@ async fn remaining_tenders(
     .await?;
 
     if customer_id.is_some() {
-        let charge_line_id: Option<Uuid> = sqlx::query_scalar!(
-            r#"
-            SELECT jl.id
-            FROM journal_lines jl
-            JOIN journal_entries je ON je.id = jl.entry_id
-            WHERE jl.line_kind = 'charge'
-              AND je.sale_id = $1
-              AND jl.debit > 0
-            "#,
-            sale_id
+        Ok(
+            crate::ledger::repository::allocated_tenders_for_sale(&mut *conn, sale_id, &note_ids)
+                .await?,
         )
-        .fetch_optional(&mut *conn)
-        .await?;
-
-        let Some(charge_line_id) = charge_line_id else {
-            return Ok(Vec::new());
-        };
-        Ok(ledger::allocated_tenders_for_charge(
-            &mut *conn,
-            charge_line_id,
-            ledger::ReturnDocumentKind::CreditNote,
-            &note_ids,
-        )
-        .await?)
     } else {
         Ok(ledger::walkin_tenders_for_sale(&mut *conn, sale_id, &note_ids).await?)
     }
@@ -217,6 +198,22 @@ async fn remaining_tenders(
 ///
 /// Generic over the executor so the create transaction validates against the
 /// same snapshot it writes to, and the read endpoint reuses it.
+#[derive(sqlx::FromRow)]
+struct CreditableLineRow {
+    sale_item_id: Uuid,
+    product_id: Uuid,
+    product_name: String,
+    product_sku: Option<String>,
+    quantity: Decimal,
+    base_unit_price: Decimal,
+    unit_code: String,
+    unit_allows_fractional: bool,
+    credited_quantity: Decimal,
+    credited_amount: Decimal,
+    has_revalued_prior_credits: bool,
+    active_item_deltas: Decimal,
+}
+
 pub async fn creditable_lines<'e, E>(
     executor: E,
     sale_id: Uuid,
@@ -224,16 +221,16 @@ pub async fn creditable_lines<'e, E>(
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
-    let rows = sqlx::query!(
+    let rows = sqlx::query_as::<_, CreditableLineRow>(
         r#"
         SELECT si.id AS sale_item_id,
                si.product_id,
-               si.product_name AS "product_name!",
-               si.sku AS "product_sku?",
+               si.product_name,
+               si.sku AS product_sku,
                si.quantity,
-               si.unit_price,
-               si.unit_code AS "unit_code!",
-               u.allows_fractional AS "unit_allows_fractional!",
+               si.unit_price AS base_unit_price,
+               si.unit_code,
+               u.allows_fractional AS unit_allows_fractional,
                COALESCE((
                    SELECT SUM(cni.quantity)
                    FROM credit_note_items cni
@@ -243,34 +240,109 @@ where
                          FROM journal_entries je
                          JOIN journal_entries rev ON rev.reverses_entry_id = je.id
                          WHERE je.credit_note_id = cni.credit_note_id
-                           AND je.entry_type = 'credit_note'
                      )
-               ), 0) AS "credited_quantity!: Decimal"
+               ), 0)::numeric(12, 3) AS credited_quantity,
+               COALESCE((
+                   SELECT SUM(COALESCE(cni.line_total, ROUND(cni.quantity * cni.unit_price, 2)))
+                   FROM credit_note_items cni
+                   WHERE cni.sale_item_id = si.id
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM journal_entries je
+                         JOIN journal_entries rev ON rev.reverses_entry_id = je.id
+                         WHERE je.credit_note_id = cni.credit_note_id
+                     )
+               ), 0)::numeric(14, 2) AS credited_amount,
+               COALESCE((
+                   SELECT BOOL_OR(cni.unit_price <> si.unit_price)
+                   FROM credit_note_items cni
+                   WHERE cni.sale_item_id = si.id
+                     AND NOT EXISTS (SELECT 1 FROM journal_entries je JOIN journal_entries rev ON rev.reverses_entry_id = je.id WHERE je.credit_note_id = cni.credit_note_id)
+               ), false) AS has_revalued_prior_credits,
+               COALESCE((
+                   SELECT SUM(dni.delta_amount)
+                   FROM debit_note_items dni
+                   JOIN debit_notes dn ON dn.id = dni.debit_note_id
+                   JOIN journal_entries je ON je.debit_note_id = dn.id
+                   WHERE dni.sale_item_id = si.id
+                     AND dn.sale_id = si.sale_id
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM journal_entries rev
+                         WHERE rev.reverses_entry_id = je.id
+                     )
+               ), 0)::numeric(14, 2) AS active_item_deltas
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
         JOIN product_units u ON u.id = p.unit_id
         WHERE si.sale_id = $1
         ORDER BY si.created_at, si.id
         "#,
-        sale_id
     )
+    .bind(sale_id)
     .fetch_all(executor)
     .await?;
 
     Ok(rows
         .into_iter()
-        .map(|row| CreditableLine {
-            sale_item_id: row.sale_item_id,
-            product_id: row.product_id,
-            product_name: row.product_name,
-            product_sku: row.product_sku,
-            quantity: row.quantity,
-            unit_price: row.unit_price,
-            credited_quantity: row.credited_quantity,
-            unit_code: row.unit_code,
-            unit_allows_fractional: row.unit_allows_fractional,
+        .map(|row| {
+            let base_line_total = crate::money::round_money(row.base_unit_price * row.quantity);
+            let line_effective_total = if row.active_item_deltas.is_zero() {
+                base_line_total
+            } else {
+                (base_line_total + row.active_item_deltas).max(Decimal::ZERO)
+            };
+            let mut line = CreditableLine {
+                sale_item_id: row.sale_item_id,
+                product_id: row.product_id,
+                product_name: row.product_name,
+                product_sku: row.product_sku,
+                quantity: row.quantity,
+                unit_price: row.base_unit_price,
+                credited_quantity: row.credited_quantity,
+                credited_amount: row.credited_amount,
+                active_item_deltas: row.active_item_deltas,
+                has_revalued_prior_credits: row.has_revalued_prior_credits,
+                line_effective_total,
+                unit_code: row.unit_code,
+                unit_allows_fractional: row.unit_allows_fractional,
+            };
+            let remaining_qty = line.returnable_quantity();
+            line.unit_price = if remaining_qty > Decimal::ZERO {
+                line.effective_unit_price_for(remaining_qty)
+            } else if !row.active_item_deltas.is_zero() && row.quantity > Decimal::ZERO {
+                crate::money::round_money(line.line_effective_total / row.quantity)
+            } else {
+                row.base_unit_price
+            };
+            line
         })
         .collect())
+}
+
+/// Sum of active (non-reversed) debit-note totals for a sale, matching the
+/// reversal-exclusion predicate in `credit_notes_fit_sale_total()`.
+async fn active_debit_notes_total<'e, E>(executor: E, sale_id: Uuid) -> Result<Decimal, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let total: Decimal = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(SUM(dn.total), 0)::numeric(14, 2)
+        FROM debit_notes dn
+        JOIN journal_entries je ON je.debit_note_id = dn.id
+        WHERE dn.sale_id = $1
+          AND NOT EXISTS (
+              SELECT 1
+              FROM journal_entries rev
+              WHERE rev.reverses_entry_id = je.id
+          )
+        "#,
+    )
+    .bind(sale_id)
+    .fetch_one(executor)
+    .await?;
+    Ok(total)
 }
 
 /// What the return screen needs for one sale: the charged lines with what is
@@ -342,12 +414,14 @@ pub async fn for_sale(
     // A draft need not have a frozen total. Sum rounded per-line subtotals
     // exactly like checkout does, so a draft and the sale it becomes never
     // disagree by a cent.
-    let sale_total = sale.total.unwrap_or_else(|| {
+    let raw_sale_total = sale.total.unwrap_or_else(|| {
         lines
             .iter()
             .map(|line| crate::money::line_subtotal(line.quantity, line.unit_price))
             .sum::<Decimal>()
     });
+    let active_debit_notes_total = active_debit_notes_total(&mut *tx, sale_id).await?;
+    let sale_total = (raw_sale_total + active_debit_notes_total).max(Decimal::ZERO);
 
     let notes = load_notes_in(&mut tx, sale_id, None).await?;
     let refunded_total = notes
@@ -638,9 +712,18 @@ where
     Ok(refunds)
 }
 
+#[derive(sqlx::FromRow)]
+struct AccountEffectRow {
+    credit_note_id: Uuid,
+    debt_cancelled: Decimal,
+    credit_granted: Decimal,
+}
+
 /// Debt cancelled on the originating sale and customer credit granted per
 /// credit note id, derived from the unified `journal_lines` and
-/// `ledger_allocations`.
+/// `ledger_allocations`. A charge target counts when it belongs to the sale
+/// being credited, whether it is the original `sale_completion` charge or a
+/// linked `debit_note` charge.
 async fn account_effects<'e, E>(
     executor: E,
     note_ids: &[Uuid],
@@ -653,25 +736,27 @@ where
         return Ok(effects);
     }
 
-    let rows = sqlx::query!(
+    let rows = sqlx::query_as::<_, AccountEffectRow>(
         r#"
-        SELECT cn.id AS "credit_note_id!",
+        SELECT cn.id AS credit_note_id,
                COALESCE(
                    SUM(
                        CASE
-                           WHEN tgt.line_kind = 'charge' AND tgt_je.sale_id = cn.sale_id
+                           WHEN tgt.line_kind = 'charge'
+                            AND COALESCE(tgt_dn.sale_id, tgt_je.sale_id) = cn.sale_id
                            THEN a.amount
                            ELSE 0
                        END
                    ),
                    0
-               )::numeric(14, 2) AS "debt_cancelled!: Decimal",
+               )::numeric(14, 2) AS debt_cancelled,
                GREATEST(
                    rc.credit
                        - COALESCE(
                            SUM(
                                CASE
-                                   WHEN (tgt.line_kind = 'charge' AND tgt_je.sale_id = cn.sale_id)
+                                   WHEN (tgt.line_kind = 'charge'
+                                         AND COALESCE(tgt_dn.sale_id, tgt_je.sale_id) = cn.sale_id)
                                      OR tgt.line_kind = 'return_refund'
                                    THEN a.amount
                                    ELSE 0
@@ -680,7 +765,7 @@ where
                            0
                        ),
                    0
-               )::numeric(14, 2) AS "credit_granted!: Decimal"
+               )::numeric(14, 2) AS credit_granted
         FROM credit_notes cn
         JOIN journal_entries rc_je
           ON rc_je.credit_note_id = cn.id
@@ -691,11 +776,12 @@ where
         LEFT JOIN ledger_allocations a ON a.source_line_id = rc.id
         LEFT JOIN journal_lines tgt ON tgt.id = a.target_line_id
         LEFT JOIN journal_entries tgt_je ON tgt_je.id = tgt.entry_id
+        LEFT JOIN debit_notes tgt_dn ON tgt_dn.id = tgt_je.debit_note_id
         WHERE cn.id = ANY($1)
         GROUP BY cn.id, rc.credit
         "#,
-        note_ids
     )
+    .bind(note_ids)
     .fetch_all(executor)
     .await?;
 
@@ -941,8 +1027,14 @@ async fn refunded_so_far(
     Ok(refunded.already_refunded)
 }
 
-/// One accepted return line: the sale line it returns from, and how much.
-type AcceptedLine<'a> = (&'a CreditableLine, Decimal);
+/// One accepted return line: the sale line it returns from, how much, and the
+/// effective unit price that line charges for that quantity.
+struct AcceptedLine<'a> {
+    line: &'a CreditableLine,
+    quantity: Decimal,
+    unit_price: Decimal,
+    line_total: Option<Decimal>,
+}
 
 /// Pass 1: validate every line and compute the total from the sale's own
 /// prices. Nothing is written, so a rejected line leaves no trace.
@@ -978,11 +1070,22 @@ fn validate_lines<'a>(
             });
         }
 
-        let subtotal = crate::money::checked_line_subtotal(line.quantity, sold.unit_price)
-            .ok_or(RepoError::TotalTooLarge)?;
+        let (unit_price, explicit_line_total, subtotal) =
+            sold.effective_line_pricing_for(line.quantity);
+        let subtotal = if explicit_line_total.is_some() {
+            subtotal
+        } else {
+            crate::money::checked_line_subtotal(line.quantity, unit_price)
+                .ok_or(RepoError::TotalTooLarge)?
+        };
         total =
             crate::money::checked_add_amount(total, subtotal).ok_or(RepoError::TotalTooLarge)?;
-        accepted.push((sold, line.quantity));
+        accepted.push(AcceptedLine {
+            line: sold,
+            quantity: line.quantity,
+            unit_price,
+            line_total: explicit_line_total,
+        });
     }
 
     Ok((total, accepted))
@@ -1051,27 +1154,32 @@ async fn insert_note_items_and_stock(
     let mut items = Vec::with_capacity(accepted.len());
     let source = StockMovementSource::CreditNote(note_id);
 
-    for (sold, quantity) in accepted {
+    for accepted_line in accepted {
+        let sold = accepted_line.line;
+        let quantity = accepted_line.quantity;
+        let unit_price = accepted_line.unit_price;
+        let line_total = accepted_line.line_total;
         let item_id = Uuid::now_v7();
 
-        sqlx::query!(
+        sqlx::query(
             r#"
             INSERT INTO credit_note_items
                 (id, credit_note_id, sale_id, sale_item_id, product_id,
-                 product_name, sku, unit_code, quantity, unit_price)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 product_name, sku, unit_code, quantity, unit_price, line_total)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             "#,
-            item_id,
-            note_id,
-            new.sale_id,
-            sold.sale_item_id,
-            sold.product_id,
-            sold.product_name.as_str(),
-            sold.product_sku.as_deref(),
-            sold.unit_code.as_str(),
-            quantity,
-            sold.unit_price,
         )
+        .bind(item_id)
+        .bind(note_id)
+        .bind(new.sale_id)
+        .bind(sold.sale_item_id)
+        .bind(sold.product_id)
+        .bind(sold.product_name.as_str())
+        .bind(sold.product_sku.as_deref())
+        .bind(sold.unit_code.as_str())
+        .bind(quantity)
+        .bind(unit_price)
+        .bind(line_total)
         .execute(&mut *conn)
         .await?;
 
@@ -1105,7 +1213,7 @@ async fn insert_note_items_and_stock(
             product_sku: sold.product_sku.clone(),
             unit_code: sold.unit_code.clone(),
             quantity,
-            unit_price: sold.unit_price,
+            unit_price,
         });
     }
 
@@ -1120,6 +1228,10 @@ async fn insert_note_items_and_stock(
 struct SettlementPlan {
     lock: Option<customer_accounts::CustomerLock>,
     debt_cancelled: Decimal,
+    /// `(charge_line_id, amount)` allocations of the note's `return_credit`
+    /// line, consumed in deterministic `(je.seq ASC, jl.line_no ASC)` order
+    /// across the sale's original charge and its active debit-note charges.
+    debt_allocations: Vec<(Uuid, Decimal)>,
     credit_granted: Decimal,
     planned_refunds: Vec<(RefundableTender, Decimal)>,
 }
@@ -1134,27 +1246,35 @@ async fn plan_settlement(
     let mut plan = SettlementPlan {
         lock: None,
         debt_cancelled: Decimal::ZERO,
+        debt_allocations: Vec::new(),
         credit_granted: Decimal::ZERO,
         planned_refunds: Vec::new(),
     };
 
     if total > Decimal::ZERO {
-        let outstanding = match customer_id {
-            None => Decimal::ZERO,
-            Some(customer) => {
-                let lock = customer_accounts::lock_customer(&mut *conn, customer)
-                    .await
-                    .map_err(map_account_error)?;
-                plan.lock = Some(lock);
+        let mut remaining_debt_cancellation = total;
+        if let Some(customer) = customer_id {
+            let lock = customer_accounts::lock_customer(&mut *conn, customer)
+                .await
+                .map_err(map_account_error)?;
+            plan.lock = Some(lock);
 
-                customer_accounts::outstanding_for_sale_in(&mut *conn, new.sale_id)
-                    .await
-                    .map_err(map_account_error)?
-                    .max(Decimal::ZERO)
+            let open_charges =
+                crate::ledger::repository::open_charge_lines_for_sale(&mut *conn, new.sale_id)
+                    .await?;
+            for charge in open_charges {
+                if remaining_debt_cancellation <= Decimal::ZERO {
+                    break;
+                }
+                let take = remaining_debt_cancellation.min(charge.outstanding);
+                if take > Decimal::ZERO {
+                    plan.debt_allocations.push((charge.line_id, take));
+                    plan.debt_cancelled += take;
+                    remaining_debt_cancellation -= take;
+                }
             }
-        };
+        }
 
-        plan.debt_cancelled = total.min(outstanding);
         let surplus = total - plan.debt_cancelled;
 
         if surplus > Decimal::ZERO {
@@ -1273,19 +1393,18 @@ async fn apply_settlement(
 
         let mut allocs = Vec::new();
         if plan.debt_cancelled > Decimal::ZERO {
-            let (charge_line_id, _, _) =
-                ledger::charge_line_for_sale(&mut *conn, lock.account_id(), new.sale_id)
-                    .await?
-                    .ok_or_else(|| {
-                        RepoError::Database(sqlx::Error::Protocol(
-                            "missing AR charge line for sale with open debt".into(),
-                        ))
-                    })?;
-            allocs.push(NewAllocation {
-                source_line_id: return_credit_id,
-                target_line_id: charge_line_id,
-                amount: plan.debt_cancelled,
-            });
+            if plan.debt_allocations.is_empty() {
+                return Err(RepoError::Database(sqlx::Error::Protocol(
+                    "missing AR charge line for sale with open debt".into(),
+                )));
+            }
+            for (target_line_id, amount) in plan.debt_allocations {
+                allocs.push(NewAllocation {
+                    source_line_id: return_credit_id,
+                    target_line_id,
+                    amount,
+                });
+            }
         }
 
         for (tender, share) in plan.planned_refunds {
@@ -1458,15 +1577,20 @@ pub async fn create(pool: &PgPool, new: NewCreditNote<'_>) -> Result<CreatedCred
     }
 
     let sale_total = sale.total.ok_or(RepoError::SaleTotalMissing)?;
+    let active_debit_notes_total = active_debit_notes_total(&mut *tx, new.sale_id).await?;
+    let allowed_total = (sale_total + active_debit_notes_total).max(Decimal::ZERO);
     let already_refunded = refunded_so_far(&mut tx, new.sale_id).await?;
     let creditable = creditable_lines(&mut *tx, new.sale_id).await?;
 
     let (total, accepted) = validate_lines(&creditable, new.lines)?;
-    ensure_refund_within_sale(sale_total, already_refunded, total)?;
+    ensure_refund_within_sale(allowed_total, already_refunded, total)?;
 
     // Lock 2: affected products `FOR SHARE` in deterministic `product_id ASC`
     // order before acquiring the customer advisory lock inside `plan_settlement`.
-    let mut product_ids: Vec<Uuid> = accepted.iter().map(|(sold, _)| sold.product_id).collect();
+    let mut product_ids: Vec<Uuid> = accepted
+        .iter()
+        .map(|accepted| accepted.line.product_id)
+        .collect();
     product_ids.sort_unstable();
     product_ids.dedup();
     for product_id in product_ids {
@@ -1608,6 +1732,7 @@ mod settlement_lock_tests {
         let plan = SettlementPlan {
             lock: None,
             debt_cancelled: dec!(10.00),
+            debt_allocations: vec![(Uuid::now_v7(), dec!(10.00))],
             credit_granted: Decimal::ZERO,
             planned_refunds: Vec::new(),
         };
@@ -1628,6 +1753,7 @@ mod settlement_lock_tests {
         let plan = SettlementPlan {
             lock: None,
             debt_cancelled: Decimal::ZERO,
+            debt_allocations: Vec::new(),
             credit_granted: dec!(10.00),
             planned_refunds: Vec::new(),
         };

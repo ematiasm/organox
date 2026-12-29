@@ -11,7 +11,10 @@ use crate::AppState;
 use crate::auth::extract::AuthUser;
 use crate::error::AppError;
 use crate::extract::AppJson;
-use crate::settings::model::{AppLocale, AppSettings, AppTimeFormat, OrderSupplierFallback};
+use crate::settings::model::{
+    AppLocale, AppSettings, AppTimeFormat, OrderSupplierFallback, UnpaidSalePriceUpdateDirection,
+    UnpaidSalePriceUpdateTiming,
+};
 use crate::settings::service::{self, SettingsError};
 
 pub fn router() -> Router<AppState> {
@@ -39,6 +42,18 @@ pub struct SettingsResponse {
     /// Supplier fallback mode for purchase-order generation: `last_supplier`
     /// (default), `lowest_cost` or `manual`.
     pub order_supplier_fallback: OrderSupplierFallback,
+    /// Whether unpaid customer sale prices are updated automatically. Defaults
+    /// to `false`.
+    pub unpaid_sale_price_update_enabled: bool,
+    /// When unpaid-sale price updates may be applied: `immediately` (default)
+    /// or `after_due_date`.
+    pub unpaid_sale_price_update_timing: UnpaidSalePriceUpdateTiming,
+    /// Whether updates may decrease prices as well as increase them: `up_only`
+    /// (default) or `both`.
+    pub unpaid_sale_price_update_direction: UnpaidSalePriceUpdateDirection,
+    /// Whether an owner may waive pending price updates while collecting a
+    /// receipt. Defaults to `true`.
+    pub unpaid_sale_price_update_allow_waive: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -50,6 +65,10 @@ impl From<AppSettings> for SettingsResponse {
             time_format: settings.time_format,
             allow_out_of_stock_sales: settings.allow_out_of_stock_sales,
             order_supplier_fallback: settings.order_supplier_fallback,
+            unpaid_sale_price_update_enabled: settings.unpaid_sale_price_update_enabled,
+            unpaid_sale_price_update_timing: settings.unpaid_sale_price_update_timing,
+            unpaid_sale_price_update_direction: settings.unpaid_sale_price_update_direction,
+            unpaid_sale_price_update_allow_waive: settings.unpaid_sale_price_update_allow_waive,
             updated_at: settings.updated_at,
         }
     }
@@ -75,13 +94,29 @@ pub struct UpdateSettingsRequest {
     /// `manual`). Omitted keeps the current value.
     #[schema(value_type = Option<OrderSupplierFallback>, example = "last_supplier")]
     pub order_supplier_fallback: Option<String>,
+    /// Whether unpaid customer sale prices are updated automatically. Omitted
+    /// keeps the current value.
+    #[schema(example = false)]
+    pub unpaid_sale_price_update_enabled: Option<bool>,
+    /// When unpaid-sale price updates may be applied (`immediately` or
+    /// `after_due_date`). Omitted keeps the current value.
+    #[schema(value_type = Option<UnpaidSalePriceUpdateTiming>, example = "immediately")]
+    pub unpaid_sale_price_update_timing: Option<String>,
+    /// Whether updates may decrease prices as well as increase them (`up_only`
+    /// or `both`). Omitted keeps the current value.
+    #[schema(value_type = Option<UnpaidSalePriceUpdateDirection>, example = "up_only")]
+    pub unpaid_sale_price_update_direction: Option<String>,
+    /// Whether an owner may waive pending price updates while collecting a
+    /// receipt. Omitted keeps the current value.
+    #[schema(example = true)]
+    pub unpaid_sale_price_update_allow_waive: Option<bool>,
 }
 
 // --- Handlers -----------------------------------------------------------
 
 /// Read general store settings (business timezone, default locale, hour
-/// format, the out-of-stock sales policy and the purchase-order supplier
-/// fallback).
+/// format, the out-of-stock sales policy, the purchase-order supplier fallback
+/// and the unpaid-sale price-update configuration).
 ///
 /// Available to any authenticated user so the client can format timestamps and
 /// compute the store's local calendar day.
@@ -117,7 +152,7 @@ pub async fn get_settings(
          content_type = "application/problem+json"),
         (status = 403, description = "Only owners can update general store settings", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 422, description = "Invalid timezone, locale, hour format or order supplier fallback", body = crate::openapi::Problem,
+        (status = 422, description = "Invalid timezone, locale, hour format, order supplier fallback or unpaid sale price update setting", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
     )
 )]
@@ -135,6 +170,10 @@ pub async fn update_settings(
         body.time_format.as_deref(),
         body.allow_out_of_stock_sales,
         body.order_supplier_fallback.as_deref(),
+        body.unpaid_sale_price_update_enabled,
+        body.unpaid_sale_price_update_timing.as_deref(),
+        body.unpaid_sale_price_update_direction.as_deref(),
+        body.unpaid_sale_price_update_allow_waive,
     )
     .await?;
     Ok(Json(updated.into()))
@@ -148,7 +187,11 @@ impl From<SettingsError> for AppError {
             SettingsError::InvalidTimezone(msg)
             | SettingsError::InvalidLocale(msg)
             | SettingsError::InvalidTimeFormat(msg)
-            | SettingsError::InvalidOrderSupplierFallback(msg) => AppError::Validation(msg),
+            | SettingsError::InvalidOrderSupplierFallback(msg)
+            | SettingsError::InvalidUnpaidSalePriceUpdateTiming(msg)
+            | SettingsError::InvalidUnpaidSalePriceUpdateDirection(msg) => {
+                AppError::Validation(msg)
+            }
             SettingsError::Forbidden => AppError::Forbidden,
             SettingsError::Internal(db_err) => {
                 tracing::error!(error = %db_err, "settings database error");
