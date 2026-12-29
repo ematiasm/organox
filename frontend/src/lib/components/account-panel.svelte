@@ -5,9 +5,15 @@
 		type AccountStatementEntry,
 		type ActorRef,
 		type CustomerAccount,
+		type CustomerPriceUpdatePreview,
+		type EmitCustomerDebitNotesResponse,
+		type EmittedDebitNote,
 		type OutstandingPurchase,
 		type OutstandingSale,
 		type PaymentMethod,
+		type PendingPriceUpdate,
+		type Role,
+		type SalePriceUpdatePreview,
 		type SupplierAccount,
 		type SupplierAccountStatementEntry
 	} from '$lib/api/client';
@@ -37,10 +43,24 @@
 		optionalTrimmed,
 		supplierStatementDocKind
 	} from '$lib/operational-payments';
-	import { currentTimezone } from '$lib/settings.svelte.ts';
+	import { currentSettings, currentTimezone } from '$lib/settings.svelte.ts';
+	import {
+		buildReceiptPreview,
+		computeTouchedPriceUpdates,
+		effectiveOpenSaleBalances,
+		formatUnpaidPercent,
+		type ReceiptPreviewTicket
+	} from '$lib/price-updates';
+	import {
+		buildPdfUrl,
+		customerDebitNotePdfPath,
+		customerReceiptPdfPath
+	} from '$lib/pdf';
+	import { onDestroy, onMount } from 'svelte';
 	import AccountDocumentDialog, {
 		type AccountDocumentTarget
 	} from '$lib/components/account-document-dialog.svelte';
+	import CustomerPriceUpdateReview from '$lib/components/customer-price-update-review.svelte';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -56,24 +76,39 @@
 		entityId,
 		balance,
 		availableCredit,
-		onMutated
+		customerName = null,
+		onMutated,
+		onCollectionPreviewChange
 	}: {
 		/** Which account side this panel renders; selects the typed party adapter. */
 		party: Party;
 		entityId: string;
 		balance: string;
 		availableCredit: string;
+		customerName?: string | null;
 		/** Refresh the parent party summary and list after recording an account mutation. */
 		onMutated: () => Promise<void>;
+		/** Publish the live receipt ticket preview while customer collection is open. */
+		onCollectionPreviewChange?: (preview: ReceiptPreviewTicket | null) => void;
 	} = $props();
 
-	type ActiveForm = 'primary' | 'refund' | null;
+	type ActiveForm = 'primary' | 'refund' | 'review' | null;
+
+	type OutcomeDebitNote = {
+		id: string;
+		docNumber: number;
+		saleId: string | null;
+		saleDocNumber: number | null;
+	};
 
 	type ActionOutcome = {
 		heading: MessagesKey;
 		balance: string;
 		available_credit: string;
 		docNumber: number | null;
+		receiptId?: string | null;
+		debitNotes?: OutcomeDebitNote[];
+		debitNoteTotal?: string | null;
 	};
 
 	/** Balance position returned by every recording endpoint. */
@@ -81,6 +116,8 @@
 		balance: string;
 		available_credit: string;
 		doc_number?: number | null;
+		receipt_id?: string;
+		emitted_debit_notes?: EmittedDebitNote[];
 	};
 
 	/** Open document (outstanding sale or purchase) in party-neutral shape. */
@@ -127,6 +164,7 @@
 		refId: string | null;
 		isCharge: boolean;
 		isReversed: boolean;
+		saleDocNumber: number | null;
 		dialogTarget: AccountDocumentTarget;
 	};
 
@@ -145,6 +183,8 @@
 		/** Entries on the loaded page (the whole ledger is `entries_total`). */
 		pageEntries: number;
 		outstanding: OpenDocument[];
+		pending_price_update_total: string;
+		pending_price_updates: PendingPriceUpdate[];
 		items: LedgerItem[];
 	};
 
@@ -156,6 +196,8 @@
 		reference_number: string | undefined;
 		note: string | undefined;
 		idempotency_key: string;
+		apply_price_updates?: boolean;
+		expected_price_adjustment_total?: string;
 	};
 
 	/** Credit-refund request; both parties send the same wire fields. */
@@ -175,6 +217,8 @@
 		chargeDocId: (entry: E) => string | null;
 		/** Reversing document id (`credit_note_id` / `purchase_return_id`). */
 		nestedRefId: (entry: E) => string | null;
+		/** Originating sale document number, when the entry belongs to a sale. */
+		saleDocNumber: (entry: E) => number | null;
 		isCharge: (entry: E) => boolean;
 		isNested: (entry: E) => boolean;
 		dialogTarget: (entityId: string, entry: E, rawOpenDoc: D | null) => AccountDocumentTarget;
@@ -242,9 +286,13 @@
 		},
 		docKind: (entry) => customerStatementDocKind(entry.kind, entry),
 		chargeDocId: (entry) => entry.sale_id ?? null,
-		nestedRefId: (entry) => entry.credit_note_id ?? null,
+		nestedRefId: (entry) => entry.credit_note_id ?? entry.debit_note_id ?? null,
+		saleDocNumber: (entry) => entry.sale_doc_number ?? null,
 		isCharge: (entry) => entry.kind === 'sale_charge',
-		isNested: (entry) => entry.kind === 'credit_note',
+		isNested: (entry) =>
+			entry.kind === 'credit_note' ||
+			entry.kind === 'debit_note' ||
+			entry.kind === 'price_credit',
 		dialogTarget: (customerId, entry, openSale) => ({
 			party: 'customer',
 			customerId,
@@ -262,6 +310,7 @@
 		docKind: (entry) => supplierStatementDocKind(entry.kind, entry),
 		chargeDocId: (entry) => entry.purchase_id ?? null,
 		nestedRefId: (entry) => entry.purchase_return_id ?? null,
+		saleDocNumber: () => null,
 		isCharge: (entry) => entry.kind === 'purchase_charge',
 		isNested: (entry) => entry.kind === 'purchase_return',
 		dialogTarget: (supplierId, entry, openPurchase) => ({
@@ -316,6 +365,7 @@
 						: null,
 				isCharge: entryAdapter.isCharge(entry),
 				isReversed: entry.is_reversed,
+				saleDocNumber: entryAdapter.saleDocNumber(entry),
 				dialogTarget: entryAdapter.dialogTarget(entityId, entry, rawOpenDoc)
 			};
 		}
@@ -370,6 +420,8 @@
 			entries_total: account.entries_total,
 			pageEntries: account.entries.length,
 			outstanding,
+			pending_price_update_total: account.pending_price_update_total,
+			pending_price_updates: account.pending_price_updates,
 			items: buildLedgerItems(customerId, account.entries, openBySale, CUSTOMER_ENTRY)
 		};
 	}
@@ -399,6 +451,8 @@
 			entries_total: account.entries_total,
 			pageEntries: account.entries.length,
 			outstanding,
+			pending_price_update_total: '0.00',
+			pending_price_updates: [],
 			items: buildLedgerItems(supplierId, account.entries, openByPurchase, SUPPLIER_ENTRY)
 		};
 	}
@@ -460,7 +514,9 @@
 				})),
 				reference_number: body.reference_number,
 				note: body.note,
-				idempotency_key: body.idempotency_key
+				idempotency_key: body.idempotency_key,
+				apply_price_updates: body.apply_price_updates,
+				expected_price_adjustment_total: body.expected_price_adjustment_total
 			}),
 		recordRefund: (id, body) => api.refundCustomerCredit(id, body)
 	};
@@ -540,6 +596,12 @@
 	let methods = $state<PaymentMethod[]>([]);
 	let submitting = $state(false);
 	let lastOutcome = $state<ActionOutcome | null>(null);
+	let callerRole = $state<Role | null>(null);
+	let pricePreview = $state<CustomerPriceUpdatePreview | null>(null);
+	let collectionStep = $state<1 | 2>(2);
+	let applyPriceUpdates = $state(true);
+	let amountEdited = $state(false);
+	let emitKey = $state<string | null>(null);
 
 	// --- Primary form state (customer receipt / supplier payment) ---
 	let paymentMethodId = $state('');
@@ -593,10 +655,90 @@
 	const refundableCents = $derived(
 		account ? maxRefundableCents(account.balance, account.available_credit) : 0n
 	);
+	const isOwner = $derived(callerRole === 'owner');
+	const pendingSales = $derived.by<SalePriceUpdatePreview[]>(() => {
+		if (party !== 'customer') return [];
+		if (pricePreview) return pricePreview.sales;
+		return (account?.pending_price_updates ?? []).map((sale) => ({
+			sale_id: sale.sale_id,
+			sale_doc_number: sale.sale_doc_number ?? null,
+			due_date: null,
+			base_outstanding: sale.open_outstanding,
+			delta_total: sale.delta_total,
+			updated_outstanding: sale.updated_outstanding,
+			unpaid_ratio: sale.unpaid_ratio,
+			items: sale.items
+		}));
+	});
+	const effectivePreviewSales = $derived(
+		pendingSales.map((sale) => ({
+			sale_id: sale.sale_id,
+			open_outstanding: sale.base_outstanding,
+			delta_total: sale.delta_total,
+			sale_doc_number: sale.sale_doc_number ?? null,
+			unpaid_ratio: sale.unpaid_ratio,
+			items: sale.items
+		}))
+	);
+	const priceUpdatesEnabled = $derived(
+		party === 'customer' &&
+			(pricePreview?.enabled ?? currentSettings().unpaid_sale_price_update_enabled)
+	);
+	const allowWaive = $derived(
+		pricePreview?.allow_waive ?? currentSettings().unpaid_sale_price_update_allow_waive
+	);
+	const canWaive = $derived(party === 'customer' && isOwner && priceUpdatesEnabled && allowWaive);
+	const hasPriceUpdateFlow = $derived(
+		party === 'customer' && priceUpdatesEnabled && pendingSales.length > 0
+	);
+	const pendingPriceTotalCents = $derived(
+		account ? (parseCents(account.pending_price_update_total) ?? 0n) : 0n
+	);
+	const availableCreditCents = $derived(parseCents(displayCredit) ?? 0n);
+	const balanceCents = $derived(parseCents(displayBalance) ?? 0n);
+	const effectiveOpenDocs = $derived.by<OpenDocument[]>(() => {
+		const docs = account?.outstanding ?? [];
+		if (
+			party !== 'customer' ||
+			!priceUpdatesEnabled ||
+			!applyPriceUpdates ||
+			pendingSales.length === 0
+		) {
+			return docs;
+		}
+		const balances = effectiveOpenSaleBalances(effectivePreviewSales, true);
+		if (balances.size === 0) return docs;
+		return docs.map((doc) => {
+			const value = balances.get(doc.id);
+			return value === undefined ? doc : { ...doc, outstanding: formatCents(value) };
+		});
+	});
+	const effectiveTotalCents = $derived(
+		effectiveOpenDocs.reduce((sum, doc) => sum + (parseCents(doc.outstanding) ?? 0n), 0n)
+	);
+	const accountBaseTotalCents = $derived(
+		(account?.outstanding ?? []).reduce((sum, doc) => sum + (parseCents(doc.outstanding) ?? 0n), 0n)
+	);
+	const pendingDeltaTotalCents = $derived(
+		pendingSales.reduce((sum, sale) => sum + (parseCents(sale.delta_total) ?? 0n), 0n)
+	);
+	const pendingUpdatedBalanceCents = $derived(balanceCents + pendingPriceTotalCents);
+	const applyToggleSummary = $derived.by(() => {
+		if (applyPriceUpdates) {
+			return t('account.priceUpdate.applySummary', {
+				delta: signedMoney(formatCents(pendingDeltaTotalCents)),
+				sales: tp('account.customer.openDocs', pendingSales.length),
+				balance: formatMoney(effectiveTotalCents)
+			});
+		}
+		return t('account.priceUpdate.skippedSummary', {
+			balance: formatMoney(effectiveTotalCents)
+		});
+	});
 	const allocationSummary = $derived.by(() => {
 		let total = 0n;
 		let invalid = false;
-		const openDocs = account?.outstanding ?? [];
+		const openDocs = effectiveOpenDocs;
 		const openById = new Map<string, bigint>();
 		for (const doc of openDocs) {
 			openById.set(doc.id, parseCents(doc.outstanding) ?? 0n);
@@ -626,6 +768,49 @@
 		const creditSurplus = remainder > openAfterManual ? remainder - openAfterManual : 0n;
 		return { total, invalid, overflow, autoFifo, creditSurplus };
 	});
+	const collectionPreviewTicket = $derived.by<ReceiptPreviewTicket | null>(() => {
+		if (party !== 'customer' || activeForm !== 'primary' || !account) return null;
+		if (hasPriceUpdateFlow && collectionStep === 1 && !applyPriceUpdates) return null;
+		const applyingUpdates = hasPriceUpdateFlow && applyPriceUpdates;
+		const paymentCents = amountCents !== null && amountCents > 0n ? amountCents : 0n;
+		const explicitAllocations = effectiveOpenDocs.flatMap((doc) => {
+			const raw = (allocations[doc.id] ?? '').trim();
+			if (!raw) return [];
+			const cents = parseCents(raw);
+			if (cents === null || cents <= 0n) return [];
+			return [{ sale_id: doc.id, amount: raw }];
+		});
+		const data = buildReceiptPreview({
+			openSales: (account?.outstanding ?? []).map((doc) => ({
+				sale_id: doc.id,
+				doc_number: doc.docNumber,
+				outstanding: doc.outstanding,
+				completed_at: doc.completed_at
+			})),
+			previewSales: effectivePreviewSales,
+			applyPriceUpdates: applyingUpdates,
+			paymentCents,
+			allocations: explicitAllocations
+		});
+		return {
+			data,
+			customerName: customerName ?? t('common.customer'),
+			receiptDocNumber: null,
+			debitNoteNumbers: [],
+			methodLabel: selectedMethod
+				? `${selectedMethod.name} ${adapter.primary.walletArrow} ${selectedMethod.wallet_name}`
+				: null,
+			note: note.trim() || null,
+			paid: false
+		};
+	});
+
+	function customerBalanceLabel(value: string): string {
+		const cents = parseCents(value) ?? 0n;
+		if (cents < 0n) return t('account.balance.inFavor');
+		if (cents === 0n) return t('account.balance.settled');
+		return t('account.balance.owes');
+	}
 
 	function balanceHint(value: string): string {
 		if (value.startsWith('-')) return t(adapter.negativeHint);
@@ -676,6 +861,10 @@
 		note = '';
 		allocations = {};
 		manualAllocations = false;
+		amountEdited = false;
+		applyPriceUpdates = true;
+		collectionStep = 2;
+		emitKey = null;
 		primaryError = null;
 		idempotencyKey = null;
 	}
@@ -692,8 +881,55 @@
 		activeForm = activeForm === next ? null : next;
 		if (activeForm === 'primary') {
 			manualAllocations = false;
+			primaryError = null;
+			amountEdited = false;
+			applyPriceUpdates = true;
+			collectionStep = hasPriceUpdateFlow ? 1 : 2;
 		}
 	}
+
+	function goToPaymentStep() {
+		collectionStep = 2;
+		manualAllocations = false;
+		if (!amountEdited) {
+			amount = effectiveTotalCents > 0n ? formatCents(effectiveTotalCents) : '';
+		}
+	}
+
+	function backToReviewStep() {
+		collectionStep = 1;
+	}
+
+	function fillUpdatedTotal() {
+		amount = effectiveTotalCents > 0n ? formatCents(effectiveTotalCents) : '';
+		amountEdited = false;
+		manualAllocations = false;
+	}
+
+	onMount(() => {
+		let cancelled = false;
+		if (party === 'customer') {
+			api
+				.me()
+				.then((user) => {
+					if (!cancelled) callerRole = user.role;
+				})
+				.catch(() => {
+					if (!cancelled) callerRole = null;
+				});
+		}
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	onDestroy(() => {
+		onCollectionPreviewChange?.(null);
+	});
+
+	$effect(() => {
+		onCollectionPreviewChange?.(collectionPreviewTicket);
+	});
 
 	const statementLastPage = $derived(
 		account ? Math.max(1, Math.ceil(account.entries_total / STATEMENT_PAGE_SIZE)) : 1
@@ -725,9 +961,12 @@
 
 			// The ledger opens on its newest entry in a single request: the server
 			// pages from the end, so there is no second round-trip to reach it.
-			const [nextAccount, nextMethods] = await Promise.all([
+			const [nextAccount, nextMethods, nextPricePreview] = await Promise.all([
 				adapter.loadAccount(id, STATEMENT_PAGE_SIZE, 0),
-				api.listPaymentMethods()
+				api.listPaymentMethods(),
+				party === 'customer'
+					? api.getCustomerPriceUpdatePreview(id).catch(() => null)
+					: Promise.resolve(null)
 			]);
 			if (seq !== loadSeq) return;
 
@@ -735,6 +974,7 @@
 			statementPage = 1;
 			// A method on a deactivated wallet is no longer a way to take money.
 			methods = nextMethods.filter((m) => m.is_active && m.wallet_is_active);
+			if (party === 'customer') pricePreview = nextPricePreview;
 		} catch (error) {
 			if (seq !== loadSeq) return;
 			loadError = failure(error, adapter.loadErrorFallback);
@@ -753,6 +993,7 @@
 		activeForm = null;
 		selectedDoc = null;
 		account = null;
+		pricePreview = null;
 		statementPage = 1;
 		lastOutcome = null;
 		paymentMethodId = '';
@@ -763,10 +1004,16 @@
 	});
 
 	$effect(() => {
+		if (activeForm !== 'primary' || !hasPriceUpdateFlow) return;
+		if (amountEdited) return;
+		amount = effectiveTotalCents > 0n ? formatCents(effectiveTotalCents) : '';
+	});
+
+	$effect(() => {
 		if (manualAllocations || activeForm !== 'primary' || !account) return;
 		const cents = amountCents;
 		allocations =
-			cents !== null && cents > 0n ? adapter.allocateOldest(cents, account.outstanding) : {};
+			cents !== null && cents > 0n ? adapter.allocateOldest(cents, effectiveOpenDocs) : {};
 	});
 
 	function prefillOldestFirst() {
@@ -775,7 +1022,7 @@
 			allocations = {};
 			return;
 		}
-		allocations = adapter.allocateOldest(amountCents, account.outstanding);
+		allocations = adapter.allocateOldest(amountCents, effectiveOpenDocs);
 	}
 
 	function clearAllocations() {
@@ -790,6 +1037,7 @@
 
 	async function submitPrimary(event: SubmitEvent) {
 		event.preventDefault();
+		if (hasPriceUpdateFlow && collectionStep === 1) return;
 		if (submitting || !selectedMethod || !amount.trim()) return;
 
 		primaryError = null;
@@ -803,7 +1051,7 @@
 			primaryError = t('validation.decimal', { decimals: 2 });
 			return;
 		}
-		const openDocIds = new Set(account?.outstanding.map((doc) => doc.id) ?? []);
+		const openDocIds = new Set(effectiveOpenDocs.map((doc) => doc.id));
 		const allocationList: { docId: string; amount: string }[] = [];
 		for (const [docId, raw] of Object.entries(allocations)) {
 			const trimmed = raw.trim();
@@ -818,6 +1066,34 @@
 			allocationList.push({ docId, amount: normalized });
 		}
 
+		const applyingUpdates = party === 'customer' && hasPriceUpdateFlow && applyPriceUpdates;
+		let applyPriceUpdatesPayload: boolean | undefined;
+		let expectedPriceAdjustmentTotal: string | undefined;
+		if (party === 'customer' && hasPriceUpdateFlow) {
+			if (applyingUpdates) {
+				const expected = computeTouchedPriceUpdates({
+					amount: normalizedAmount,
+					allocations: allocationList.map((allocation) => ({
+						sale_id: allocation.docId,
+						amount: allocation.amount
+					})),
+					openSales: (account?.outstanding ?? []).map((doc) => ({
+						sale_id: doc.id,
+						outstanding: doc.outstanding,
+						completed_at: doc.completed_at
+					})),
+					previewSales: pendingSales.map((sale) => ({
+						sale_id: sale.sale_id,
+						delta_total: sale.delta_total
+					}))
+				});
+				applyPriceUpdatesPayload = true;
+				expectedPriceAdjustmentTotal = expected.expectedAdjustmentTotal;
+			} else {
+				applyPriceUpdatesPayload = false;
+			}
+		}
+
 		submitting = true;
 		let recorded: RecordedOutcome;
 		try {
@@ -828,28 +1104,132 @@
 				allocations: allocationList,
 				reference_number: optionalTrimmed(referenceNumber),
 				note: note.trim() || undefined,
-				idempotency_key: idempotencyKey
+				idempotency_key: idempotencyKey,
+				apply_price_updates: applyPriceUpdatesPayload,
+				expected_price_adjustment_total: expectedPriceAdjustmentTotal
 			});
 		} catch (error) {
 			// Keep the idempotency key so a retry replays this intended movement.
 			primaryError = failure(error, adapter.primary.errorFallback);
 			submitting = false;
+			if (error instanceof ApiError && error.status === 409 && hasPriceUpdateFlow) {
+				try {
+					await Promise.all([loadAccount(entityId), onMutated()]);
+				} catch {
+					// Keep the drift message on screen even if the refresh fails.
+				}
+			}
 			return;
 		}
 
 		// Clear the key and form before refreshing so a refresh failure cannot
 		// invite a second POST for a movement that already landed.
+		const outcomeDebitNotes = (recorded.emitted_debit_notes ?? []).map((note) => ({
+			id: note.id,
+			docNumber: note.doc_number,
+			saleId: note.sale_id ?? null,
+			saleDocNumber: note.sale_doc_number ?? null
+		}));
 		lastOutcome = {
 			heading: adapter.primary.successHeading,
 			balance: recorded.balance,
 			available_credit: recorded.available_credit,
-			docNumber: recorded.doc_number ?? null
+			docNumber: recorded.doc_number ?? null,
+			receiptId: recorded.receipt_id ?? null,
+			debitNotes: outcomeDebitNotes
 		};
+		if (hasPriceUpdateFlow) {
+			activeForm = null;
+			collectionStep = 2;
+		}
 		resetPrimaryForm();
 		try {
 			await Promise.all([loadAccount(entityId), onMutated()]);
 		} catch (error) {
-			primaryError = failure(error, adapter.primary.refreshFallback);
+			loadError = failure(error, adapter.primary.refreshFallback);
+		} finally {
+			submitting = false;
+		}
+	}
+
+	async function handleDebitNotesEmitted(result: EmitCustomerDebitNotesResponse) {
+		const debitNotes = result.debit_notes.map((note) => ({
+			id: note.id,
+			docNumber: note.doc_number,
+			saleId: note.sale_id ?? null,
+			saleDocNumber: note.sale_doc_number ?? null
+		}));
+		activeForm = null;
+		emitKey = null;
+		try {
+			await Promise.all([loadAccount(entityId), onMutated()]);
+		} catch (error) {
+			loadError = failure(error, adapter.primary.refreshFallback);
+		}
+		lastOutcome = {
+			heading: 'account.priceUpdate.applied',
+			balance: account?.balance ?? displayBalance,
+			available_credit: account?.available_credit ?? displayCredit,
+			docNumber: null,
+			debitNotes,
+			debitNoteTotal: result.total_delta
+		};
+	}
+
+	async function emitDebitNotesOnly() {
+		if (
+			party !== 'customer' ||
+			!isOwner ||
+			submitting ||
+			!hasPriceUpdateFlow ||
+			!applyPriceUpdates
+		) {
+			return;
+		}
+		primaryError = null;
+		lastOutcome = null;
+		submitting = true;
+		try {
+			const key = emitKey ?? newIdempotencyKey();
+			emitKey = key;
+			const result = await api.emitCustomerDebitNotes(
+				entityId,
+				{
+					sale_ids: pendingSales.map((sale) => sale.sale_id),
+					note: note.trim() || undefined
+				},
+				key
+			);
+			emitKey = null;
+			const debitNotes = result.debit_notes.map((noteResult) => ({
+				id: noteResult.id,
+				docNumber: noteResult.doc_number,
+				saleId: noteResult.sale_id ?? null,
+				saleDocNumber: noteResult.sale_doc_number ?? null
+			}));
+			activeForm = null;
+			try {
+				await Promise.all([loadAccount(entityId), onMutated()]);
+			} catch (error) {
+				loadError = failure(error, adapter.primary.refreshFallback);
+			}
+			lastOutcome = {
+				heading: 'account.priceUpdate.applied',
+				balance: account?.balance ?? displayBalance,
+				available_credit: account?.available_credit ?? displayCredit,
+				docNumber: null,
+				debitNotes,
+				debitNoteTotal: result.total_delta
+			};
+		} catch (error) {
+			primaryError = failure(error, 'account.priceUpdate.applyFailed');
+			if (error instanceof ApiError && error.status === 409) {
+				try {
+					await Promise.all([loadAccount(entityId), onMutated()]);
+				} catch {
+					// Keep the server message even when the refresh fails.
+				}
+			}
 		} finally {
 			submitting = false;
 		}
@@ -906,24 +1286,62 @@
 	}
 </script>
 
-<!-- Balance & Available credit + payment action toolbar -->
+<!-- Unified balance card (customer) / balance + credit cards (supplier) + actions -->
 <section class="grid gap-3 border-b border-border px-4 pb-4">
-	<div class="grid grid-cols-2 gap-3">
-		<div class="rounded-lg border border-border bg-muted/30 p-3">
-			<div class="text-xs text-muted-foreground">{t('common.balance')}</div>
-			<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">
-				{formatMoney(displayBalance)}
+	{#if party === 'customer'}
+		<div class="grid gap-2.5 rounded-lg border border-border bg-card p-3">
+			<div class="flex flex-wrap items-start justify-between gap-3">
+				<div>
+					<div class="text-xs text-muted-foreground">{t('common.balance')}</div>
+					<div class="mt-0.5 text-2xl font-semibold tracking-tight tabular-nums">
+						{formatMoney(displayBalance)}
+					</div>
+					<div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+						<Badge
+							variant={balanceCents < 0n ? 'outline' : balanceCents === 0n ? 'secondary' : 'destructive'}
+							class="text-[11px]"
+						>
+							{customerBalanceLabel(displayBalance)}
+						</Badge>
+						{#if balanceCents < 0n}
+							<span>{t('account.balance.inFavorNote')}</span>
+						{/if}
+					</div>
+				</div>
 			</div>
-			<div class="text-[11px] text-muted-foreground">{balanceHint(displayBalance)}</div>
+			{#if pendingPriceTotalCents !== 0n}
+				<div
+					class="flex items-start gap-2 rounded-md border border-warn/45 bg-warn/12 px-2.5 py-2 text-xs leading-snug"
+					data-tone="warn"
+				>
+					<span class="mt-1 size-2 shrink-0 rounded-full bg-warn" aria-hidden="true"></span>
+					<p>
+						{t('account.balance.pendingPriceUpdate', {
+							delta: signedMoney(formatCents(pendingPriceTotalCents)),
+							total: formatMoney(pendingUpdatedBalanceCents)
+						})}
+					</p>
+				</div>
+			{/if}
 		</div>
-		<div class="rounded-lg border border-border bg-muted/30 p-3">
-			<div class="text-xs text-muted-foreground">{t('account.availableCredit')}</div>
-			<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">
-				{formatMoney(displayCredit)}
+	{:else}
+		<div class="grid grid-cols-2 gap-3">
+			<div class="rounded-lg border border-border bg-muted/30 p-3">
+				<div class="text-xs text-muted-foreground">{t('common.balance')}</div>
+				<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">
+					{formatMoney(displayBalance)}
+				</div>
+				<div class="text-[11px] text-muted-foreground">{balanceHint(displayBalance)}</div>
 			</div>
-			<div class="text-[11px] text-muted-foreground">{t('account.advanceCredit')}</div>
+			<div class="rounded-lg border border-border bg-muted/30 p-3">
+				<div class="text-xs text-muted-foreground">{t('account.availableCredit')}</div>
+				<div class="mt-0.5 text-xl font-semibold tracking-tight tabular-nums">
+					{formatMoney(displayCredit)}
+				</div>
+				<div class="text-[11px] text-muted-foreground">{t('account.advanceCredit')}</div>
+			</div>
 		</div>
-	</div>
+	{/if}
 
 	<div class="flex flex-wrap items-center gap-2" data-slot="account-actions">
 		<Button
@@ -936,16 +1354,47 @@
 		>
 			{t(adapter.primary.action)}
 		</Button>
-		<Button
-			type="button"
-			size="sm"
-			variant={activeForm === 'refund' ? 'secondary' : 'outline'}
-			aria-pressed={activeForm === 'refund'}
-			class={cn(activeForm === 'refund' && 'border-primary')}
-			onclick={() => toggleForm('refund')}
-		>
-			{t('account.refundCredit')}
-		</Button>
+		{#if party === 'customer' && availableCreditCents > 0n}
+			<Button
+				type="button"
+				size="sm"
+				variant={activeForm === 'refund' ? 'secondary' : 'outline'}
+				aria-pressed={activeForm === 'refund'}
+				class={cn(activeForm === 'refund' && 'border-primary')}
+				onclick={() => toggleForm('refund')}
+			>
+				{t('account.refundCredit')}
+			</Button>
+		{:else if party === 'supplier'}
+			<Button
+				type="button"
+				size="sm"
+				variant={activeForm === 'refund' ? 'secondary' : 'outline'}
+				aria-pressed={activeForm === 'refund'}
+				class={cn(activeForm === 'refund' && 'border-primary')}
+				onclick={() => toggleForm('refund')}
+			>
+				{t('account.refundCredit')}
+			</Button>
+		{/if}
+		{#if party === 'customer' && isOwner && priceUpdatesEnabled && pendingSales.length > 0}
+			<Button
+				type="button"
+				size="sm"
+				variant="outline"
+				aria-pressed={activeForm === 'review'}
+				class={cn(activeForm === 'review' && 'border-primary ring-2 ring-ring')}
+				onclick={() => toggleForm('review')}
+			>
+				{t('account.updatePricesOnly')}
+				<Badge
+					variant="outline"
+					class="border-warn/45 bg-warn/15 px-1.5 text-[10px] uppercase tracking-wide"
+				>
+					{t('enums.role.owner')}
+				</Badge>
+			</Button>
+		{/if}
 	</div>
 
 	{#if loadError}
@@ -958,15 +1407,62 @@
 			class="rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs"
 			role="status"
 		>
-			<strong>{t(lastOutcome.heading)}</strong>
-			{#if outcomePayDocNumber}
-				<span class="mx-1 font-mono font-medium tabular-nums">{outcomePayDocNumber}</span>
-			{/if}
-			{t('common.balance')}: <span class="tabular-nums font-medium"
-				>{formatMoney(lastOutcome.balance)}</span
-			>
-			· {t('account.availableCredit')}:
-			<span class="tabular-nums font-medium">{formatMoney(lastOutcome.available_credit)}</span>.
+			<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+				<strong>{t(lastOutcome.heading)}</strong>
+				{#if outcomePayDocNumber}
+					{#if lastOutcome.receiptId && party === 'customer'}
+						<a
+							href={buildPdfUrl(customerReceiptPdfPath(entityId, lastOutcome.receiptId), {
+								lang: currentLocale()
+							})}
+							target="_blank"
+							rel="noopener"
+							class="font-mono font-medium underline-offset-2 hover:underline"
+						>
+							{outcomePayDocNumber}
+						</a>
+					{:else}
+						<span class="font-mono font-medium tabular-nums">{outcomePayDocNumber}</span>
+					{/if}
+				{/if}
+				{#if lastOutcome.debitNotes?.length}
+					{#each lastOutcome.debitNotes as noteOutcome (noteOutcome.id)}
+						{@const dnLabel = formatDocNumber('debit_note', noteOutcome.docNumber)}
+						{#if dnLabel}
+							<a
+								href={buildPdfUrl(customerDebitNotePdfPath(entityId, noteOutcome.id), {
+									lang: currentLocale()
+								})}
+								target="_blank"
+								rel="noopener"
+								title={t('account.debitNote')}
+								class="font-mono font-medium underline-offset-2 hover:underline"
+							>
+								{dnLabel}
+							</a>
+						{/if}
+					{/each}
+				{/if}
+				{#if lastOutcome.balance}
+					<span>
+						{t('common.balance')}:
+						<span class="font-medium tabular-nums">{formatMoney(lastOutcome.balance)}</span>
+					</span>
+				{/if}
+				{#if lastOutcome.available_credit}
+					<span>
+						· {t('account.availableCredit')}:
+						<span class="font-medium tabular-nums">
+							{formatMoney(lastOutcome.available_credit)}
+						</span>
+					</span>
+				{/if}
+				{#if lastOutcome.debitNoteTotal}
+					<span class="font-medium tabular-nums">
+						· {signedMoney(lastOutcome.debitNoteTotal)}
+					</span>
+				{/if}
+			</div>
 		</div>
 	{/if}
 
@@ -975,213 +1471,499 @@
 			class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
 			onsubmit={submitPrimary}
 		>
-			<div class="flex items-center justify-between gap-2">
-				<h3 class="text-sm font-semibold">{t(adapter.primary.action)}</h3>
-				<Button
-					type="button"
-					variant="ghost"
-					size="xs"
-					disabled={submitting}
-					onclick={() => (activeForm = null)}
+			{#if hasPriceUpdateFlow}
+				<div
+					class="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/35 p-1.5"
 				>
-					{t('common.close')}
-				</Button>
-			</div>
-
-			<div class="grid gap-3 sm:grid-cols-2">
-				<div class="grid gap-1.5">
-					<Label for={adapter.primary.methodId}>{t('account.paymentMethod')}</Label>
-					{#if methods.length === 0}
-						<p class="text-xs text-destructive">
-							{t('account.noMethods')}
-							<a href="/settings/payments" class="text-primary underline"
-								>{t('account.noMethodsLink')}</a
+					<div
+						class="flex min-w-0 flex-1 items-center gap-1.5"
+						role="tablist"
+						aria-label={t('account.collection.stepsLabel')}
+					>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={collectionStep === 1}
+							class={cn(
+								'flex min-w-0 items-center gap-2 rounded-md border px-2 py-1 text-left transition-colors',
+								collectionStep === 1
+									? 'border-border bg-card text-foreground shadow-xs'
+									: 'border-transparent text-muted-foreground hover:text-foreground'
+							)}
+							onclick={backToReviewStep}
+						>
+							<span
+								class={cn(
+									'grid size-5 shrink-0 place-items-center rounded-full text-[10px] font-semibold',
+									collectionStep === 1
+										? 'bg-primary text-primary-foreground'
+										: 'bg-muted text-muted-foreground'
+								)}
+								>1</span
 							>
-							{t('account.noMethodsAfter')}
-						</p>
-					{:else}
-						<Select.Root type="single" bind:value={paymentMethodId}>
-							<Select.Trigger id={adapter.primary.methodId} class="w-full" disabled={submitting}>
-								{selectedMethod?.name ?? t('account.chooseMethod')}
-							</Select.Trigger>
-							<Select.Content>
-								{#each methods as method (method.id)}
-									<Select.Item value={method.id} label={method.name}>
-										{method.name}
-										<span class="text-xs text-muted-foreground">
-											{adapter.primary.walletArrow} {method.wallet_name}
-										</span>
-									</Select.Item>
-								{/each}
-							</Select.Content>
-						</Select.Root>
-					{/if}
-				</div>
-
-				<div class="grid gap-1.5">
-					<Label for={adapter.primary.amountId}>{t('account.amount')}</Label>
-					<Input
-						id={adapter.primary.amountId}
-						type="text"
-						inputmode="decimal"
-						placeholder="0.00"
-						bind:value={amount}
-						required
-						disabled={submitting}
-						class="tabular-nums"
-					/>
-				</div>
-			</div>
-
-			<div class="grid gap-3 sm:grid-cols-2">
-				<div class="grid gap-1.5">
-					<Label for={adapter.primary.referenceId}>{t('account.referenceNumber')}</Label>
-					<Input
-						id={adapter.primary.referenceId}
-						type="text"
-						placeholder={t('account.referencePlaceholder')}
-						bind:value={referenceNumber}
-						maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
-						disabled={submitting}
-					/>
-				</div>
-
-				<div class="grid gap-1.5">
-					<Label for={adapter.primary.noteId}>{t('common.note')}</Label>
-					<Input
-						id={adapter.primary.noteId}
-						type="text"
-						placeholder={t(adapter.primary.notePlaceholder)}
-						bind:value={note}
-						maxlength={240}
-						disabled={submitting}
-					/>
-				</div>
-			</div>
-
-			{#if account && account.outstanding.length > 0}
-				<div class="grid gap-2">
-					<div class="flex items-center justify-between gap-2">
-						<span class="text-xs font-medium text-muted-foreground">
-							{t(adapter.primary.allocateHeading)}
-						</span>
-						<div class="flex gap-1.5">
-							<Button
-								type="button"
-								variant="outline"
-								size="xs"
-								disabled={submitting || amountCents === null || amountCents <= 0n}
-								onclick={prefillOldestFirst}
+							<span class="truncate text-xs font-medium">{t('account.collection.reviewStep')}</span>
+						</button>
+						<span class="h-px min-w-2 flex-1 bg-border" aria-hidden="true"></span>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={collectionStep === 2}
+							class={cn(
+								'flex min-w-0 items-center gap-2 rounded-md border px-2 py-1 text-left transition-colors',
+								collectionStep === 2
+									? 'border-border bg-card text-foreground shadow-xs'
+									: 'border-transparent text-muted-foreground hover:text-foreground'
+							)}
+							onclick={goToPaymentStep}
+						>
+							<span
+								class={cn(
+									'grid size-5 shrink-0 place-items-center rounded-full text-[10px] font-semibold',
+									collectionStep === 2
+										? 'bg-primary text-primary-foreground'
+										: collectionStep === 1
+											? 'bg-primary/20 text-primary'
+											: 'bg-muted text-muted-foreground'
+								)}
+								>2</span
 							>
-								{t('account.oldestFirst')}
-							</Button>
-							<Button
-								type="button"
-								variant="ghost"
-								size="xs"
-								disabled={submitting}
-								onclick={clearAllocations}
-							>
-								{t('common.clear')}
-							</Button>
-						</div>
+							<span class="truncate text-xs font-medium">{t('account.collection.paymentStep')}</span>
+						</button>
 					</div>
+					<Button
+						type="button"
+						variant="ghost"
+						size="xs"
+						disabled={submitting}
+						onclick={() => (activeForm = null)}
+					>
+						{t('common.close')}
+					</Button>
+				</div>
+			{:else}
+				<div class="flex items-center justify-between gap-2">
+					<h3 class="text-sm font-semibold">{t(adapter.primary.action)}</h3>
+					<Button
+						type="button"
+						variant="ghost"
+						size="xs"
+						disabled={submitting}
+						onclick={() => (activeForm = null)}
+					>
+						{t('common.close')}
+					</Button>
+				</div>
+			{/if}
 
-					<div class="grid gap-2 rounded-md border border-border bg-background/40 p-2.5">
-						{#each account.outstanding as doc (doc.id)}
-							{@const openDocNumber = formatDocNumber(adapter.chargeDocKind, doc.docNumber)}
-							<div class="flex items-center justify-between gap-3 text-xs">
-								<div class="min-w-0">
-									{#if openDocNumber || isOverdueDate(doc.due_date, todayIso)}
+			{#if hasPriceUpdateFlow && collectionStep === 1}
+				<div class="grid gap-3">
+					{#if canWaive}
+						<label
+							class="grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-md border border-primary/35 bg-primary/[0.07] p-2.5"
+						>
+							<input
+								type="checkbox"
+								class="mt-0.5 size-4 accent-primary"
+								bind:checked={applyPriceUpdates}
+								disabled={submitting}
+							/>
+							<span class="grid gap-0.5">
+								<span class="flex flex-wrap items-center gap-1.5 text-sm font-semibold leading-tight">
+									{t('account.priceUpdate.applyToggle')}
+									<Badge
+										variant="outline"
+										class="border-warn/45 bg-warn/15 text-[10px] uppercase tracking-wide"
+									>
+										{t('enums.role.owner')}
+									</Badge>
+								</span>
+								<span class="text-xs text-muted-foreground">{applyToggleSummary}</span>
+							</span>
+						</label>
+					{:else}
+						<div
+							class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-md border border-border bg-muted/40 p-2.5"
+						>
+							<input type="checkbox" class="mt-0.5 size-4 accent-primary" checked disabled />
+							<span class="grid gap-0.5">
+								<span class="text-sm font-semibold leading-tight">
+									{t('account.priceUpdate.applyToggle')}
+								</span>
+								<span class="text-xs text-muted-foreground">{applyToggleSummary}</span>
+							</span>
+						</div>
+					{/if}
+
+					<div class="grid gap-2.5">
+						{#each pendingSales as sale (sale.sale_id)}
+							{@const percent = formatUnpaidPercent(sale.unpaid_ratio)}
+							{@const updatedDue = applyPriceUpdates
+								? sale.updated_outstanding
+								: sale.base_outstanding}
+							<article class="overflow-hidden rounded-md border border-border bg-background/60">
+								<div class="flex items-start justify-between gap-3 p-2.5">
+									<div class="min-w-0">
 										<div class="flex flex-wrap items-center gap-1.5">
-											{#if openDocNumber}
-												<span class="font-mono font-medium text-foreground tabular-nums">
-													{openDocNumber}
+											<span class="font-mono text-xs font-semibold tabular-nums">
+												{formatDocNumber('sale', sale.sale_doc_number) ??
+													sale.sale_id.slice(0, 8)}
+											</span>
+											<Badge variant="secondary" class="text-[10px]">
+												{t('account.priceUpdate.unpaidBadge', { percent })}
+											</Badge>
+											{#if sale.due_date}
+												<span class="text-[11px] text-muted-foreground tabular-nums">
+													{t('account.dueOn', {
+														date: formatIsoDate(sale.due_date, currentLocale())
+													})}
 												</span>
 											{/if}
-											{#if isOverdueDate(doc.due_date, todayIso)}
-												<Badge variant="destructive" class="text-[11px]">
-													{t('common.overdue')}
-												</Badge>
-											{/if}
 										</div>
-									{/if}
-									<div class="text-muted-foreground">
-										{formatDateTime(doc.completed_at)} · {t('account.due')}
-										<span class="tabular-nums font-medium">{formatMoney(doc.outstanding)}</span>
-										{#if doc.due_date}
-											· {t('account.dueOn', { date: formatIsoDate(doc.due_date, currentLocale()) })}
-										{/if}
+									</div>
+									<div class="shrink-0 text-right">
+										<div class="text-sm font-semibold tabular-nums">
+											{formatMoney(updatedDue)}
+										</div>
+										<div
+											class={cn(
+												'text-[11px] font-semibold tabular-nums',
+												applyPriceUpdates ? 'text-primary' : 'text-muted-foreground'
+											)}
+										>
+											{applyPriceUpdates
+												? signedMoney(sale.delta_total)
+												: t('account.priceUpdate.notApplied')}
+										</div>
 									</div>
 								</div>
-								<Input
-									type="text"
-									inputmode="decimal"
-									placeholder="0.00"
-									aria-label={t(adapter.allocationFor, {
-										when: formatDateTime(doc.completed_at),
-										amount: formatMoney(doc.outstanding)
-									})}
-									class="h-8 w-28 text-right text-xs tabular-nums"
-									disabled={submitting}
-									value={allocations[doc.id] ?? ''}
-									oninput={(e) => {
-										manualAllocations = true;
-										allocations[doc.id] = (e.target as HTMLInputElement).value;
-									}}
-								/>
-							</div>
+								<ul class="border-t border-dashed border-border px-2.5">
+									{#each sale.items as item (item.sale_item_id)}
+										{@const qty = `${Number(item.net_quantity)}${item.unit_code ? ` ${item.unit_code}` : ''}`}
+										<li class="flex items-baseline justify-between gap-3 py-1.5 text-xs">
+											<span class="grid min-w-0 gap-0.5">
+												<span class="break-words font-medium">{item.product_name}</span>
+												<span class="text-[11px] text-muted-foreground tabular-nums">
+													{#if percent === '100'}
+														{t('account.priceUpdate.lineMeta', {
+															quantity: qty,
+															previous: formatMoney(item.previous_unit_price),
+															new: formatMoney(item.new_unit_price)
+														})}
+													{:else}
+														{t('account.priceUpdate.lineMetaUnpaid', {
+															quantity: qty,
+															unpaidPercent: percent,
+															previous: formatMoney(item.previous_unit_price),
+															new: formatMoney(item.new_unit_price)
+														})}
+													{/if}
+												</span>
+											</span>
+											<span
+												class={cn(
+													'shrink-0 text-[11px] font-semibold tabular-nums',
+													applyPriceUpdates ? 'text-primary' : 'text-muted-foreground'
+												)}
+											>
+												{applyPriceUpdates
+													? signedMoney(item.delta_amount)
+													: t('account.priceUpdate.notApplied')}
+											</span>
+										</li>
+									{/each}
+								</ul>
+								<div
+									class="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground tabular-nums"
+								>
+									<span>
+										{percent}% · {t('account.priceUpdate.baseDue', {
+											amount: formatMoney(sale.base_outstanding)
+										})}
+									</span>
+									<span>
+										{t('account.priceUpdate.updatedDue')}
+										<strong class="font-semibold text-foreground">
+											{formatMoney(updatedDue)}
+										</strong>
+									</span>
+								</div>
+							</article>
 						{/each}
 					</div>
 
-					<div
-						class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums"
-					>
-						<span>
-							{t('account.allocated', { amount: formatMoney(allocationSummary.total) })}
-							{#if allocationSummary.autoFifo > 0n}
-								· {t('account.autoOldestFirst', {
-									amount: formatMoney(allocationSummary.autoFifo)
-								})}
-							{/if}
-						</span>
-						{#if amountCents !== null && !allocationSummary.invalid}
-							{#if allocationSummary.overflow > 0n}
-								<span class="text-destructive">
-									{t('account.exceedsAmount', {
-										amount: formatMoney(allocationSummary.overflow)
-									})}
-								</span>
-							{:else if allocationSummary.creditSurplus > 0n}
-								<span>
-									{t('account.availableCreditLine', {
-										amount: formatMoney(allocationSummary.creditSurplus)
-									})}
-								</span>
-							{:else if allocationSummary.autoFifo > 0n}
-								<span>{t('account.remainingAutoAllocated')}</span>
-							{:else}
-								<span>
-									{t('account.availableCreditLine', { amount: formatMoney(0n) })}
-								</span>
-							{/if}
+					<div class="flex flex-wrap items-center gap-2">
+						<Button
+							type="button"
+							size="sm"
+							class="min-w-0 flex-1"
+							disabled={submitting}
+							onclick={goToPaymentStep}
+						>
+							{t('account.collection.continueToPayment', {
+								amount: formatMoney(effectiveTotalCents)
+							})}
+						</Button>
+						{#if isOwner}
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								disabled={submitting || !applyPriceUpdates}
+								onclick={emitDebitNotesOnly}
+							>
+								{t('account.collection.emitDebitNoteOnly')}
+							</Button>
 						{/if}
 					</div>
+
+					{#if primaryError}
+						<p class="text-sm text-destructive" role="alert">{primaryError}</p>
+					{/if}
 				</div>
-			{:else if account}
-				<p class="text-xs text-muted-foreground">{t(adapter.primary.emptyOpenDocs)}</p>
-			{/if}
+			{:else}
+				<div class="grid gap-3 sm:grid-cols-2">
+					<div class="grid gap-1.5">
+						<Label for={adapter.primary.methodId}>
+							{hasPriceUpdateFlow
+								? t('account.collection.paymentMethodWallet')
+								: t('account.paymentMethod')}
+						</Label>
+						{#if methods.length === 0}
+							<p class="text-xs text-destructive">
+								{t('account.noMethods')}
+								<a href="/settings/payments" class="text-primary underline"
+									>{t('account.noMethodsLink')}</a
+								>
+								{t('account.noMethodsAfter')}
+							</p>
+						{:else}
+							<Select.Root type="single" bind:value={paymentMethodId}>
+								<Select.Trigger id={adapter.primary.methodId} class="w-full" disabled={submitting}>
+									{selectedMethod?.name ?? t('account.chooseMethod')}
+								</Select.Trigger>
+								<Select.Content>
+									{#each methods as method (method.id)}
+										<Select.Item value={method.id} label={method.name}>
+											{method.name}
+											<span class="text-xs text-muted-foreground">
+												{adapter.primary.walletArrow} {method.wallet_name}
+											</span>
+										</Select.Item>
+									{/each}
+								</Select.Content>
+							</Select.Root>
+						{/if}
+					</div>
 
-			{#if primaryError}
-				<p class="text-sm text-destructive" role="alert">{primaryError}</p>
-			{/if}
+					<div class="grid gap-1.5">
+						<div class="flex items-center justify-between gap-2">
+							<Label for={adapter.primary.amountId}>{t('account.amount')}</Label>
+							{#if hasPriceUpdateFlow}
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									disabled={submitting}
+									onclick={fillUpdatedTotal}
+								>
+									{t('account.priceUpdate.updatedDue')}
+								</Button>
+							{/if}
+						</div>
+						<Input
+							id={adapter.primary.amountId}
+							type="text"
+							inputmode="decimal"
+							placeholder="0.00"
+							bind:value={amount}
+							oninput={() => (amountEdited = true)}
+							required
+							disabled={submitting}
+							class="tabular-nums"
+						/>
+					</div>
+				</div>
 
-			<div class="flex justify-end">
-				<Button type="submit" size="sm" disabled={submitting || !selectedMethod || !amount.trim()}>
-					{submitting ? t('account.recording') : t(adapter.primary.submit)}
-				</Button>
-			</div>
+				<div class="grid gap-3 sm:grid-cols-2">
+					<div class="grid gap-1.5">
+						<Label for={adapter.primary.referenceId}>{t('account.referenceNumber')}</Label>
+						<Input
+							id={adapter.primary.referenceId}
+							type="text"
+							placeholder={t('account.referencePlaceholder')}
+							bind:value={referenceNumber}
+							maxlength={PAYMENT_REFERENCE_MAX_LENGTH}
+							disabled={submitting}
+						/>
+					</div>
+
+					<div class="grid gap-1.5">
+						<Label for={adapter.primary.noteId}>{t('common.note')}</Label>
+						<Input
+							id={adapter.primary.noteId}
+							type="text"
+							placeholder={t(adapter.primary.notePlaceholder)}
+							bind:value={note}
+							maxlength={240}
+							disabled={submitting}
+						/>
+					</div>
+				</div>
+
+				{#if account && effectiveOpenDocs.length > 0}
+					<div class="grid gap-2">
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-xs font-medium text-muted-foreground">
+								{hasPriceUpdateFlow
+									? t('account.collection.autoFifo')
+									: t(adapter.primary.allocateHeading)}
+							</span>
+							<div class="flex gap-1.5">
+								<Button
+									type="button"
+									variant="outline"
+									size="xs"
+									disabled={submitting || amountCents === null || amountCents <= 0n}
+									onclick={prefillOldestFirst}
+								>
+									{t('account.oldestFirst')}
+								</Button>
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									disabled={submitting}
+									onclick={clearAllocations}
+								>
+									{t('common.clear')}
+								</Button>
+							</div>
+						</div>
+
+						<div class="grid gap-2 rounded-md border border-border bg-background/40 p-2.5">
+							{#each effectiveOpenDocs as doc (doc.id)}
+								{@const openDocNumber = formatDocNumber(adapter.chargeDocKind, doc.docNumber)}
+								<div class="flex items-center justify-between gap-3 text-xs">
+									<div class="min-w-0">
+										{#if openDocNumber || isOverdueDate(doc.due_date, todayIso)}
+											<div class="flex flex-wrap items-center gap-1.5">
+												{#if openDocNumber}
+													<span class="font-mono font-medium text-foreground tabular-nums">
+														{openDocNumber}
+													</span>
+												{/if}
+												{#if isOverdueDate(doc.due_date, todayIso)}
+													<Badge variant="destructive" class="text-[11px]">
+														{t('common.overdue')}
+													</Badge>
+												{/if}
+											</div>
+										{/if}
+										<div class="text-muted-foreground">
+											{formatDateTime(doc.completed_at)} · {t('account.due')}
+											<span class="tabular-nums font-medium">{formatMoney(doc.outstanding)}</span>
+											{#if doc.due_date}
+												· {t('account.dueOn', { date: formatIsoDate(doc.due_date, currentLocale()) })}
+											{/if}
+										</div>
+									</div>
+									<Input
+										type="text"
+										inputmode="decimal"
+										placeholder="0.00"
+										aria-label={t(adapter.allocationFor, {
+											when: formatDateTime(doc.completed_at),
+											amount: formatMoney(doc.outstanding)
+										})}
+										class="h-8 w-28 text-right text-xs tabular-nums"
+										disabled={submitting}
+										value={allocations[doc.id] ?? ''}
+										oninput={(e) => {
+											manualAllocations = true;
+											allocations[doc.id] = (e.target as HTMLInputElement).value;
+										}}
+									/>
+								</div>
+							{/each}
+						</div>
+
+						<div
+							class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums"
+						>
+							<span>
+								{t('account.allocated', { amount: formatMoney(allocationSummary.total) })}
+								{#if allocationSummary.autoFifo > 0n}
+									· {t('account.autoOldestFirst', {
+										amount: formatMoney(allocationSummary.autoFifo)
+									})}
+								{/if}
+							</span>
+							{#if amountCents !== null && !allocationSummary.invalid}
+								{#if allocationSummary.overflow > 0n}
+									<span class="text-destructive">
+										{t('account.exceedsAmount', {
+											amount: formatMoney(allocationSummary.overflow)
+										})}
+									</span>
+								{:else if allocationSummary.creditSurplus > 0n}
+									<span>
+										{t('account.availableCreditLine', {
+											amount: formatMoney(allocationSummary.creditSurplus)
+										})}
+									</span>
+								{:else if allocationSummary.autoFifo > 0n}
+									<span>{t('account.remainingAutoAllocated')}</span>
+								{:else}
+									<span>
+										{t('account.availableCreditLine', { amount: formatMoney(0n) })}
+									</span>
+								{/if}
+							{/if}
+						</div>
+					</div>
+				{:else if account}
+					<p class="text-xs text-muted-foreground">{t(adapter.primary.emptyOpenDocs)}</p>
+				{/if}
+
+				{#if primaryError}
+					<p class="text-sm text-destructive" role="alert">{primaryError}</p>
+				{/if}
+
+				<div class="flex flex-wrap items-center gap-2">
+					{#if hasPriceUpdateFlow}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={submitting}
+							onclick={backToReviewStep}
+						>
+							{t('account.collection.back')}
+						</Button>
+					{/if}
+					<div class="flex flex-1 justify-end">
+						<Button
+							type="submit"
+							size="sm"
+							disabled={submitting || !selectedMethod || !amount.trim()}
+						>
+							{submitting
+								? t('account.recording')
+								: hasPriceUpdateFlow
+									? t('account.collection.confirmReceipt')
+									: t(adapter.primary.submit)}
+						</Button>
+					</div>
+				</div>
+			{/if}
 		</form>
+	{:else if activeForm === 'review'}
+		<CustomerPriceUpdateReview
+			customerId={entityId}
+			sales={pendingSales}
+			onEmitted={handleDebitNotesEmitted}
+			onClose={() => (activeForm = null)}
+		/>
 	{:else if activeForm === 'refund'}
 		<form
 			class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
@@ -1434,6 +2216,14 @@
 											{entryDocNumber}
 										</span>
 									{/if}
+									{#if item.entry.saleDocNumber}
+										<span class="text-[11px] text-muted-foreground">
+											{t('account.saleRef')}
+											<span class="font-mono font-medium tabular-nums">
+												{formatDocNumber('sale', item.entry.saleDocNumber)}
+											</span>
+										</span>
+									{/if}
 									{#if item.entry.isReversed}
 										<Badge variant="destructive" class="text-[11px]">
 											{t('reversal.reversed')}
@@ -1489,10 +2279,15 @@
 								>
 									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
 										<span class="font-mono text-muted-foreground" aria-hidden="true">↳</span>
-										<Badge variant="outline" class="text-[10px]">{t(adapter.nestedLabel)}</Badge>
+										<Badge variant="outline" class="text-[10px]">{nested.label}</Badge>
 										{#if nestedDocNumber}
 											<span class="font-mono font-medium text-foreground tabular-nums">
 												{nestedDocNumber}
+											</span>
+										{/if}
+										{#if nested.saleDocNumber}
+											<span class="font-mono text-[10px] text-muted-foreground tabular-nums">
+												{formatDocNumber('sale', nested.saleDocNumber)}
 											</span>
 										{/if}
 										{#if nested.isReversed}
@@ -1556,6 +2351,7 @@
 
 <AccountDocumentDialog
 	target={selectedDoc}
+	role={callerRole}
 	onClose={() => (selectedDoc = null)}
 	onMutated={async () => {
 		await Promise.all([loadAccount(entityId), onMutated()]);

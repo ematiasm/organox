@@ -1,6 +1,8 @@
 <script lang="ts">
-	import { api, ApiError, type Customer } from '$lib/api/client';
+	import { api, ApiError, type BusinessProfile, type Customer } from '$lib/api/client';
 	import AccountPanel from '$lib/components/account-panel.svelte';
+	import CustomerReceiptTicketPreview from '$lib/components/customer-receipt-ticket-preview.svelte';
+	import type { ReceiptPreviewTicket } from '$lib/price-updates';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -63,6 +65,38 @@
 	let confirmDeactivate = $state(false);
 	let formError = $state<string | null>(null);
 	let form = $state<Form>(emptyForm());
+	let previewTicket = $state<ReceiptPreviewTicket | null>(null);
+	let narrowPreviewOpen = $state(false);
+	let businessProfile = $state<BusinessProfile | null>(null);
+	let businessProfileRequested = false;
+
+	function handlePreviewChange(next: ReceiptPreviewTicket | null) {
+		previewTicket = next;
+		if (!next) narrowPreviewOpen = false;
+	}
+
+	const businessName = $derived(
+		businessProfile?.trade_name ?? businessProfile?.legal_name ?? null
+	);
+	const businessMeta = $derived.by(() => {
+		const parts = [businessProfile?.address, businessProfile?.tax_id].filter(
+			(part): part is string => Boolean(part)
+		);
+		return parts.length > 0 ? parts.join(' · ') : null;
+	});
+
+	$effect(() => {
+		if (!previewTicket || businessProfile || businessProfileRequested) return;
+		businessProfileRequested = true;
+		api
+			.getBusinessProfile()
+			.then((profile) => {
+				businessProfile = profile;
+			})
+			.catch(() => {
+				businessProfile = null;
+			});
+	});
 
 	function emptyForm(): Form {
 		return { name: '', tax_id: '', email: '', phone: '', credit_limit: '', payment_term_days: '' };
@@ -91,6 +125,8 @@
 		editing = false;
 		confirmDeactivate = false;
 		formError = null;
+		previewTicket = null;
+		narrowPreviewOpen = false;
 		form = customer && !creating ? seededForm(customer) : emptyForm();
 	});
 
@@ -421,7 +457,9 @@
 				entityId={customer.id}
 				balance={customer.balance}
 				availableCredit={customer.available_credit}
+				customerName={customer.name}
 				onMutated={onSaved}
+				onCollectionPreviewChange={handlePreviewChange}
 			/>
 		{:else}
 			<SheetHeader>
@@ -431,3 +469,35 @@
 		{/if}
 	</SheetContent>
 </Sheet>
+
+{#if previewTicket}
+	<div
+		class="fixed top-4 z-[60] hidden w-[360px] min-[1180px]:block"
+		style="right: calc(0.5rem + 42rem + 1rem);"
+	>
+		<CustomerReceiptTicketPreview
+			ticket={previewTicket}
+			{businessName}
+			{businessMeta}
+		/>
+	</div>
+	<div class="fixed right-4 bottom-4 z-[60] min-[1180px]:hidden">
+		{#if !narrowPreviewOpen}
+			<Button type="button" variant="outline" size="sm" onclick={() => (narrowPreviewOpen = true)}>
+				{t('account.receiptPreview.title')}
+			</Button>
+		{/if}
+	</div>
+	{#if narrowPreviewOpen}
+		<div
+			class="fixed inset-x-2 bottom-16 z-[70] max-h-[72vh] overflow-y-auto rounded-lg border border-border bg-popover p-3 shadow-lg min-[1180px]:hidden"
+		>
+			<CustomerReceiptTicketPreview
+				ticket={previewTicket}
+				{businessName}
+				{businessMeta}
+				onClose={() => (narrowPreviewOpen = false)}
+			/>
+		</div>
+	{/if}
+{/if}
