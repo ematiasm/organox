@@ -317,7 +317,15 @@ mod tests {
         assert_pdf_bbox_within_page(&bytes);
 
         if let Some(text) = pdf_text_if_available(&bytes) {
-            let collapsed = collapse_pdf_text(&text).replace('\u{200b}', "");
+            assert!(
+                !text.contains('\u{200b}'),
+                "PDF text must not contain zero-width characters"
+            );
+            assert!(
+                !text.contains('\u{00ad}'),
+                "PDF text must not contain soft hyphens"
+            );
+            let collapsed = collapse_pdf_text(&text);
             for (label, expected) in [
                 ("supplier", &long_supplier),
                 ("external reference", &long_reference),
