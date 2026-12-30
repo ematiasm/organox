@@ -692,10 +692,11 @@ kinds (`wallet`, `customer_ar`, `supplier_ap`, `employee_ap`) leave it `NULL`.
 Five SQL views derive live balances from the ledger with zero duplication
 (`migrations/0001_init.sql:1989-2035`, `migrations/0006_expenses.sql`,
 `migrations/0008_payroll.sql`, and `migrations/0011_debit_notes.sql` for
-`ledger_party_balances`):
+`ledger_party_balances`). `migrations/0014_widen_ledger_aggregate_precision.sql`
+widens all five views' derived money columns to `numeric(20,2)`:
 - `ledger_wallet_balances` (`migrations/0001_init.sql:1989-1996`): per wallet,
   `wallet_id`, `account_id`, and
-  `balance = COALESCE(SUM(debit - credit), 0)::numeric(14,2)`, so debit is
+  `balance = COALESCE(SUM(debit - credit), 0)::numeric(20,2)`, so debit is
   inflow and credit is outflow.
 - `ledger_party_balances` (`migrations/0001_init.sql:2000-2035`): one row per
   `customer_ar` / `supplier_ap` account (`:2035`) with `account_id`,
@@ -703,16 +704,16 @@ Five SQL views derive live balances from the ledger with zero duplication
   `outstanding_total`, and `available_credit`; consumed identically by list,
   detail, receivables/payables reports, and account statement endpoints. Per
   `migrations/0001_init.sql:2004-2019`:
-  - `balance = COALESCE(SUM(CASE WHEN normal_side = 'debit' THEN debit - credit ELSE credit - debit END), 0)::numeric(14,2)`:
+  - `balance = COALESCE(SUM(CASE WHEN normal_side = 'debit' THEN debit - credit ELSE credit - debit END), 0)::numeric(20,2)`:
     `customer_ar` is debit-normal and `supplier_ap` is credit-normal
     (`migrations/0001_init.sql:928-929`), so a positive `customer_ar` balance
     is customer debt and a negative one is credit the business owes the customer;
     a positive `supplier_ap` balance is what the business owes the supplier, and a
     negative one is a prepayment or credit claim against the supplier.
-  - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
-  - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit', 'price_credit') AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(14,2)`.
-  - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`; `price_credit` allocations reduce this just like payments and return credits.
-  - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account where neither source nor target entry is reversed), 0))::numeric(14,2)`. (`price_credit` lines are credit sources but must be fully allocated to `charge` lines, so they contribute zero to available credit.)
+  - `charged_total = COALESCE(SUM(CASE WHEN line_kind = 'charge' AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(20,2)`.
+  - `credited_total = COALESCE(SUM(CASE WHEN line_kind IN ('payment', 'return_credit', 'price_credit') AND entry not reversed THEN debit + credit ELSE 0 END), 0)::numeric(20,2)`.
+  - `outstanding_total = (COALESCE(charged_total, 0) - COALESCE(SUM(ledger_allocations.amount targeting a 'charge' line of this account where neither source nor target entry is reversed), 0))::numeric(20,2)`; `price_credit` allocations reduce this just like payments and return credits.
+  - `available_credit = (COALESCE(credited_total, 0) - COALESCE(SUM(ledger_allocations.amount sourced from a 'payment' or 'return_credit' line of this account where neither source nor target entry is reversed), 0))::numeric(20,2)`. (`price_credit` lines are credit sources but must be fully allocated to `charge` lines, so they contribute zero to available credit.)
   - Together these rules preserve the identity `balance = outstanding_total - available_credit` before and after reversing receipts, payments, credit refunds, credit notes, debit notes, or purchase returns.
 - `ledger_expense_balances` (`migrations/0006_expenses.sql`): one row per
   expense with `expense_id`, `accrual_entry_id`, `charge_line_id`, `total`,
@@ -729,7 +730,8 @@ Five SQL views derive live balances from the ledger with zero duplication
   (`pending`/`partial`/`paid`/`voided`). `paid_total` sums active
   `ledger_allocations.amount` targeting the accrual's `employee_ap` `charge`
   line where neither the source payment entry nor the accrual entry is
-  reversed; both `paid_total` and `outstanding_total` are zero when voided.
+  reversed; both `paid_total` and `outstanding_total` are `numeric(20,2)` and
+  zero when voided.
 - `ledger_employee_balances` (`migrations/0008_payroll.sql`): one row per
   payroll profile with `payroll_profile_id`, `user_id`, `ledger_account_id`,
   `accrued_total` (non-reversed `charge` credits), `paid_total` (non-reversed
@@ -844,8 +846,11 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 
 ## Money: types, units and where rounding happens
 
-**Column types.** Four precisions, stated once in `src/money.rs` and enforced
-by the column definitions:
+**Column types.** Five precisions. Per-document/line columns stay
+`numeric(14,2)` or narrower as enforced by the table definitions and
+`src/money.rs`; derived ledger views and cumulative aggregates widen to
+`numeric(20,2)` so sums across many documents cannot overflow a single
+document's ceiling:
 
 | Precision | Holds | Examples |
 |---|---|---|
@@ -853,6 +858,7 @@ by the column definitions:
 | `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity`, `debit_note_items.net_quantity` |
 | `numeric(12,6)` | Stored unpaid-share ratio | `debit_notes.unpaid_ratio` (`0 < ratio <= 1`) |
 | `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `expenses.total`, `payroll_profiles.base_salary`, `payroll_settlements.{base_amount,additions_total,deductions_total,net_total}`, `payroll_settlement_items.amount`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
+| `numeric(20,2)` | Derived ledger view balances, lifetime totals, running balances, aging buckets, and cumulative aggregates | `ledger_wallet_balances.balance`, `ledger_party_balances.{balance,charged_total,credited_total,outstanding_total,available_credit}`, `ledger_expense_balances.{paid_total,outstanding_total}`, `ledger_payroll_settlement_balances.{paid_total,outstanding_total}`, `ledger_employee_balances.{accrued_total,paid_total,allocated_total,payable_balance,advance_credit,net_balance}` |
 
 **Unit.** Every money column is a decimal with two fractional digits, and every
 quantity a decimal with three. Rust uses `rust_decimal::Decimal`, and decimals

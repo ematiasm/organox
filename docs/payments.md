@@ -66,7 +66,7 @@ Wallet balances are derived from the unified ledger via the
 
 ```sql
 SELECT w.id AS wallet_id,
-       COALESCE(SUM(jl.debit - jl.credit), 0)::numeric(14, 2) AS balance
+       COALESCE(SUM(jl.debit - jl.credit), 0)::numeric(20, 2) AS balance
 FROM wallets w
 LEFT JOIN journal_lines jl ON jl.account_id = w.ledger_account_id
 GROUP BY w.id;
