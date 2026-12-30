@@ -30,6 +30,7 @@ mod expenses_schema;
 mod health;
 mod http_errors;
 mod http_limits;
+mod ledger_aggregate_precision;
 mod ledger_double_entry;
 mod openapi;
 mod payments;
