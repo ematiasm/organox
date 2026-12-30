@@ -51,23 +51,13 @@
         "ordinal": 4,
         "name": "balance!: Decimal",
         "type_info": "Numeric",
-        "origin": {
-          "Table": {
-            "table": "ledger_party_balances",
-            "name": "balance"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 5,
         "name": "available_credit!: Decimal",
         "type_info": "Numeric",
-        "origin": {
-          "Table": {
-            "table": "ledger_party_balances",
-            "name": "available_credit"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 6,
@@ -160,8 +150,8 @@
       false,
       true,
       false,
-      true,
-      true,
+      null,
+      null,
       null,
       null,
       null,

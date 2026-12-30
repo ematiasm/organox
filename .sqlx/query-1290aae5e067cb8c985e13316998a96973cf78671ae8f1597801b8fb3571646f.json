@@ -24,7 +24,8 @@
                 "purchases_leg",
                 "expense_leg",
                 "adjustment_leg",
-                "reversal_leg"
+                "reversal_leg",
+                "price_credit"
               ]
             }
           }

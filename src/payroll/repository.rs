@@ -831,7 +831,7 @@ async fn fetch_unallocated_advance_lines(
     sqlx::query_as::<_, AdvanceLineRow>(
         r#"
         SELECT jl.id AS source_line_id,
-               ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(14,2)
+               ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(20,2)
                    AS remaining
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id

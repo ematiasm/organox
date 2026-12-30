@@ -487,7 +487,7 @@ pub async fn unapplied_credit_sources(
     let rows = sqlx::query!(
         r#"
         SELECT jl.id AS entry_id,
-               ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(14,2)
+               ((jl.debit + jl.credit) - COALESCE(a.used, 0))::numeric(20,2)
                    AS "available!: Decimal"
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
@@ -547,8 +547,8 @@ where
     let row = sqlx::query!(
         r#"
         SELECT jl.id,
-               (jl.debit + jl.credit)::numeric(14,2) AS "charged!: Decimal",
-               COALESCE(a.allocated, 0)::numeric(14,2) AS "allocated!: Decimal"
+               (jl.debit + jl.credit)::numeric(20,2) AS "charged!: Decimal",
+               COALESCE(a.allocated, 0)::numeric(20,2) AS "allocated!: Decimal"
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         LEFT JOIN LATERAL (
@@ -596,9 +596,9 @@ where
                je.id AS entry_id,
                je.entry_type AS entry_type,
                je.debit_note_id AS debit_note_id,
-               (jl.debit + jl.credit)::numeric(14,2) AS charged,
-               COALESCE(a.allocated, 0)::numeric(14,2) AS allocated,
-               ((jl.debit + jl.credit) - COALESCE(a.allocated, 0))::numeric(14,2) AS outstanding,
+               (jl.debit + jl.credit)::numeric(20,2) AS charged,
+               COALESCE(a.allocated, 0)::numeric(20,2) AS allocated,
+               ((jl.debit + jl.credit) - COALESCE(a.allocated, 0))::numeric(20,2) AS outstanding,
                je.seq AS seq,
                jl.line_no AS line_no
         FROM journal_lines jl
@@ -647,8 +647,8 @@ where
     let row = sqlx::query!(
         r#"
         SELECT jl.id,
-               (jl.debit + jl.credit)::numeric(14,2) AS "charged!: Decimal",
-               COALESCE(a.allocated, 0)::numeric(14,2) AS "allocated!: Decimal"
+               (jl.debit + jl.credit)::numeric(20,2) AS "charged!: Decimal",
+               COALESCE(a.allocated, 0)::numeric(20,2) AS "allocated!: Decimal"
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         LEFT JOIN LATERAL (
@@ -771,7 +771,7 @@ where
                    w.name AS "wallet_name!",
                    p.payment_method_id AS "payment_method_id!: Uuid",
                    pm.name AS "payment_method_name!",
-                   GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+                   GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(20,2)
                        AS "remaining!: Decimal"
             FROM paid_by_tender p
             JOIN wallets w ON w.id = p.wallet_id
@@ -849,7 +849,7 @@ where
                    w.name AS "wallet_name!",
                    p.payment_method_id AS "payment_method_id!: Uuid",
                    pm.name AS "payment_method_name!",
-                   GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+                   GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(20,2)
                        AS "remaining!: Decimal"
             FROM paid_by_tender p
             JOIN wallets w ON w.id = p.wallet_id
@@ -956,7 +956,7 @@ where
                w.name,
                p.payment_method_id,
                pm.name,
-               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(20,2)
         FROM paid_by_tender p
         JOIN wallets w ON w.id = p.wallet_id
         JOIN payment_methods pm ON pm.id = p.payment_method_id
@@ -1049,7 +1049,7 @@ where
                w.name AS "wallet_name!",
                p.payment_method_id AS "payment_method_id!: Uuid",
                pm.name AS "payment_method_name!",
-               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(14,2)
+               GREATEST(p.paid - COALESCE(r.refunded, 0), 0)::numeric(20,2)
                    AS "remaining!: Decimal"
         FROM paid_by_tender p
         JOIN wallets w ON w.id = p.wallet_id
@@ -1084,8 +1084,8 @@ pub async fn trial_balance(pool: &PgPool) -> Result<TrialBalanceReport, sqlx::Er
     let rows = sqlx::query!(
         r#"
         SELECT la.kind AS "kind!: LedgerAccountKind",
-               COALESCE(SUM(jl.debit), 0)::numeric(14,2) AS "total_debit!: Decimal",
-               COALESCE(SUM(jl.credit), 0)::numeric(14,2) AS "total_credit!: Decimal"
+               COALESCE(SUM(jl.debit), 0)::numeric(20,2) AS "total_debit!: Decimal",
+               COALESCE(SUM(jl.credit), 0)::numeric(20,2) AS "total_credit!: Decimal"
         FROM ledger_accounts la
         LEFT JOIN journal_lines jl ON jl.account_id = la.id
         GROUP BY la.kind
