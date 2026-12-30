@@ -149,6 +149,9 @@ mod tests {
     use super::*;
     use crate::auth::ActorRef;
     use crate::business_profile::model::PublicLetterhead;
+    use crate::pdf::test_support::{
+        assert_pdf_bbox_within_page, collapse_pdf_text, pdf_text_if_available,
+    };
     use crate::purchases::model::{PurchaseItem, PurchasePayment};
     use crate::settings::model::{AppLocale, AppTimeFormat};
     use chrono::{NaiveDate, TimeZone};
@@ -286,5 +289,62 @@ mod tests {
             .expect("rendered purchase pdf");
         assert!(bytes.starts_with(b"%PDF-"));
         assert!(bytes.len() > 1_000);
+    }
+
+    #[tokio::test]
+    async fn renders_long_unbroken_text_inside_the_page_and_normalizes_tabs() {
+        let mut purchase = sample_purchase();
+        let long_supplier = "S".repeat(200);
+        let long_reference = "R".repeat(120);
+        let long_name = "P".repeat(200);
+        let long_sku = "K".repeat(64);
+        let long_note = "N".repeat(500);
+        let long_payment_reference = "X".repeat(120);
+        let long_payment_note = "M".repeat(500);
+        purchase.supplier_name = Some(long_supplier.clone());
+        purchase.supplier_tax_id = Some("T".repeat(32));
+        purchase.external_reference = Some(long_reference.clone());
+        purchase.note = Some(long_note.clone());
+        purchase.items[0].product_name = format!("{long_name} doble\tdoble\ty tab");
+        purchase.items[0].product_sku = Some(long_sku.clone());
+        purchase.payments[0].reference_number = Some(long_payment_reference.clone());
+        purchase.payments[0].note = Some(long_payment_note.clone());
+
+        let now = Utc.with_ymd_and_hms(2024, 3, 5, 13, 5, 0).unwrap();
+        let bytes = render_purchase_pdf(&purchase, &context(AppLocale::En), now)
+            .await
+            .expect("rendered long purchase pdf");
+        assert_pdf_bbox_within_page(&bytes);
+
+        if let Some(text) = pdf_text_if_available(&bytes) {
+            assert!(
+                !text.contains('\u{200b}'),
+                "PDF text must not contain zero-width characters"
+            );
+            assert!(
+                !text.contains('\u{00ad}'),
+                "PDF text must not contain soft hyphens"
+            );
+            let collapsed = collapse_pdf_text(&text);
+            for (label, expected) in [
+                ("supplier", &long_supplier),
+                ("external reference", &long_reference),
+                ("product name", &long_name),
+                ("sku", &long_sku),
+                ("purchase note", &long_note),
+                ("payment reference", &long_payment_reference),
+                ("payment note", &long_payment_note),
+            ] {
+                assert!(
+                    collapsed.contains(expected),
+                    "purchase PDF must render the complete {label}"
+                );
+            }
+            let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                normalized.contains("doble doble y tab"),
+                "tab characters must render as spaces, got: {normalized}"
+            );
+        }
     }
 }

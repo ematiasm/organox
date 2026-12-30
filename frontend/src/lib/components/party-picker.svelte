@@ -120,7 +120,7 @@
 	}
 </script>
 
-<div class="relative grid gap-1.5">
+<div class="relative grid min-w-0 grid-cols-1 gap-1.5">
 	{#if label}
 		<Label for={id}>{label}</Label>
 	{/if}
@@ -128,7 +128,7 @@
 		{id}
 		type="button"
 		variant="outline"
-		class="w-full justify-start font-normal"
+		class="w-full min-w-0 justify-start font-normal"
 		{disabled}
 		aria-expanded={open}
 		aria-haspopup="dialog"

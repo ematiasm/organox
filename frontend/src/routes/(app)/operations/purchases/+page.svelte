@@ -92,6 +92,7 @@
 	let busy = $state(false);
 	let updatingDueDate = $state(false);
 	let error = $state<string | null>(null);
+	let itemsError = $state<string | null>(null);
 	let completedBanner = $state<{
 		result: CompletedPurchase;
 		onAccount: string | null;
@@ -432,6 +433,7 @@
 		if (!activeDraft) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseSupplier(activeDraft.id, supplierId);
 			const [nextDraft, nextSupplier] = await Promise.all([
@@ -467,6 +469,7 @@
 		purchaseDateInput = nextDate;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseDate(activeDraft.id, nextDate);
 			const nextDraft = await api.getPurchase(activeDraft.id);
@@ -489,6 +492,7 @@
 		dueDateInput = nextDueDate ?? '';
 		updatingDueDate = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseDueDate(activeDraft.id, nextDueDate);
 			draft = { ...activeDraft, due_date: nextDueDate };
@@ -523,6 +527,7 @@
 		if (nextReference === previousReference) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.setPurchaseExternalReference(activeDraft.id, nextReference);
 			draft = { ...activeDraft, external_reference: nextReference };
@@ -624,17 +629,20 @@
 		if (!activeDraft) return;
 		const product = selectedProduct;
 		if (!product) {
-			error = t('purchases.selectProductFirst');
+			error = null;
+			itemsError = t('purchases.selectProductFirst');
 			return;
 		}
 		const quantity = normalizeDecimalInput(addQuantity, 3);
 		const unitCost = normalizeDecimalInput(addUnitCost, 2);
 		if (quantity === null || unitCost === null) {
-			error = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
+			error = null;
+			itemsError = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
 			return;
 		}
 		busy = true;
 		error = null;
+		itemsError = null;
 		completedBanner = null;
 		costReviewOpen = false;
 		let added = false;
@@ -648,7 +656,7 @@
 			addCostAuto = false;
 			added = true;
 		} catch (err) {
-			error = failure(err, t('purchases.addItemFailed'));
+			itemsError = failure(err, t('purchases.addItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -663,6 +671,7 @@
 		editQuantity = quantity;
 		editUnitCost = unitCost;
 		error = null;
+		itemsError = null;
 	}
 
 	async function saveEditLine(productId: string) {
@@ -671,16 +680,18 @@
 		const quantity = normalizeDecimalInput(editQuantity, 3);
 		const unitCost = normalizeDecimalInput(editUnitCost, 2);
 		if (quantity === null || unitCost === null) {
-			error = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
+			error = null;
+			itemsError = t('validation.decimal', { decimals: quantity === null ? 3 : 2 });
 			return;
 		}
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			draft = await api.setPurchaseItem(activeDraft.id, productId, quantity, unitCost);
 			editingProductId = null;
 		} catch (err) {
-			error = failure(err, t('purchases.updateItemFailed'));
+			itemsError = failure(err, t('purchases.updateItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -691,11 +702,12 @@
 		if (!activeDraft) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			draft = await api.removePurchaseItem(activeDraft.id, productId);
 			if (editingProductId === productId) editingProductId = null;
 		} catch (err) {
-			error = failure(err, t('purchases.removeItemFailed'));
+			itemsError = failure(err, t('purchases.removeItemFailed'));
 		} finally {
 			busy = false;
 		}
@@ -803,6 +815,7 @@
 		}
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			const hasOnAccount = activeOnAccountCents > 0n;
 			const onAccountParam =
@@ -877,6 +890,7 @@
 		if (!activeDraft) return;
 		busy = true;
 		error = null;
+		itemsError = null;
 		try {
 			await api.cancelPurchase(activeDraft.id);
 			onAccountInput = '';
@@ -979,7 +993,7 @@
 			<button
 				type="button"
 				class={cn(
-					'w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+					'min-w-0 w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
 					inspected === null
 						? 'border-primary bg-card'
 						: 'border-border bg-muted/35 hover:bg-muted/55'
@@ -1000,7 +1014,7 @@
 				</div>
 				<div class="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
 					<span class="truncate text-[0.74rem]">
-						{draftShortDate}{#if draft.due_date} · {t('purchases.dueOn', {
+						{draftShortDate}{#if draft.due_date}{' · '}{t('purchases.dueOn', {
 								date: formatIsoDate(draft.due_date, currentLocale(), { includeYear: false })
 							})}{/if} · {tp('common.itemCount', draft.item_count)}
 					</span>
@@ -1021,7 +1035,7 @@
 			</button>
 			{:else if data.linkedDraftUnavailable}
 			<div
-				class="w-full rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-left"
+				class="min-w-0 w-full rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-left"
 				role="status"
 			>
 				<div class="text-sm font-semibold">{t('purchases.linkedDraftUnavailableTitle')}</div>
@@ -1064,7 +1078,7 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="grid gap-2">
+				<div class="grid min-w-0 grid-cols-1 gap-2">
 					{#each data.historyItems as purchase (purchase.id)}
 						{@const purchaseDocNumber = formatDocNumber('purchase', purchase.doc_number)}
 						{@const stamp = purchase.completed_at ?? purchase.created_at}
@@ -1073,7 +1087,7 @@
 						{@const purchaseReturns = data.returnsByPurchaseId[purchase.id] ?? []}
 						<div
 							class={cn(
-								'rounded-lg border px-3 py-2.5 transition-colors',
+								'min-w-0 rounded-lg border px-3 py-2.5 transition-colors',
 								isSelected
 									? 'border-ring bg-card'
 									: 'border-border bg-card hover:bg-muted/55'
@@ -1082,7 +1096,7 @@
 						>
 							<button
 								type="button"
-								class="grid w-full cursor-pointer gap-1 text-left focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+								class="grid w-full min-w-0 cursor-pointer grid-cols-1 gap-1 text-left focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
 								onclick={() => (inspected = purchase)}
 							>
 								<div class="flex items-baseline justify-between gap-2">
@@ -1141,7 +1155,7 @@
 								<div class="mt-1.5 grid gap-1 border-t border-border/60 pt-1.5">
 									<div class="flex items-center justify-between gap-2">
 										<span class="text-[0.72rem] text-muted-foreground">
-											{formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date} · {t('purchases.dueOn', {
+											{formatIsoDate(purchase.purchase_date, currentLocale(), { includeYear: false })}{#if purchase.due_date}{' · '}{t('purchases.dueOn', {
 												date: formatIsoDate(purchase.due_date, currentLocale(), { includeYear: false })
 											})}{/if}
 										</span>
@@ -1369,7 +1383,7 @@
 
 		<!-- Card 1: Supplier, Purchase date & Invoice reference -->
 		<section
-			class="mb-4 grid gap-3.5 rounded-xl border border-border bg-card p-5"
+			class="mb-4 grid min-w-0 grid-cols-1 gap-3.5 rounded-xl border border-border bg-card p-5"
 			aria-labelledby="draft-supplier-heading"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -1382,7 +1396,7 @@
 			</div>
 
 			<div class="reference-grid">
-				<div class="cell-supplier grid gap-1.5">
+				<div class="cell-supplier grid min-w-0 grid-cols-1 gap-1.5">
 					<PartyPicker
 						party="supplier"
 						id="draft-supplier"
@@ -1400,7 +1414,7 @@
 					{/if}
 				</div>
 
-				<div class="cell-reference grid gap-1.5">
+				<div class="cell-reference grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for="purchase-external-reference">
 						{t('purchases.externalReferenceOptional')}
 					</Label>
@@ -1416,7 +1430,7 @@
 					/>
 				</div>
 
-				<div class="cell-purchase grid gap-1.5">
+				<div class="cell-purchase grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for="draft-purchase-date">{t('purchases.purchaseDate')}</Label>
 					<Input
 						id="draft-purchase-date"
@@ -1428,7 +1442,7 @@
 					/>
 				</div>
 
-				<div class="cell-due grid gap-1.5">
+				<div class="cell-due grid min-w-0 grid-cols-1 gap-1.5">
 					<div class="flex items-center justify-between gap-2">
 						<Label for="draft-due-date">{t('common.dueDate')}</Label>
 						{#if dueDateInput !== ''}
@@ -1454,7 +1468,7 @@
 					/>
 				</div>
 
-				<div class="cell-note grid gap-1.5">
+				<div class="cell-note grid min-w-0 grid-cols-1 gap-1.5">
 					<Label for="purchase-note">{t('purchases.noteOptional')}</Label>
 					<Input
 						id="purchase-note"
@@ -1468,7 +1482,7 @@
 
 		<!-- Card 2: Items -->
 		<section
-			class="mb-4 grid gap-3.5 rounded-xl border border-border bg-card p-5"
+			class="mb-4 grid min-w-0 grid-cols-1 gap-3.5 rounded-xl border border-border bg-card p-5"
 			aria-labelledby="draft-items-heading"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -1541,6 +1555,10 @@
 				</div>
 			</form>
 
+			{#if itemsError}
+				<p class="text-sm text-destructive" role="alert">{itemsError}</p>
+			{/if}
+
 			{#if draft.items.length === 0}
 				<div
 					class="rounded-lg border border-dashed border-border bg-background px-4 py-6 text-center text-sm text-muted-foreground"
@@ -1562,7 +1580,9 @@
 						<TableBody>
 							{#each draft.items as item (item.product_id)}
 								<TableRow>
-									<TableCell class="font-medium">{item.product_name}</TableCell>
+									<TableCell class="whitespace-normal font-medium [overflow-wrap:anywhere]">
+										{item.product_name}
+									</TableCell>
 									{#if editingProductId === item.product_id}
 										<TableCell class="text-right">
 											<Input
@@ -1669,7 +1689,7 @@
 
 		<!-- Card 3: Settlement -->
 		<section
-			class="mb-4 grid gap-4 rounded-xl border border-border bg-card p-5"
+			class="mb-4 grid min-w-0 grid-cols-1 gap-4 rounded-xl border border-border bg-card p-5"
 			aria-labelledby="draft-settlement-heading"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -1736,7 +1756,7 @@
 					{:else if !draft.supplier_id || !selectedSupplier || totalCents === 0n}
 						<p class="text-xs text-muted-foreground">
 							{totalCents === 0n
-								? t('purchases.zeroTotal')
+								? t('purchases.zeroTotal', { amount: formatMoney(0n) })
 								: t('purchases.selectSupplierToUseAccount')}
 						</p>
 					{:else}
@@ -1821,7 +1841,9 @@
 					</div>
 
 					{#if totalCents === 0n}
-						<p class="text-xs text-muted-foreground">{t('purchases.zeroTotal')}</p>
+						<p class="text-xs text-muted-foreground">
+							{t('purchases.zeroTotal', { amount: formatMoney(0n) })}
+						</p>
 					{:else}
 						<div class="grid gap-2">
 							{#each paymentRows as row (row.key)}
@@ -2023,10 +2045,9 @@
 							</Badge>
 						</div>
 						<SheetDescription class="text-xs text-muted-foreground">
-							{formatIsoDate(inspected.purchase_date, currentLocale())}{#if inspected.due_date}
-								· {t('purchases.dueOn', {
-									date: formatIsoDate(inspected.due_date, currentLocale())
-								})}{/if}
+							{formatIsoDate(inspected.purchase_date, currentLocale())}{#if inspected.due_date}{' · '}{t('purchases.dueOn', {
+								date: formatIsoDate(inspected.due_date, currentLocale())
+							})}{/if}
 						</SheetDescription>
 					</div>
 					<div class="flex-none text-right">
@@ -2038,23 +2059,27 @@
 				</div>
 			</SheetHeader>
 
-			<div class="grid flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
+			<div class="grid min-w-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto px-5 py-4">
 				{#if inspected.external_reference || inspected.note}
-					<section aria-labelledby="drawer-meta-heading">
+					<section class="min-w-0" aria-labelledby="drawer-meta-heading">
 						<h3 class="mb-2 text-sm font-semibold" id="drawer-meta-heading">
 							{t('purchases.invoiceDetails')}
 						</h3>
-						<dl class="grid divide-y divide-border/60 rounded-lg border border-border text-sm">
+						<dl class="grid min-w-0 grid-cols-1 divide-y divide-border/60 rounded-lg border border-border text-sm">
 							{#if inspected.external_reference}
-								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
-									<dt class="text-muted-foreground">{t('purchases.externalReference')}</dt>
-									<dd class="text-right font-medium">{inspected.external_reference}</dd>
+								<div class="flex min-w-0 items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="shrink-0 text-muted-foreground">{t('purchases.externalReference')}</dt>
+									<dd class="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
+										{inspected.external_reference}
+									</dd>
 								</div>
 							{/if}
 							{#if inspected.note}
-								<div class="flex items-baseline justify-between gap-4 px-4 py-2">
-									<dt class="text-muted-foreground">{t('common.note')}</dt>
-									<dd class="text-right font-medium">{inspected.note}</dd>
+								<div class="flex min-w-0 items-baseline justify-between gap-4 px-4 py-2">
+									<dt class="shrink-0 text-muted-foreground">{t('common.note')}</dt>
+									<dd class="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
+										{inspected.note}
+									</dd>
 								</div>
 							{/if}
 						</dl>
@@ -2062,7 +2087,7 @@
 				{/if}
 
 				<!-- Received items -->
-				<section aria-labelledby="drawer-items-heading">
+				<section class="min-w-0" aria-labelledby="drawer-items-heading">
 					<div class="mb-2 flex items-baseline justify-between gap-2">
 						<h3 class="text-sm font-semibold" id="drawer-items-heading">
 							{t('purchases.receivedItems')}
@@ -2087,7 +2112,7 @@
 								<TableBody>
 									{#each inspected.items as item (item.product_id)}
 										<TableRow>
-											<TableCell>
+											<TableCell class="whitespace-normal [overflow-wrap:anywhere]">
 												<div class="font-medium">{item.product_name}</div>
 												{#if item.product_sku}
 													<span class="block font-mono text-[0.72rem] text-muted-foreground">
@@ -2113,7 +2138,7 @@
 				</section>
 
 				<!-- Payments -->
-				<section aria-labelledby="drawer-payments-heading">
+				<section class="min-w-0" aria-labelledby="drawer-payments-heading">
 					<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
 						<h3 class="text-sm font-semibold" id="drawer-payments-heading">
 							{t('purchases.payments')}
@@ -2139,7 +2164,7 @@
 								<TableBody>
 									{#each inspected.payments as payment, index (index)}
 										<TableRow>
-											<TableCell class="whitespace-normal">
+											<TableCell class="whitespace-normal [overflow-wrap:anywhere]">
 												<div class="font-medium">{payment.payment_method_name}</div>
 												{#if payment.reference_number}
 													<div class="mt-0.5 font-mono text-xs text-muted-foreground">
@@ -2175,7 +2200,7 @@
 
 				<!-- Issued returns, nested like in the ledger and the supplier drawer -->
 				{#if inspectedReturns.length > 0}
-					<section aria-labelledby="drawer-returns-heading">
+					<section class="min-w-0" aria-labelledby="drawer-returns-heading">
 						<h3 class="mb-2 text-sm font-semibold" id="drawer-returns-heading">
 							{t('purchaseReturn.issuedTitle')}
 						</h3>

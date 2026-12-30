@@ -10,12 +10,81 @@
   }
 }
 
+// Unbroken tokens longer than this many clusters are laid out with explicit
+// line breaks measured against the available width, so long references, SKUs
+// and names wrap inside their cell instead of running past the page margin.
+#let max-unbroken-clusters = 24
+
+// Collapse every whitespace run (spaces, tabs, newlines) to one space. Typst
+// drops tabs silently and does not break unbroken words on its own.
+#let normalize-text(value) = {
+  let parts = value.split()
+  if parts.len() == 0 { "" } else { parts.join(" ") }
+}
+
+// Greedy line wrapping at the current text styles. It returns whole lines
+// joined by explicit line breaks; no invisible characters enter the text.
+#let wrap-lines(value, max-width) = {
+  let lines = ()
+  let current = ""
+  for word in value.split(" ") {
+    if word == "" { continue }
+    let candidate = if current == "" { word } else { current + " " + word }
+    if measure(text(candidate)).width <= max-width {
+      current = candidate
+      continue
+    }
+    if measure(text(word)).width <= max-width {
+      if current != "" {
+        lines.push(current)
+        current = ""
+      }
+      current = word
+      continue
+    }
+    let prefix = if current == "" { "" } else { current + " " }
+    let line = prefix
+    for cluster in word.clusters() {
+      let next-line = line + cluster
+      if measure(text(next-line)).width <= max-width {
+        line = next-line
+      } else {
+        if line == prefix and prefix != "" {
+          lines.push(current)
+        } else if line != "" {
+          lines.push(line)
+        }
+        line = cluster
+      }
+    }
+    current = line
+  }
+  if current != "" { lines.push(current) }
+  lines
+}
+
+// Render a string with styled text, wrapping only when a token may overflow.
+#let breakable(value, ..args) = {
+  let raw = if value == none { "" } else { str(value) }
+  let needs-layout = raw.split(" ").any(word => word.clusters().len() > max-unbroken-clusters)
+  if not needs-layout { return text(..args, raw) }
+  box(width: 100%, text(..args, layout(available => {
+    let lines = wrap-lines(raw, available.width)
+    if lines.len() <= 1 { return lines.at(0, default: "") }
+    let result = text(lines.at(0))
+    for line in lines.slice(1) {
+      result = result + linebreak() + text(line)
+    }
+    result
+  })))
+}
+
 #let clean(value) = {
   if value == none {
     none
   } else if type(value) == str {
-    let trimmed = value.trim()
-    if trimmed == "" { none } else { trimmed }
+    let normalized = normalize-text(value)
+    if normalized == "" { none } else { normalized }
   } else {
     none
   }
@@ -77,17 +146,17 @@
 #let identity-lines(data, payload, scale: 1) = {
   let lines = ()
   if data.trade != none {
-    lines.push(text(size: 16pt * scale, weight: "bold", data.trade))
+    lines.push(breakable(data.trade, size: 16pt * scale, weight: "bold"))
   }
   if data.legal != none and data.legal != data.trade {
-    lines.push(text(size: 9.5pt * scale, fill: rgb("#4b5563"), data.legal))
+    lines.push(breakable(data.legal, size: 9.5pt * scale, fill: rgb("#4b5563")))
   }
   let tax-label = label(payload, "tax_id", "Tax ID")
   let tax-text = if data.tax != none { tax-label + ": " + data.tax } else { none }
   let contact = join-parts((data.address, data.phone, data.email))
   let detail = join-parts((tax-text, contact))
   if detail != "" {
-    lines.push(text(size: 9pt * scale, fill: rgb("#374151"), detail))
+    lines.push(breakable(detail, size: 9pt * scale, fill: rgb("#374151")))
   }
   stack(dir: ttb, spacing: 1mm * scale, ..lines)
 }
@@ -132,14 +201,14 @@
   }
   if compact {
     align(center, [
-      #if title != none { text(size: 12pt, weight: "bold", title) }
+      #if title != none { breakable(title, size: 12pt, weight: "bold") }
       #if status != none {
         if title != none { h(2mm) }
-        text(size: 8pt, fill: rgb("#4b5563"), "[" + status + "]")
+        breakable("[" + status + "]", size: 8pt, fill: rgb("#4b5563"))
       }
       #if docnum != none {
         linebreak()
-        text(size: 10pt, weight: "semibold", docnum)
+        breakable(docnum, size: 10pt, weight: "semibold")
       }
     ])
   } else {
@@ -148,14 +217,14 @@
       column-gutter: 6mm,
       align: (left + bottom, right + bottom),
       [
-        #if title != none { text(size: 18pt, weight: "bold", title) }
+        #if title != none { breakable(title, size: 18pt, weight: "bold") }
         #if status != none {
           if title != none { h(3mm) }
           box(
             inset: (x: 2.5mm, y: 1mm),
             radius: 1mm,
             stroke: 0.6pt + rgb("#6b7280"),
-            text(size: 8.5pt, fill: rgb("#374151"), status),
+            breakable(status, size: 8.5pt, fill: rgb("#374151")),
           )
         }
       ],
@@ -164,7 +233,7 @@
           inset: (x: 3mm, y: 1.2mm),
           radius: 1mm,
           fill: rgb("#111827"),
-          text(size: 11pt, weight: "bold", fill: white, docnum),
+          breakable(docnum, size: 11pt, weight: "bold", fill: white),
         )
       } else { [] },
     )
@@ -178,8 +247,8 @@
     let l = clean(field(row, "label", default: none))
     let v = clean(field(row, "value", default: none))
     if l != none or v != none {
-      cells.push(text(size: 8.5pt, fill: rgb("#4b5563"), if l == none { "" } else { l }))
-      cells.push(text(size: 9.5pt, if v == none { "" } else { v }))
+      cells.push(breakable(if l == none { "" } else { l }, size: 8.5pt, fill: rgb("#4b5563")))
+      cells.push(breakable(if v == none { "" } else { v }, size: 9.5pt))
     }
   }
   if cells.len() == 0 { return [] }
@@ -207,13 +276,13 @@
       widths.push(1fr)
     }
     let col-label = clean(field(col, "label", default: none))
-    header.push(text(size: if compact { 7pt } else { 8pt }, weight: "bold", if col-label == none { "" } else { col-label }))
+    header.push(breakable(if col-label == none { "" } else { col-label }, size: if compact { 7pt } else { 8pt }, weight: "bold"))
   }
   let cells = ()
   for row in rows {
     for cell in row {
-      let value = if cell == none { "" } else { str(cell) }
-      cells.push(text(size: if compact { 7.5pt } else { 9pt }, value))
+      let value = if cell == none { "" } else { normalize-text(str(cell)) }
+      cells.push(breakable(value, size: if compact { 7.5pt } else { 9pt }))
     }
   }
   table(
@@ -232,7 +301,7 @@
   for line in lines {
     let value = clean(line)
     if value != none {
-      blocks.push(par(leading: if compact { 0.45em } else { 0.6em }, value))
+      blocks.push(breakable(value))
     }
   }
   if blocks.len() == 0 { return [] }
@@ -264,11 +333,11 @@
       #line(length: 100%, stroke: 0.6pt + rgb("#111827"))
       #v(1.5mm)
       #if signature-label != none {
-        text(size: 9pt, weight: "semibold", signature-label)
+        breakable(signature-label, size: 9pt, weight: "semibold")
       }
       #if name != none {
         linebreak()
-        text(size: 8.5pt, fill: rgb("#4b5563"), name)
+        breakable(name, size: 8.5pt, fill: rgb("#4b5563"))
       }
     ]))
   }
@@ -292,10 +361,10 @@
   line(length: 100%, stroke: 0.5pt + rgb("#9ca3af"))
   v(1.5mm)
   block(width: 100%, [
-    #text(weight: "semibold", notice)
+    #breakable(notice, weight: "semibold")
     #if custom != none {
       linebreak()
-      text(custom)
+      breakable(custom)
     }
   ])
   v(1mm)
@@ -303,7 +372,7 @@
     columns: (1fr, auto),
     column-gutter: 4mm,
     align: (left, right),
-    if emitted != none { text(issued-label + ": " + emitted) } else { [] },
+    if emitted != none { breakable(issued-label + ": " + emitted) } else { [] },
     context text(
       page-label + " " + str(counter(page).get().first()) + " / " + str(counter(page).final().first()),
     ),
@@ -320,14 +389,14 @@
   line(length: 100%, stroke: 0.5pt + rgb("#6b7280"))
   v(1.5mm)
   align(center, [
-    #text(notice)
+    #breakable(notice)
     #if custom != none {
       linebreak()
-      text(custom)
+      breakable(custom)
     }
     #if emitted != none {
       linebreak()
-      text(issued-label + ": " + emitted)
+      breakable(issued-label + ": " + emitted)
     }
   ])
 }
@@ -339,17 +408,17 @@
   let items = field(entry, "items", default: ())
   let lines = ()
   if title != none {
-    lines.push(text(size: if compact { 8pt } else { 9.5pt }, weight: "semibold", title))
+    lines.push(breakable(title, size: if compact { 8pt } else { 9.5pt }, weight: "semibold"))
   }
   if detail != none {
-    lines.push(text(size: if compact { 7pt } else { 8.5pt }, fill: rgb("#4b5563"), detail))
+    lines.push(breakable(detail, size: if compact { 7pt } else { 8.5pt }, fill: rgb("#4b5563")))
   }
   for item in items {
     let value = clean(item)
     if value != none {
       lines.push(par(
         leading: if compact { 0.4em } else { 0.5em },
-        text(size: if compact { 7.2pt } else { 8.8pt }, value),
+        breakable(value, size: if compact { 7.2pt } else { 8.8pt }),
       ))
     }
   }
@@ -362,7 +431,7 @@
   let entries = field(data, "entries", default: ())
   let blocks = ()
   if title != none {
-    blocks.push(text(size: if compact { 9pt } else { 11pt }, weight: "bold", title))
+    blocks.push(breakable(title, size: if compact { 9pt } else { 11pt }, weight: "bold"))
   }
   for entry in entries {
     let rendered = price-update-entry(entry, compact: compact)
