@@ -134,8 +134,8 @@ pub async fn list_customers(
             p.is_active,
             p.credit_limit AS "credit_limit?: Decimal",
             p.payment_term_days,
-            COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
-            COALESCE(b.available_credit, 0)::numeric(14, 2) AS "available_credit!: Decimal",
+            COALESCE(b.balance, 0)::numeric(20, 2) AS "balance!: Decimal",
+            COALESCE(b.available_credit, 0)::numeric(20, 2) AS "available_credit!: Decimal",
             p.created_at,
             p.updated_at,
             p.total AS "total!"
@@ -211,8 +211,8 @@ pub async fn find_customer(pool: &PgPool, id: Uuid) -> Result<Option<Customer>, 
             c.is_active,
             c.credit_limit AS "credit_limit?: Decimal",
             c.payment_term_days,
-            COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
-            COALESCE(b.available_credit, 0)::numeric(14, 2) AS "available_credit!: Decimal",
+            COALESCE(b.balance, 0)::numeric(20, 2) AS "balance!: Decimal",
+            COALESCE(b.available_credit, 0)::numeric(20, 2) AS "available_credit!: Decimal",
             c.created_at,
             c.updated_at
         FROM customers c

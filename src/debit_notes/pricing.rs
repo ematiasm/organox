@@ -400,7 +400,7 @@ async fn load_rows<'e, E: PgExecutor<'e>>(
                                  WHERE rev.reverses_entry_id = src.entry_id
                              )
                        ), 0)
-                   ), 0)::numeric(14,2) AS open_outstanding
+                   ), 0)::numeric(20,2) AS open_outstanding
             FROM charge_lines cl
             GROUP BY cl.sale_id
         ),
@@ -410,7 +410,7 @@ async fn load_rows<'e, E: PgExecutor<'e>>(
                    s.doc_number AS sale_doc_number,
                    s.completed_at,
                    s.due_date,
-                   s.total::numeric(14,2) AS original_sale_total,
+                   s.total::numeric(20,2) AS original_sale_total,
                    so.open_outstanding,
                    si.id AS sale_item_id,
                    si.product_id,
@@ -458,7 +458,7 @@ async fn load_rows<'e, E: PgExecutor<'e>>(
                              FROM journal_entries rev
                              WHERE rev.reverses_entry_id = je.id
                          )
-                   ), 0))::numeric(14,2) AS prior_line_effective_subtotal
+                   ), 0))::numeric(20,2) AS prior_line_effective_subtotal
             FROM sales s
             JOIN sale_outstanding so ON so.sale_id = s.id
             JOIN sale_items si ON si.sale_id = s.id

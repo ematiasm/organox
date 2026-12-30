@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT jl.id AS entry_id,\n               cp.id AS wallet_movement_id,\n               p.id AS \"operational_payment_id?\",\n               p.doc_number AS \"doc_number?\",\n               w.id AS wallet_id,\n               cp.payment_method_id,\n               jl.credit::numeric(14, 2) AS \"amount!: Decimal\",\n               pt.reference_number AS \"reference_number?\",\n               je.note,\n               (rev.id IS NOT NULL) AS \"is_reversed!\",\n               rev.id AS \"reversal_entry_id?\",\n               rev.posted_at AS \"reversed_at?\",\n               rev.note AS \"reversal_reason?\",\n               je.created_by,\n               u.id AS \"operator_id?\",\n               u.display_name AS \"operator_display_name?\",\n               je.posted_at\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN journal_lines cp ON cp.id = jl.counterpart_line_id\n        JOIN wallets w ON w.ledger_account_id = cp.account_id\n        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id\n        LEFT JOIN payments p ON p.journal_entry_id = je.id\n        LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id\n        LEFT JOIN users u ON u.id = je.created_by\n        WHERE jl.id = $1\n          AND jl.account_id = $2\n          AND jl.line_kind = 'payment'\n        ",
+  "query": "\n        SELECT jl.id AS entry_id,\n               cp.id AS wallet_movement_id,\n               p.id AS \"operational_payment_id?\",\n               p.doc_number AS \"doc_number?\",\n               w.id AS wallet_id,\n               cp.payment_method_id,\n               jl.credit::numeric(20, 2) AS \"amount!: Decimal\",\n               pt.reference_number AS \"reference_number?\",\n               je.note,\n               (rev.id IS NOT NULL) AS \"is_reversed!\",\n               rev.id AS \"reversal_entry_id?\",\n               rev.posted_at AS \"reversed_at?\",\n               rev.note AS \"reversal_reason?\",\n               je.created_by,\n               u.id AS \"operator_id?\",\n               u.display_name AS \"operator_display_name?\",\n               je.posted_at\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        JOIN journal_lines cp ON cp.id = jl.counterpart_line_id\n        JOIN wallets w ON w.ledger_account_id = cp.account_id\n        LEFT JOIN journal_entries rev ON rev.reverses_entry_id = je.id\n        LEFT JOIN payments p ON p.journal_entry_id = je.id\n        LEFT JOIN payment_tenders pt ON pt.journal_line_id = cp.id\n        LEFT JOIN users u ON u.id = je.created_by\n        WHERE jl.id = $1\n          AND jl.account_id = $2\n          AND jl.line_kind = 'payment'\n        ",
   "describe": {
     "columns": [
       {
@@ -73,12 +73,7 @@
         "ordinal": 6,
         "name": "amount!: Decimal",
         "type_info": "Numeric",
-        "origin": {
-          "Table": {
-            "table": "journal_lines",
-            "name": "credit"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 7,
@@ -199,7 +194,7 @@
       true,
       false,
       true,
-      false,
+      null,
       true,
       true,
       null,
@@ -212,5 +207,5 @@
       false
     ]
   },
-  "hash": "f5afab1f2ab5ce01eb6ecf9a4e5ced9c4f4ffccd70e5a34ac2ce8db1a57ffc29"
+  "hash": "12238b9dc66fd0fbe7b433eba3dd6e9fdd61c7e5b077189374d554fd59408221"
 }

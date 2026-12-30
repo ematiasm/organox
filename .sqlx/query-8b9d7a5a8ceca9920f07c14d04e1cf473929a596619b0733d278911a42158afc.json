@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.id,\n            c.name,\n            c.tax_id,\n            c.email,\n            c.phone,\n            c.is_active,\n            c.credit_limit AS \"credit_limit?: Decimal\",\n            c.payment_term_days,\n            COALESCE(b.balance, 0)::numeric(14, 2) AS \"balance!: Decimal\",\n            COALESCE(b.available_credit, 0)::numeric(14, 2) AS \"available_credit!: Decimal\",\n            c.created_at,\n            c.updated_at\n        FROM customers c\n        LEFT JOIN ledger_party_balances b ON b.account_id = c.ledger_account_id\n        WHERE c.id = $1\n        ",
+  "query": "\n        SELECT\n            c.id,\n            c.name,\n            c.tax_id,\n            c.email,\n            c.phone,\n            c.is_active,\n            c.credit_limit AS \"credit_limit?: Decimal\",\n            c.payment_term_days,\n            COALESCE(b.balance, 0)::numeric(20, 2) AS \"balance!: Decimal\",\n            COALESCE(b.available_credit, 0)::numeric(20, 2) AS \"available_credit!: Decimal\",\n            c.created_at,\n            c.updated_at\n        FROM customers c\n        LEFT JOIN ledger_party_balances b ON b.account_id = c.ledger_account_id\n        WHERE c.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -146,5 +146,5 @@
       false
     ]
   },
-  "hash": "37d5b846ce75d797945f67172a51760219790815032fad366acbf9d18447d39a"
+  "hash": "8b9d7a5a8ceca9920f07c14d04e1cf473929a596619b0733d278911a42158afc"
 }
