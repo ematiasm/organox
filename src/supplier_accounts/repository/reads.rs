@@ -102,11 +102,11 @@ pub async fn outstanding_by_purchase_in(
                p.doc_number,
                p.completed_at AS "completed_at!: DateTime<Utc>",
                p.due_date,
-               jl.credit::numeric(14, 2) AS "charged!: Decimal",
-               COALESCE(alloc.cancelled, 0)::numeric(14, 2) AS "cancelled!: Decimal",
-               COALESCE(alloc.allocated, 0)::numeric(14, 2) AS "allocated!: Decimal",
+               jl.credit::numeric(20, 2) AS "charged!: Decimal",
+               COALESCE(alloc.cancelled, 0)::numeric(20, 2) AS "cancelled!: Decimal",
+               COALESCE(alloc.allocated, 0)::numeric(20, 2) AS "allocated!: Decimal",
                (jl.credit - COALESCE(alloc.cancelled, 0) - COALESCE(alloc.allocated, 0))
-                   ::numeric(14, 2) AS "outstanding!: Decimal"
+                   ::numeric(20, 2) AS "outstanding!: Decimal"
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         JOIN purchases p ON p.id = je.purchase_id
@@ -195,7 +195,7 @@ pub async fn list_entries_in(
                    je.seq,
                    jl.line_no,
                    jl.line_kind AS "line_kind: JournalLineKind",
-                   (jl.credit - jl.debit)::numeric(14, 2) AS "amount!: Decimal",
+                   (jl.credit - jl.debit)::numeric(20, 2) AS "amount!: Decimal",
                    CASE
                        WHEN COALESCE(je.purchase_id, rev_orig_je.purchase_id) IS NOT NULL
                            THEN COALESCE(je.purchase_id, rev_orig_je.purchase_id)
@@ -238,7 +238,7 @@ pub async fn list_entries_in(
                    (SUM(jl.credit - jl.debit) OVER (
                        ORDER BY je.seq ASC, jl.line_no ASC
                        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                   ))::numeric(14, 2) AS "running_balance!: Decimal",
+                   ))::numeric(20, 2) AS "running_balance!: Decimal",
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
@@ -302,7 +302,7 @@ pub async fn list_entries_in(
                    je.seq,
                    jl.line_no,
                    jl.line_kind AS "line_kind: JournalLineKind",
-                   (jl.credit - jl.debit)::numeric(14, 2) AS "amount!: Decimal",
+                   (jl.credit - jl.debit)::numeric(20, 2) AS "amount!: Decimal",
                    CASE
                        WHEN COALESCE(je.purchase_id, rev_orig_je.purchase_id) IS NOT NULL
                            THEN COALESCE(je.purchase_id, rev_orig_je.purchase_id)
@@ -345,7 +345,7 @@ pub async fn list_entries_in(
                    (SUM(jl.credit - jl.debit) OVER (
                        ORDER BY je.seq ASC, jl.line_no ASC
                        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                   ))::numeric(14, 2) AS "running_balance!: Decimal",
+                   ))::numeric(20, 2) AS "running_balance!: Decimal",
                    COUNT(*) OVER () AS "entries_total!"
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
@@ -467,7 +467,7 @@ pub async fn list_payments_in(
                    p.doc_number AS "doc_number?",
                    w.id AS wallet_id,
                    cp.payment_method_id,
-                   jl.debit::numeric(14, 2) AS "amount!: Decimal",
+                   jl.debit::numeric(20, 2) AS "amount!: Decimal",
                    pt.reference_number AS "reference_number?",
                    je.note,
                    (rev.id IS NOT NULL) AS "is_reversed!",
@@ -549,7 +549,7 @@ pub async fn list_payments_in(
                        p.doc_number AS "doc_number?",
                        w.id AS wallet_id,
                        cp.payment_method_id,
-                       jl.debit::numeric(14, 2) AS "amount!: Decimal",
+                       jl.debit::numeric(20, 2) AS "amount!: Decimal",
                        pt.reference_number AS "reference_number?",
                        je.note,
                        (rev.id IS NOT NULL) AS "is_reversed!",
@@ -693,7 +693,7 @@ pub async fn find_payment_in(
                p.doc_number AS "doc_number?",
                w.id AS wallet_id,
                cp.payment_method_id,
-               jl.debit::numeric(14, 2) AS "amount!: Decimal",
+               jl.debit::numeric(20, 2) AS "amount!: Decimal",
                pt.reference_number AS "reference_number?",
                je.note,
                (rev.id IS NOT NULL) AS "is_reversed!",
@@ -850,13 +850,13 @@ async fn payables_page(
             s.name AS "supplier_name!",
             s.tax_id,
             s.is_active AS "is_active!",
-            b.balance::numeric(14, 2) AS "balance!: Decimal",
-            b.available_credit::numeric(14, 2) AS "available_credit!: Decimal",
-            COALESCE(ag.outstanding_total, 0)::numeric(14, 2) AS "outstanding_total!: Decimal",
-            COALESCE(ag.days_0_30, 0)::numeric(14, 2) AS "days_0_30!: Decimal",
-            COALESCE(ag.days_31_60, 0)::numeric(14, 2) AS "days_31_60!: Decimal",
-            COALESCE(ag.days_61_90, 0)::numeric(14, 2) AS "days_61_90!: Decimal",
-            COALESCE(ag.days_90_plus, 0)::numeric(14, 2) AS "days_90_plus!: Decimal",
+            b.balance::numeric(20, 2) AS "balance!: Decimal",
+            b.available_credit::numeric(20, 2) AS "available_credit!: Decimal",
+            COALESCE(ag.outstanding_total, 0)::numeric(20, 2) AS "outstanding_total!: Decimal",
+            COALESCE(ag.days_0_30, 0)::numeric(20, 2) AS "days_0_30!: Decimal",
+            COALESCE(ag.days_31_60, 0)::numeric(20, 2) AS "days_31_60!: Decimal",
+            COALESCE(ag.days_61_90, 0)::numeric(20, 2) AS "days_61_90!: Decimal",
+            COALESCE(ag.days_90_plus, 0)::numeric(20, 2) AS "days_90_plus!: Decimal",
             COUNT(*) OVER () AS "items_total!",
             (SUM(b.balance) OVER ())::numeric AS "total_balance!: Decimal",
             (SUM(b.available_credit) OVER ())::numeric AS "total_available_credit!: Decimal",
@@ -928,7 +928,7 @@ pub async fn outstanding_for_purchase_in(
         r#"
         SELECT COALESCE(
             (
-                SELECT (jl.credit - COALESCE(alloc.used, 0))::numeric(14, 2)
+                SELECT (jl.credit - COALESCE(alloc.used, 0))::numeric(20, 2)
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.entry_id
                 LEFT JOIN LATERAL (
@@ -952,7 +952,7 @@ pub async fn outstanding_for_purchase_in(
                   )
             ),
             0
-        )::numeric(14, 2) AS "outstanding!: Decimal"
+        )::numeric(20, 2) AS "outstanding!: Decimal"
         "#,
         purchase_id
     )

@@ -54,7 +54,8 @@
                 "expense",
                 "wallet_adjustment",
                 "reversal",
-                "payroll"
+                "payroll",
+                "debit_note"
               ]
             }
           }

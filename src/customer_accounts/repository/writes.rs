@@ -244,7 +244,7 @@ async fn open_charge_lines(
         r#"
         SELECT jl.id AS charge_line_id,
                s.id AS sale_id,
-               (jl.debit - COALESCE(a.used, 0))::numeric(14, 2) AS outstanding
+               (jl.debit - COALESCE(a.used, 0))::numeric(20, 2) AS outstanding
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         LEFT JOIN debit_notes dn ON dn.id = je.debit_note_id

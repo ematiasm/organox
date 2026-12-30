@@ -496,7 +496,7 @@ where
                w.name AS "wallet_name!",
                jl.payment_method_id AS "payment_method_id!: Uuid",
                pm.name AS "payment_method_name!",
-               jl.debit::numeric(14, 2) AS "amount!: Decimal"
+               jl.debit::numeric(20, 2) AS "amount!: Decimal"
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         JOIN wallets w ON w.ledger_account_id = jl.account_id
@@ -554,7 +554,7 @@ where
                        END
                    ),
                    0
-               )::numeric(14, 2) AS "debt_cancelled!: Decimal",
+               )::numeric(20, 2) AS "debt_cancelled!: Decimal",
                GREATEST(
                    rc.debit
                        - COALESCE(
@@ -569,7 +569,7 @@ where
                            0
                        ),
                    0
-               )::numeric(14, 2) AS "credit_granted!: Decimal"
+               )::numeric(20, 2) AS "credit_granted!: Decimal"
         FROM purchase_returns pr
         JOIN journal_entries pr_je
           ON pr_je.purchase_return_id = pr.id

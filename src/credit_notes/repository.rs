@@ -252,7 +252,7 @@ where
                          JOIN journal_entries rev ON rev.reverses_entry_id = je.id
                          WHERE je.credit_note_id = cni.credit_note_id
                      )
-               ), 0)::numeric(14, 2) AS credited_amount,
+               ), 0)::numeric(20, 2) AS credited_amount,
                COALESCE((
                    SELECT BOOL_OR(cni.unit_price <> si.unit_price)
                    FROM credit_note_items cni
@@ -271,7 +271,7 @@ where
                          FROM journal_entries rev
                          WHERE rev.reverses_entry_id = je.id
                      )
-               ), 0)::numeric(14, 2) AS active_item_deltas
+               ), 0)::numeric(20, 2) AS active_item_deltas
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
         JOIN product_units u ON u.id = p.unit_id
@@ -328,7 +328,7 @@ where
 {
     let total: Decimal = sqlx::query_scalar(
         r#"
-        SELECT COALESCE(SUM(dn.total), 0)::numeric(14, 2)
+        SELECT COALESCE(SUM(dn.total), 0)::numeric(20, 2)
         FROM debit_notes dn
         JOIN journal_entries je ON je.debit_note_id = dn.id
         WHERE dn.sale_id = $1
@@ -681,7 +681,7 @@ where
                w.name AS "wallet_name!",
                jl.payment_method_id AS "payment_method_id!: Uuid",
                pm.name AS "payment_method_name!",
-               jl.credit::numeric(14, 2) AS "amount!: Decimal"
+               jl.credit::numeric(20, 2) AS "amount!: Decimal"
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         JOIN wallets w ON w.ledger_account_id = jl.account_id
@@ -749,7 +749,7 @@ where
                        END
                    ),
                    0
-               )::numeric(14, 2) AS debt_cancelled,
+               )::numeric(20, 2) AS debt_cancelled,
                GREATEST(
                    rc.credit
                        - COALESCE(
@@ -765,7 +765,7 @@ where
                            0
                        ),
                    0
-               )::numeric(14, 2) AS credit_granted
+               )::numeric(20, 2) AS credit_granted
         FROM credit_notes cn
         JOIN journal_entries rc_je
           ON rc_je.credit_note_id = cn.id

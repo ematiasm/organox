@@ -117,8 +117,8 @@ pub async fn list_suppliers(
             p.is_active,
             p.credit_limit AS "credit_limit?: Decimal",
             p.payment_term_days,
-            COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
-            COALESCE(b.available_credit, 0)::numeric(14, 2) AS "available_credit!: Decimal",
+            COALESCE(b.balance, 0)::numeric(20, 2) AS "balance!: Decimal",
+            COALESCE(b.available_credit, 0)::numeric(20, 2) AS "available_credit!: Decimal",
             p.created_at,
             p.updated_at,
             p.total AS "total!"
@@ -189,8 +189,8 @@ pub async fn find_supplier(pool: &PgPool, id: Uuid) -> Result<Option<Supplier>, 
             s.is_active,
             s.credit_limit AS "credit_limit?: Decimal",
             s.payment_term_days,
-            COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal",
-            COALESCE(b.available_credit, 0)::numeric(14, 2) AS "available_credit!: Decimal",
+            COALESCE(b.balance, 0)::numeric(20, 2) AS "balance!: Decimal",
+            COALESCE(b.available_credit, 0)::numeric(20, 2) AS "available_credit!: Decimal",
             s.created_at,
             s.updated_at
         FROM suppliers s

@@ -116,7 +116,7 @@ pub async fn outstanding_by_sale_in(
                    s.completed_at,
                    s.due_date,
                    jl.id AS charge_line_id,
-                   jl.debit::numeric(14, 2) AS charged
+                   jl.debit::numeric(20, 2) AS charged
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
             LEFT JOIN debit_notes dn ON dn.id = je.debit_note_id
@@ -162,10 +162,10 @@ pub async fn outstanding_by_sale_in(
                doc_number,
                completed_at,
                due_date,
-               SUM(charged)::numeric(14, 2) AS charged,
-               SUM(cancelled)::numeric(14, 2) AS cancelled,
-               SUM(allocated)::numeric(14, 2) AS allocated,
-               (SUM(charged) - SUM(cancelled) - SUM(allocated))::numeric(14, 2)
+               SUM(charged)::numeric(20, 2) AS charged,
+               SUM(cancelled)::numeric(20, 2) AS cancelled,
+               SUM(allocated)::numeric(20, 2) AS allocated,
+               (SUM(charged) - SUM(cancelled) - SUM(allocated))::numeric(20, 2)
                    AS outstanding
         FROM line_allocations
         GROUP BY sale_id, doc_number, completed_at, due_date
@@ -264,7 +264,7 @@ pub async fn list_entries_in(
                jl.line_no,
                je.entry_type AS entry_type,
                jl.line_kind AS line_kind,
-               (jl.debit - jl.credit)::numeric(14, 2) AS amount,
+               (jl.debit - jl.credit)::numeric(20, 2) AS amount,
                CASE
                    WHEN COALESCE(je.sale_id, rev_orig_je.sale_id) IS NOT NULL
                        THEN COALESCE(je.sale_id, rev_orig_je.sale_id)
@@ -317,7 +317,7 @@ pub async fn list_entries_in(
                (SUM(jl.debit - jl.credit) OVER (
                    ORDER BY je.seq ASC, jl.line_no ASC
                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-               ))::numeric(14, 2) AS running_balance,
+               ))::numeric(20, 2) AS running_balance,
                COUNT(*) OVER () AS entries_total
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
@@ -486,7 +486,7 @@ pub async fn list_receipts_in(
                    p.doc_number AS "doc_number?",
                    w.id AS wallet_id,
                    cp.payment_method_id,
-                   jl.credit::numeric(14, 2) AS "amount!: Decimal",
+                   jl.credit::numeric(20, 2) AS "amount!: Decimal",
                    pt.reference_number AS "reference_number?",
                    je.note,
                    (rev.id IS NOT NULL) AS "is_reversed!",
@@ -568,7 +568,7 @@ pub async fn list_receipts_in(
                        p.doc_number AS "doc_number?",
                        w.id AS wallet_id,
                        cp.payment_method_id,
-                       jl.credit::numeric(14, 2) AS "amount!: Decimal",
+                       jl.credit::numeric(20, 2) AS "amount!: Decimal",
                        pt.reference_number AS "reference_number?",
                        je.note,
                        (rev.id IS NOT NULL) AS "is_reversed!",
@@ -713,7 +713,7 @@ pub async fn find_receipt_in(
                p.doc_number AS "doc_number?",
                w.id AS wallet_id,
                cp.payment_method_id,
-               jl.credit::numeric(14, 2) AS "amount!: Decimal",
+               jl.credit::numeric(20, 2) AS "amount!: Decimal",
                pt.reference_number AS "reference_number?",
                je.note,
                (rev.id IS NOT NULL) AS "is_reversed!",
@@ -1036,13 +1036,13 @@ async fn receivables_page(
             c.name AS customer_name,
             c.tax_id,
             c.is_active,
-            b.balance::numeric(14, 2) AS balance,
-            b.available_credit::numeric(14, 2) AS available_credit,
-            COALESCE(ag.outstanding_total, 0)::numeric(14, 2) AS outstanding_total,
-            COALESCE(ag.days_0_30, 0)::numeric(14, 2) AS days_0_30,
-            COALESCE(ag.days_31_60, 0)::numeric(14, 2) AS days_31_60,
-            COALESCE(ag.days_61_90, 0)::numeric(14, 2) AS days_61_90,
-            COALESCE(ag.days_90_plus, 0)::numeric(14, 2) AS days_90_plus,
+            b.balance::numeric(20, 2) AS balance,
+            b.available_credit::numeric(20, 2) AS available_credit,
+            COALESCE(ag.outstanding_total, 0)::numeric(20, 2) AS outstanding_total,
+            COALESCE(ag.days_0_30, 0)::numeric(20, 2) AS days_0_30,
+            COALESCE(ag.days_31_60, 0)::numeric(20, 2) AS days_31_60,
+            COALESCE(ag.days_61_90, 0)::numeric(20, 2) AS days_61_90,
+            COALESCE(ag.days_90_plus, 0)::numeric(20, 2) AS days_90_plus,
             COUNT(*) OVER () AS items_total,
             (SUM(b.balance) OVER ())::numeric AS total_balance,
             (SUM(b.available_credit) OVER ())::numeric AS total_available_credit,
@@ -1116,7 +1116,7 @@ pub async fn outstanding_for_sale_in(
         SELECT COALESCE(
             SUM(jl.debit - COALESCE(alloc.used, 0)),
             0
-        )::numeric(14, 2)
+        )::numeric(20, 2)
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         LEFT JOIN debit_notes dn ON dn.id = je.debit_note_id

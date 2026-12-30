@@ -114,7 +114,7 @@ pub async fn list_wallets(
                w.is_active,
                w.created_at,
                w.updated_at,
-               COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal"
+               COALESCE(b.balance, 0)::numeric(20, 2) AS "balance!: Decimal"
         FROM wallets w
         LEFT JOIN ledger_wallet_balances b ON b.wallet_id = w.id
         WHERE $1 OR w.is_active
@@ -150,7 +150,7 @@ pub async fn get_wallet(pool: &PgPool, id: Uuid) -> Result<WalletWithBalance, Re
                w.is_active,
                w.created_at,
                w.updated_at,
-               COALESCE(b.balance, 0)::numeric(14, 2) AS "balance!: Decimal"
+               COALESCE(b.balance, 0)::numeric(20, 2) AS "balance!: Decimal"
         FROM wallets w
         LEFT JOIN ledger_wallet_balances b ON b.wallet_id = w.id
         WHERE w.id = $1
