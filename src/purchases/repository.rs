@@ -713,7 +713,7 @@ async fn purchase_payments(
                pm.name AS "payment_method_name!",
                w.id AS "wallet_id!",
                w.name AS "wallet_name!",
-               jl.credit::numeric(14,2) AS "amount!: Decimal",
+               jl.credit::numeric(20,2) AS "amount!: Decimal",
                pt.reference_number,
                pt.note
         FROM journal_lines jl
@@ -2018,7 +2018,7 @@ async fn reconstruct_completed_purchase(
 
     let credit_applied: Decimal = sqlx::query_scalar!(
         r#"
-        SELECT COALESCE(SUM(la.amount), 0)::numeric(14,2) AS "credit_applied!"
+        SELECT COALESCE(SUM(la.amount), 0)::numeric(20,2) AS "credit_applied!"
         FROM journal_entries je
         JOIN journal_lines charge ON charge.entry_id = je.id AND charge.line_kind = 'charge'
         JOIN ledger_allocations la ON la.target_line_id = charge.id

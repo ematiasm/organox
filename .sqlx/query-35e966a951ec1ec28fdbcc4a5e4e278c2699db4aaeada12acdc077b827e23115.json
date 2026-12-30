@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT je.purchase_id AS \"purchase_id!\",\n               jl.payment_method_id AS \"payment_method_id!\",\n               pm.name AS \"payment_method_name!\",\n               w.id AS \"wallet_id!\",\n               w.name AS \"wallet_name!\",\n               jl.credit::numeric(14,2) AS \"amount!: Decimal\",\n               pt.reference_number,\n               pt.note\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        WHERE je.entry_type = 'purchase_completion'\n          AND je.purchase_id = ANY($1)\n          AND jl.line_kind = 'cash_leg'\n          AND jl.payment_method_id IS NOT NULL\n        ORDER BY je.purchase_id, je.seq, COALESCE(pt.line_no, jl.line_no), jl.line_no\n        ",
+  "query": "\n        SELECT je.purchase_id AS \"purchase_id!\",\n               jl.payment_method_id AS \"payment_method_id!\",\n               pm.name AS \"payment_method_name!\",\n               w.id AS \"wallet_id!\",\n               w.name AS \"wallet_name!\",\n               jl.credit::numeric(20,2) AS \"amount!: Decimal\",\n               pt.reference_number,\n               pt.note\n        FROM journal_lines jl\n        JOIN journal_entries je ON je.id = jl.entry_id\n        LEFT JOIN payment_tenders pt ON pt.journal_line_id = jl.id\n        JOIN payment_methods pm ON pm.id = jl.payment_method_id\n        JOIN wallets w ON w.ledger_account_id = jl.account_id\n        WHERE je.entry_type = 'purchase_completion'\n          AND je.purchase_id = ANY($1)\n          AND jl.line_kind = 'cash_leg'\n          AND jl.payment_method_id IS NOT NULL\n        ORDER BY je.purchase_id, je.seq, COALESCE(pt.line_no, jl.line_no), jl.line_no\n        ",
   "describe": {
     "columns": [
       {
@@ -62,12 +62,7 @@
         "ordinal": 5,
         "name": "amount!: Decimal",
         "type_info": "Numeric",
-        "origin": {
-          "Table": {
-            "table": "journal_lines",
-            "name": "credit"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 6,
@@ -103,10 +98,10 @@
       false,
       false,
       false,
-      false,
+      null,
       true,
       true
     ]
   },
-  "hash": "c9597c786f3451226c3b9b984df69a4244821ae992afad8483b747638554d117"
+  "hash": "35e966a951ec1ec28fdbcc4a5e4e278c2699db4aaeada12acdc077b827e23115"
 }

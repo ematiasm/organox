@@ -216,7 +216,7 @@ async fn open_charge_lines(
         r#"
         SELECT jl.id AS charge_line_id,
                je.purchase_id AS "purchase_id!: Uuid",
-               (jl.credit - COALESCE(a.used, 0))::numeric(14, 2) AS "outstanding!: Decimal"
+               (jl.credit - COALESCE(a.used, 0))::numeric(20, 2) AS "outstanding!: Decimal"
         FROM journal_lines jl
         JOIN journal_entries je ON je.id = jl.entry_id
         JOIN purchases p ON p.id = je.purchase_id
