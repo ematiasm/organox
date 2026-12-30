@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { cancelPurchaseDraft, openFreshPurchaseDraft } from './lib/purchases';
 
 function requiredEnv(name: string): string {
 	const value = process.env[name];
@@ -85,7 +86,7 @@ test('Spanish purchases labels format zero total, due separator and stock units'
 	});
 
 	// A completed purchase leaves 12.5 g of stock and carries a due date.
-	const completedDraft = await must(page, '/api/v1/purchases/draft', { method: 'POST' });
+	const completedDraft = await openFreshPurchaseDraft(page);
 	await must(page, `/api/v1/purchases/${completedDraft.id}/supplier`, {
 		method: 'PUT',
 		body: { supplier_id: supplier.id }
@@ -103,7 +104,7 @@ test('Spanish purchases labels format zero total, due separator and stock units'
 	});
 
 	// An empty draft with a due date shows the zero-total message and the draft card due label.
-	const openDraft = await must(page, '/api/v1/purchases/draft', { method: 'POST' });
+	const openDraft = await openFreshPurchaseDraft(page);
 	await must(page, `/api/v1/purchases/${openDraft.id}/supplier`, {
 		method: 'PUT',
 		body: { supplier_id: supplier.id }
@@ -147,4 +148,5 @@ test('Spanish purchases labels format zero total, due separator and stock units'
 	await expect(option).toBeVisible();
 	await expect(option).toContainText(`12,5 ${unitCode}`);
 	await expect(option).not.toContainText('unidad');
+	await cancelPurchaseDraft(page, openDraft.id);
 });

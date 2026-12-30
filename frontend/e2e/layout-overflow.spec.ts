@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { cancelPurchaseDraft, openFreshPurchaseDraft } from './lib/purchases';
 
 function requiredEnv(name: string): string {
 	const value = process.env[name];
@@ -137,7 +138,7 @@ test('long free text stays inside purchase cards, the purchase sheet and the sup
 
 	// Completed purchase with a 120-char external reference, a 500-char note, a
 	// 120-char tender reference and a 200-char product name/SKU.
-	const completedDraft = await must(page, '/api/v1/purchases/draft', { method: 'POST' });
+	const completedDraft = await openFreshPurchaseDraft(page);
 	await must(page, `/api/v1/purchases/${completedDraft.id}/supplier`, {
 		method: 'PUT',
 		body: { supplier_id: supplier.id }
@@ -159,7 +160,7 @@ test('long free text stays inside purchase cards, the purchase sheet and the sup
 	});
 
 	// A fresh draft so the queue shows both the draft card and the history card.
-	const openDraft = await must(page, '/api/v1/purchases/draft', { method: 'POST' });
+	const openDraft = await openFreshPurchaseDraft(page);
 	await must(page, `/api/v1/purchases/${openDraft.id}/supplier`, {
 		method: 'PUT',
 		body: { supplier_id: supplier.id }
@@ -280,6 +281,7 @@ test('long free text stays inside purchase cards, the purchase sheet and the sup
 			expect(line.cardScrollOverflow, `ledger card overflows at ${viewport}px`).toBeLessThanOrEqual(1);
 		}
 	}
+	await cancelPurchaseDraft(page, openDraft.id);
 });
 
 test('customer ledger reference and note wrap inside their card', async ({ page }) => {

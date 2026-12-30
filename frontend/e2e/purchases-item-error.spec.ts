@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { cancelPurchaseDraft, openFreshPurchaseDraft } from './lib/purchases';
 
 function requiredEnv(name: string): string {
 	const value = process.env[name];
@@ -60,7 +61,7 @@ test('purchase item errors render inside the items card', async ({ page }) => {
 		method: 'POST',
 		body: { kind: 'product', name: productName, sku: `IE-${stamp}`, price: '5.00' }
 	});
-	const draft = await must(page, '/api/v1/purchases/draft', { method: 'POST' });
+	const draft = await openFreshPurchaseDraft(page);
 	await must(page, `/api/v1/purchases/${draft.id}/supplier`, {
 		method: 'PUT',
 		body: { supplier_id: supplier.id }
@@ -95,4 +96,5 @@ test('purchase item errors render inside the items card', async ({ page }) => {
 		await serverError.evaluate((el) => el.closest('section')?.getAttribute('aria-labelledby')),
 		'server item error lives in the items card'
 	).toBe('draft-items-heading');
+	await cancelPurchaseDraft(page, draft.id);
 });
