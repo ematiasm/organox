@@ -199,7 +199,7 @@ async fn create_customer(
     body["id"].as_str().unwrap().parse().unwrap()
 }
 
-async fn complete_purchase_on_account(
+async fn submit_deferred_purchase(
     router: &axum::Router,
     cookie: &str,
     supplier: Uuid,
@@ -254,22 +254,19 @@ async fn complete_purchase_on_account(
     purchase_id
 }
 
-async fn try_complete_sale_on_account(
+async fn submit_deferred_sale(
     router: &axum::Router,
     cookie: &str,
     customer: Uuid,
     product: Uuid,
     qty: &str,
     on_account: &str,
-) -> (StatusCode, Value, Uuid) {
+) -> (StatusCode, Uuid) {
     let (st, draft) = send(router, "POST", "/api/v1/sales/draft", Some(cookie), None).await;
-    assert!(
-        st == StatusCode::CREATED || st == StatusCode::OK,
-        "draft: {st} {draft}"
-    );
+    assert!(st == StatusCode::CREATED || st == StatusCode::OK);
     let sale_id: Uuid = draft["id"].as_str().unwrap().parse().unwrap();
 
-    let (st, body) = send(
+    let (st, _) = send(
         router,
         "PUT",
         &format!("/api/v1/sales/{sale_id}/customer"),
@@ -277,9 +274,9 @@ async fn try_complete_sale_on_account(
         Some(json!({ "customer_id": customer })),
     )
     .await;
-    assert_eq!(st, StatusCode::NO_CONTENT, "set customer: {body}");
+    assert_eq!(st, StatusCode::NO_CONTENT);
 
-    let (st, body) = send(
+    let (st, _) = send(
         router,
         "POST",
         &format!("/api/v1/sales/{sale_id}/items"),
@@ -287,9 +284,9 @@ async fn try_complete_sale_on_account(
         Some(json!({ "product_id": product, "quantity": qty })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "add sale item: {body}");
+    assert_eq!(st, StatusCode::OK);
 
-    let (st, body) = send(
+    let (st, _) = send(
         router,
         "POST",
         &format!("/api/v1/sales/{sale_id}/complete"),
@@ -297,7 +294,7 @@ async fn try_complete_sale_on_account(
         Some(json!({ "payments": [], "on_account": on_account })),
     )
     .await;
-    (st, body, sale_id)
+    (st, sale_id)
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -310,7 +307,7 @@ async fn supplier_balances_and_lifetime_totals_exceed_numeric_14_2(pool: PgPool)
 
     // 1. Direct balance overflow (> 999,999,999,999.99) via two on-account purchases.
     let supplier_a = create_supplier(&router, &cookie, "Espacios").await;
-    complete_purchase_on_account(
+    submit_deferred_purchase(
         &router,
         &cookie,
         supplier_a,
@@ -320,7 +317,7 @@ async fn supplier_balances_and_lifetime_totals_exceed_numeric_14_2(pool: PgPool)
         SIX_HUNDRED_BILLION,
     )
     .await;
-    complete_purchase_on_account(
+    submit_deferred_purchase(
         &router,
         &cookie,
         supplier_a,
@@ -384,7 +381,7 @@ async fn supplier_balances_and_lifetime_totals_exceed_numeric_14_2(pool: PgPool)
     // 2. Settle-and-repeat: net balance stays within numeric(14,2) while lifetime
     //    charged_total exceeds numeric(14,2).
     let supplier_b = create_supplier(&router, &cookie, "Cycle Supplier").await;
-    let first_purchase = complete_purchase_on_account(
+    let first_purchase = submit_deferred_purchase(
         &router,
         &cookie,
         supplier_b,
@@ -409,7 +406,7 @@ async fn supplier_balances_and_lifetime_totals_exceed_numeric_14_2(pool: PgPool)
     assert_eq!(st, StatusCode::CREATED, "pay first purchase: {pay_body}");
     assert_eq!(pay_body["balance"], "0.00");
 
-    complete_purchase_on_account(
+    submit_deferred_purchase(
         &router,
         &cookie,
         supplier_b,
@@ -477,7 +474,7 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
 
     // 1. Unlimited customer crossing numeric(14,2) on net balance.
     let customer_a = create_customer(&router, &cookie, "Whale Buyer", None).await;
-    let (st, body, _) = try_complete_sale_on_account(
+    let (st, _) = submit_deferred_sale(
         &router,
         &cookie,
         customer_a,
@@ -486,8 +483,8 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
         SIX_HUNDRED_BILLION,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "sale 1: {body}");
-    let (st, body, _) = try_complete_sale_on_account(
+    assert_eq!(st, StatusCode::OK, "sale 1 must succeed");
+    let (st, _) = submit_deferred_sale(
         &router,
         &cookie,
         customer_a,
@@ -496,7 +493,7 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
         SIX_HUNDRED_BILLION,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "sale 2: {body}");
+    assert_eq!(st, StatusCode::OK, "sale 2 must succeed");
 
     let (st, list) = send(&router, "GET", "/api/v1/customers", Some(&cookie), None).await;
     assert_eq!(st, StatusCode::OK, "GET /customers: {list}");
@@ -549,7 +546,7 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
 
     // 2. Settle-and-repeat: lifetime charged_total > numeric(14,2) with smaller net balance.
     let customer_b = create_customer(&router, &cookie, "Cycle Customer", None).await;
-    let (st, body, first_sale) = try_complete_sale_on_account(
+    let (st, first_sale) = submit_deferred_sale(
         &router,
         &cookie,
         customer_b,
@@ -558,7 +555,7 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
         SIX_HUNDRED_BILLION,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "cycle sale 1: {body}");
+    assert_eq!(st, StatusCode::OK, "cycle sale 1 must succeed");
     let (st, receipt_body) = send(
         &router,
         "POST",
@@ -572,7 +569,7 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "collect sale 1: {receipt_body}");
-    let (st, body, _) = try_complete_sale_on_account(
+    let (st, _) = submit_deferred_sale(
         &router,
         &cookie,
         customer_b,
@@ -581,7 +578,7 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
         SIX_HUNDRED_BILLION,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "cycle sale 2: {body}");
+    assert_eq!(st, StatusCode::OK, "cycle sale 2 must succeed");
 
     let (st, stmt_b) = send(
         &router,
@@ -597,13 +594,9 @@ async fn customer_balances_and_lifetime_totals_exceed_numeric_14_2_and_credit_li
 
     // 3. Existing credit_limit enforcement stays 409 Conflict.
     let capped = create_customer(&router, &cookie, "Capped Buyer", Some("100.00")).await;
-    let (st, err_body, _) =
-        try_complete_sale_on_account(&router, &cookie, capped, product, "1", "600000000.00").await;
-    assert_eq!(
-        st,
-        StatusCode::CONFLICT,
-        "credit_limit must still 409: {err_body}"
-    );
+    let (st, _) =
+        submit_deferred_sale(&router, &cookie, capped, product, "1", "600000000.00").await;
+    assert_eq!(st, StatusCode::CONFLICT, "credit_limit must still 409");
     let (st, capped_detail) = send(
         &router,
         "GET",
