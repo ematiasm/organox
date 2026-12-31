@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_loss_http, seed_stock_http, seed_user_with_password};
 use organox::auth::model::Role;
 
 async fn send(
@@ -114,19 +114,7 @@ async fn setup_product(
     let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
 
     if initial_stock != "0" {
-        let (status, mv) = send(
-            pool,
-            Method::POST,
-            &format!("/api/v1/products/{id}/movements"),
-            Some(cookie),
-            Some(json!({
-                "reason": "purchase",
-                "quantity": initial_stock,
-                "unit_cost": cost
-            })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "seed stock failed: {mv}");
+        seed_stock_http(&app(pool.clone()), cookie, id, initial_stock).await;
     }
     id
 }
@@ -682,15 +670,7 @@ async fn stock_availability_guard_rejects_reversal_when_returned_goods_were_reso
     assert_eq!(summary["credit_notes"][0]["is_reversed"], false);
 
     // Once stock is replenished back to 2, reversing succeeds.
-    let (status, _) = send(
-        &pool,
-        Method::POST,
-        &format!("/api/v1/products/{product_id}/movements"),
-        Some(&owner_cookie),
-        Some(json!({ "reason": "purchase", "quantity": "1", "unit_cost": "20.00" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    seed_stock_http(&app(pool.clone()), &owner_cookie, product_id, "1").await;
 
     let (status, reversed) = send(
         &pool,
@@ -957,16 +937,15 @@ async fn auth_not_found_validation_zero_total_idempotency_and_double_reversal_ru
     let reversal_entry_id = first_rev["reversal_entry_id"].as_str().unwrap().to_string();
     assert_eq!(product_stock(&pool, &owner_cookie, paid_product).await, "3");
 
-    // Drain all remaining stock to 0 via a manual loss movement.
-    let (status, _) = send(
-        &pool,
-        Method::POST,
-        &format!("/api/v1/products/{paid_product}/movements"),
-        Some(&owner_cookie),
-        Some(json!({ "reason": "loss", "quantity": "3", "note": "Clear shelf" })),
+    // Drain all remaining stock to 0 via a loss adjustment.
+    seed_loss_http(
+        &app(pool.clone()),
+        &owner_cookie,
+        paid_product,
+        "3",
+        "Clear shelf",
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
     assert_eq!(product_stock(&pool, &owner_cookie, paid_product).await, "0");
 
     // Identical retry with same key & reason returns 200 OK even though stock is now 0,

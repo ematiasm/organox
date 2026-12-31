@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use organox::auth::model::Role;
-use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::customer_accounts::service::{self as customer_accounts, CollectInput};
 use organox::customers::service::{self as customers, CreateCustomerInput};
 use organox::payments::service::{
@@ -26,7 +26,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_stock, seed_user_with_password};
 
 const CUSTOMER_NAME: &str = "Panaderia Central";
 const CUSTOMER_TAX_ID: &str = "30-77788899-1";
@@ -187,19 +187,7 @@ async fn seed_product(pool: &PgPool, actor: Uuid, label: &str) -> Uuid {
     .await
     .expect("create product");
 
-    catalog::record_movement(
-        pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Purchase,
-            quantity: dec!(20),
-            unit_cost: None,
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("record stock");
+    seed_stock(pool, actor, product_id, dec!(20)).await;
 
     product_id
 }
@@ -1895,19 +1883,7 @@ async fn customer_receipt_pdf_shows_debit_note_allocations_and_price_breakdown(p
     )
     .await
     .expect("create product");
-    catalog::record_movement(
-        &pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Purchase,
-            quantity: dec!(20),
-            unit_cost: None,
-            note: None,
-            actor_id: owner_id,
-        },
-    )
-    .await
-    .expect("record stock");
+    seed_stock(&pool, owner_id, product_id, dec!(20)).await;
     let method_id = seed_wallet_and_method(&pool, "Receipt DN Wallet", "Receipt DN Method").await;
 
     let (sale_id, _) = sales::open_draft(&pool, owner_id).await.expect("open sale");
@@ -2059,19 +2035,7 @@ async fn partial_receipt_pdf_shows_emitted_debit_note_price_breakdown(pool: PgPo
     )
     .await
     .expect("create product");
-    catalog::record_movement(
-        &pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Purchase,
-            quantity: dec!(20),
-            unit_cost: None,
-            note: None,
-            actor_id: owner_id,
-        },
-    )
-    .await
-    .expect("record stock");
+    seed_stock(&pool, owner_id, product_id, dec!(20)).await;
     let method_id =
         seed_wallet_and_method(&pool, "Partial Receipt Wallet", "Partial Receipt Method").await;
 

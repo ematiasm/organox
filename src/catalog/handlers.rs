@@ -20,8 +20,8 @@ use crate::catalog::model::{self, MovementReason, ProductKind};
 use crate::catalog::repository::{MovementRow, ProductSupplierCostRow};
 use crate::catalog::service::{
     self, BulkPricingItemInput, CatalogError, CreateCategoryInput, CreateGroupInput,
-    CreateProductInput, CreateUnitInput, RecordMovementInput, UpdateCategoryInput,
-    UpdateGroupInput, UpdateProductInput, UpdateUnitInput,
+    CreateProductInput, CreateUnitInput, UpdateCategoryInput, UpdateGroupInput, UpdateProductInput,
+    UpdateUnitInput,
 };
 use crate::catalog::validation::ValidationError;
 use crate::error::AppError;
@@ -36,10 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/products/bulk-pricing", post(bulk_update_pricing))
         .route("/products/{id}", get(get_product).patch(update_product))
         .route("/products/{id}/deactivate", post(deactivate_product))
-        .route(
-            "/products/{id}/movements",
-            get(list_movements).post(record_movement),
-        )
+        .route("/products/{id}/movements", get(list_movements))
         .route(
             "/products/{id}/supplier-costs",
             get(list_product_supplier_costs),
@@ -192,8 +189,7 @@ pub struct MovementResponse {
     pub note: Option<String>,
     /// Public operator attribution for the user who recorded the movement.
     pub operator: Option<crate::auth::ActorRef>,
-    /// The document that caused this movement; `null` for hand-recorded
-    /// `adjustment` and `loss` rows.
+    /// The document that caused this movement.
     pub source: Option<model::MovementSource>,
     pub created_at: DateTime<Utc>,
 }
@@ -324,16 +320,6 @@ pub struct UpdateProductRequest {
     /// means `false`.
     #[serde(default)]
     pub confirm_group_sync: bool,
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct RecordMovementRequest {
-    pub reason: MovementReason,
-    #[schema(value_type = String, example = "12.5")]
-    pub quantity: Decimal,
-    #[schema(value_type = Option<String>, example = "1200.00")]
-    pub unit_cost: Option<Decimal>,
-    pub note: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -858,51 +844,6 @@ async fn deactivate_product(
 ) -> Result<StatusCode, AppError> {
     service::deactivate_product(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Record a stock movement.
-///
-/// `quantity` is always positive; `reason` determines the sign. An outflow
-/// that would leave stock negative is rejected with 409.
-#[utoipa::path(
-    post,
-    operation_id = "catalog_record_movement",
-    path = "/api/v1/products/{id}/movements",
-    tag = "catalog",
-    params(("id" = Uuid, Path, description = "Product ID")),
-    request_body = RecordMovementRequest,
-    responses(
-        (status = 201, description = "Movement recorded", body = IdResponse),
-        (status = 401, description = "No session", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 404, description = "Product not found", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 409, description = "Insufficient stock", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-        (status = 422, description = "Invalid input or service without stock", body = crate::openapi::Problem,
-         content_type = "application/problem+json"),
-    )
-)]
-async fn record_movement(
-    State(state): State<AppState>,
-    user: AuthUser,
-    AppPath(id): AppPath<Uuid>,
-    AppJson(body): AppJson<RecordMovementRequest>,
-) -> Result<(StatusCode, Json<IdResponse>), AppError> {
-    let id = service::record_movement(
-        &state.pool,
-        RecordMovementInput {
-            product_id: id,
-            reason: body.reason,
-            quantity: body.quantity,
-            unit_cost: body.unit_cost,
-            note: body.note,
-            actor_id: user.id(),
-        },
-    )
-    .await?;
-
-    Ok((StatusCode::CREATED, Json(IdResponse { id })))
 }
 
 /// Update cost and optionally sale price for multiple products in one atomic
@@ -1741,14 +1682,6 @@ impl From<CatalogError> for AppError {
                 AppError::Conflict("the fallback unit cannot be deactivated".to_string())
             }
             CatalogError::NotFound => AppError::NotFound,
-            CatalogError::InsufficientStock {
-                available,
-                requested,
-            } => AppError::Conflict(format!(
-                "insufficient stock: available {}, requested {}",
-                format_quantity(available),
-                format_quantity(requested)
-            )),
             CatalogError::GroupSyncNotConfirmed { siblings } => AppError::Conflict(format!(
                 "this edit changes the shared cost of {siblings} other group variant(s): \
                  resend with confirm_group_sync to update them all"

@@ -10,12 +10,10 @@
 
 use crate::common;
 
-use common::{app, seed_user_with_password};
+use common::{app, seed_stock, seed_user_with_password};
 use organox::auth::model::Role;
-use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{
-    self as catalog, CreateProductInput, RecordMovementInput, UpdateProductInput,
-};
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput, UpdateProductInput};
 use organox::credit_notes::model::ReturnLine;
 use organox::credit_notes::service::{self as credit_notes, CreditNotesError};
 use organox::customer_accounts::repository as ledger;
@@ -67,19 +65,7 @@ async fn assign_gram_unit(pool: &PgPool, product: Uuid) {
 }
 
 async fn stock(pool: &PgPool, actor: Uuid, product: Uuid, qty: Decimal) {
-    catalog::record_movement(
-        pool,
-        RecordMovementInput {
-            product_id: product,
-            reason: MovementReason::Purchase,
-            quantity: qty,
-            unit_cost: None,
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("stock entry");
+    seed_stock(pool, actor, product, qty).await;
 }
 
 async fn current_stock(pool: &PgPool, product: Uuid) -> Decimal {

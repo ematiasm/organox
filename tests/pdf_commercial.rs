@@ -9,8 +9,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use chrono::NaiveDate;
 use organox::auth::model::Role;
-use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::credit_notes::model::{CreditNoteSurplusMode, ReturnLine as CreditNoteLine};
 use organox::credit_notes::service::{self as credit_notes, ReverseCreditNoteInput};
 use organox::customers::service::{self as customers, CreateCustomerInput};
@@ -32,7 +32,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_stock, seed_user_with_password};
 
 const SUPPLIER_NAME: &str = "Molino del Sur SA";
 const SUPPLIER_TAX_ID: &str = "30-55511122-3";
@@ -159,19 +159,7 @@ async fn seed_product_with_stock(
     .await
     .expect("create product");
 
-    catalog::record_movement(
-        pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Purchase,
-            quantity: qty,
-            unit_cost: None,
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("record stock");
+    seed_stock(pool, actor, product_id, qty).await;
 
     product_id
 }

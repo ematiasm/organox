@@ -6,13 +6,13 @@ use crate::common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::NaiveDate;
-use common::{app, test_password};
+use common::{app, seed_stock, test_password};
 use organox::auth::model::Role;
 use organox::auth::password;
 use organox::auth::repository::{self as auth_repo, NewUser};
 use organox::auth::validation;
-use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::debit_notes::pricing::{
     PriceUpdateSettings, preview_all_customers_price_updates, preview_customer_price_updates,
 };
@@ -165,19 +165,7 @@ async fn seed_product(pool: &PgPool, actor: Uuid, name: &str, price: Decimal) ->
     )
     .await
     .expect("product");
-    catalog::record_movement(
-        pool,
-        RecordMovementInput {
-            product_id: id,
-            reason: MovementReason::Purchase,
-            quantity: dec!(100),
-            unit_cost: None,
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("stock");
+    seed_stock(pool, actor, id, dec!(100)).await;
     id
 }
 

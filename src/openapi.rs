@@ -88,7 +88,6 @@ pub struct Problem {
         crate::catalog::handlers::update_product,
         crate::catalog::handlers::deactivate_product,
         crate::catalog::handlers::list_movements,
-        crate::catalog::handlers::record_movement,
         crate::catalog::handlers::list_product_supplier_costs,
         crate::catalog::handlers::set_product_supplier_cost_preferred,
         crate::catalog::handlers::list_product_groups,
@@ -266,7 +265,6 @@ pub struct Problem {
         crate::catalog::handlers::SetProductSupplierCostPreferredRequest,
         crate::catalog::handlers::CreateProductRequest,
         crate::catalog::handlers::UpdateProductRequest,
-        crate::catalog::handlers::RecordMovementRequest,
         crate::catalog::handlers::ProductGroupResponse,
         crate::catalog::handlers::ProductGroupListResponse,
         crate::catalog::handlers::ProductGroupDetailResponse,
@@ -698,7 +696,6 @@ mod tests {
                 "UpdateProductRequest",
                 &["price", "cost", "markup_percent", "min_stock", "max_stock"],
             ),
-            ("RecordMovementRequest", &["quantity", "unit_cost"]),
             (
                 "CustomerResponse",
                 &["balance", "available_credit", "credit_limit"],

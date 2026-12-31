@@ -6,8 +6,6 @@
 
 use rust_decimal::Decimal;
 
-use super::model::MovementReason;
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
     #[error("the name cannot be blank")]
@@ -87,32 +85,11 @@ pub enum ValidationError {
     #[error("maximum stock must be a whole number in {unit}")]
     MaxStockNotWhole { unit: String },
 
-    #[error("the quantity must be greater than zero")]
-    QuantityNotPositive,
-
     #[error("the quantity has more than 3 decimal places")]
     QuantityPrecision,
 
-    #[error("the quantity cannot exceed {max}")]
-    QuantityTooLarge { max: Decimal },
-
-    #[error("the unit cost cannot be negative")]
-    UnitCostNegative,
-
-    #[error("the unit cost has more than 2 decimal places")]
-    UnitCostPrecision,
-
-    #[error("the unit cost cannot exceed {max}")]
-    UnitCostTooLarge { max: Decimal },
-
     #[error("a service does not track stock")]
     ServiceHasNoStock,
-
-    #[error("{}", non_manual_reason_detail(*reason))]
-    NonManualReason { reason: MovementReason },
-
-    #[error("the quantity was cancelled and insufficient stock remained")]
-    InsufficientStock,
 
     #[error("the product was not found")]
     ProductNotFound,
@@ -232,9 +209,6 @@ pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_UNIT_CODE_LEN: usize = 16;
 pub const MAX_SKU_LEN: usize = 64;
 pub const MAX_BARCODE_LEN: usize = 64;
-/// The shared bound: see `crate::text`, which owns text limits.
-pub use crate::text::MAX_NOTE_LEN;
-
 /// Quantities are stored in `numeric(12,3)`. Validating scale at the boundary
 /// prevents Postgres from silently rounding `1.0004` to `1.000`.
 pub const QUANTITY_SCALE: u32 = 3;
@@ -246,26 +220,6 @@ pub const MARKUP_SCALE: u32 = 2;
 /// Above this a markup is a typo, not a business decision: at a cost of 1 it
 /// already prices an item past the `numeric(12,2)` ceiling.
 pub const MAX_MARKUP_PERCENT: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 0);
-
-fn non_manual_reason_detail(reason: MovementReason) -> String {
-    match reason {
-        MovementReason::Return => {
-            "return stock movements can only be written through a credit note".into()
-        }
-        MovementReason::PurchaseReturn => {
-            "purchase_return stock movements can only be written through a purchase return".into()
-        }
-        MovementReason::CreditNoteReversal => {
-            "credit_note_reversal stock movements can only be written by reversing a credit note"
-                .into()
-        }
-        MovementReason::PurchaseReturnReversal => {
-            "purchase_return_reversal stock movements can only be written by reversing a purchase return"
-                .into()
-        }
-        other => format!("{other} stock movements cannot be recorded manually"),
-    }
-}
 
 pub fn validate_name(raw: &str) -> Result<String, ValidationError> {
     let trimmed = raw.trim();
@@ -521,41 +475,6 @@ pub fn validate_whole_stock_bounds(
     Ok(())
 }
 
-pub fn validate_quantity(raw: Decimal) -> Result<Decimal, ValidationError> {
-    if raw <= Decimal::ZERO {
-        return Err(ValidationError::QuantityNotPositive);
-    }
-    if raw.normalize().scale() > QUANTITY_SCALE {
-        return Err(ValidationError::QuantityPrecision);
-    }
-    if raw > crate::money::MAX_QUANTITY {
-        return Err(ValidationError::QuantityTooLarge {
-            max: crate::money::MAX_QUANTITY,
-        });
-    }
-    Ok(raw)
-}
-
-pub fn validate_unit_cost(raw: Option<Decimal>) -> Result<Option<Decimal>, ValidationError> {
-    let Some(cost) = raw else { return Ok(None) };
-    if cost.is_sign_negative() {
-        return Err(ValidationError::UnitCostNegative);
-    }
-    if cost.normalize().scale() > MONEY_SCALE {
-        return Err(ValidationError::UnitCostPrecision);
-    }
-    if cost > crate::money::MAX_UNIT_PRICE {
-        return Err(ValidationError::UnitCostTooLarge {
-            max: crate::money::MAX_UNIT_PRICE,
-        });
-    }
-    Ok(Some(cost))
-}
-
-pub fn validate_note(raw: Option<&str>) -> Result<Option<String>, ValidationError> {
-    Ok(crate::text::truncate_note(raw))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,82 +572,15 @@ mod tests {
     }
 
     #[test]
-    fn quantity_must_be_positive_and_within_scale() {
-        assert_eq!(validate_quantity(dec!(3.5)).unwrap(), dec!(3.5));
-        assert_eq!(
-            validate_quantity(dec!(0)).unwrap_err(),
-            ValidationError::QuantityNotPositive
-        );
-        assert_eq!(
-            validate_quantity(dec!(-1)).unwrap_err(),
-            ValidationError::QuantityNotPositive
-        );
-        assert_eq!(
-            validate_quantity(dec!(1.0004)).unwrap_err(),
-            ValidationError::QuantityPrecision
-        );
-    }
-
-    #[test]
-    fn long_note_is_truncated_not_rejected() {
-        let long = "x".repeat(MAX_NOTE_LEN + 50);
-        let note = validate_note(Some(&long)).unwrap().unwrap();
-        assert_eq!(note.chars().count(), MAX_NOTE_LEN);
-    }
-
-    #[test]
     fn numeric_column_ceilings_are_enforced() {
         // numeric(12,2): max 9_999_999_999.99
         assert!(validate_price(Some(dec!(9_999_999_999.99))).is_ok());
         assert!(validate_price(Some(dec!(10_000_000_000.00))).is_err());
-        assert!(validate_unit_cost(Some(dec!(9_999_999_999.99))).is_ok());
-        assert!(validate_unit_cost(Some(dec!(10_000_000_000.00))).is_err());
         assert!(validate_cost(Some(dec!(9_999_999_999.99))).is_ok());
         assert!(validate_cost(Some(dec!(10_000_000_000.00))).is_err());
 
         // numeric(12,3): max 999_999_999.999
         assert!(validate_min_stock(Some(dec!(999_999_999.999))).is_ok());
         assert!(validate_min_stock(Some(dec!(1_000_000_000))).is_err());
-        assert!(validate_quantity(dec!(999_999_999.999)).is_ok());
-        assert!(validate_quantity(dec!(1_000_000_000)).is_err());
-    }
-
-    #[test]
-    fn non_manual_reason_error_names_the_owning_document() {
-        let customer_return = ValidationError::NonManualReason {
-            reason: MovementReason::Return,
-        }
-        .to_string();
-        assert_eq!(
-            customer_return,
-            "return stock movements can only be written through a credit note"
-        );
-
-        let supplier_return = ValidationError::NonManualReason {
-            reason: MovementReason::PurchaseReturn,
-        }
-        .to_string();
-        assert_eq!(
-            supplier_return,
-            "purchase_return stock movements can only be written through a purchase return"
-        );
-
-        let credit_note_reversal = ValidationError::NonManualReason {
-            reason: MovementReason::CreditNoteReversal,
-        }
-        .to_string();
-        assert_eq!(
-            credit_note_reversal,
-            "credit_note_reversal stock movements can only be written by reversing a credit note"
-        );
-
-        let purchase_return_reversal = ValidationError::NonManualReason {
-            reason: MovementReason::PurchaseReturnReversal,
-        }
-        .to_string();
-        assert_eq!(
-            purchase_return_reversal,
-            "purchase_return_reversal stock movements can only be written by reversing a purchase return"
-        );
     }
 }
