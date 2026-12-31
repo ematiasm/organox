@@ -903,7 +903,9 @@
 		</Badge>
 		<p class="mt-1 truncate text-xs text-muted-foreground">
 			{#if movement.source?.kind === 'stock_adjustment'}
-				<span class="font-mono">
+				<span
+					class="rounded-sm font-mono font-medium text-primary underline-offset-2 group-hover:underline"
+				>
 					{formatDocNumber('stock_adjustment', movement.source.doc_number) ??
 						t('stockAdjustments.documentTitle')}
 				</span>
@@ -1603,7 +1605,7 @@
 										t('stockAdjustments.documentTitle')}
 									<a
 										href={`/operations/adjustments?id=${encodeURIComponent(stockAdjustment.id)}`}
-										class="flex w-full items-start justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset"
+										class="group flex w-full items-start justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset"
 										aria-label={t('stockAdjustments.openDocument', { docNumber })}
 										title={t('stockAdjustments.openDocument', { docNumber })}
 									>

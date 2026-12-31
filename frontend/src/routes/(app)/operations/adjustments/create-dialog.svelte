@@ -246,278 +246,355 @@
 </script>
 
 <Dialog.Root {open} onOpenChange={(next) => !next && !saving && onClose()}>
-	<Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-3xl" data-slot="stock-adjustment-create-dialog">
-		<Dialog.Header>
+	<Dialog.Content
+		class="flex max-h-[90vh] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
+		data-slot="stock-adjustment-create-dialog"
+	>
+		<Dialog.Header class="min-w-0 shrink-0 border-b border-border px-6 pt-5 pb-4 pr-12">
 			<Dialog.Title>{t('stockAdjustments.create.title')}</Dialog.Title>
 			<Dialog.Description>{t('stockAdjustments.create.subtitle')}</Dialog.Description>
 		</Dialog.Header>
 
-		<form class="grid gap-4" onsubmit={submit} novalidate>
-			{#if formError}
-				<p
-					role="alert"
-					class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-				>
-					{formError}
-				</p>
-			{/if}
-			{#if productsError}
-				<p
-					role="alert"
-					class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-				>
-					{productsError}
-				</p>
-			{/if}
-
-			<div class="grid gap-4 sm:grid-cols-2">
-				<div class="grid gap-1.5">
-					<Label for="adjustment-reason">{t('stockAdjustments.create.reason')}</Label>
-					<Select.Root
-						type="single"
-						value={reason}
-						onValueChange={(value) => setReason(value as StockAdjustmentReason)}
+		<form class="flex min-h-0 min-w-0 flex-1 flex-col" onsubmit={submit} novalidate>
+			<div
+				class="grid min-h-0 min-w-0 flex-1 content-start gap-4 overflow-x-hidden overflow-y-auto px-6 py-4"
+			>
+				{#if formError}
+					<p
+						role="alert"
+						class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
 					>
-						<Select.Trigger id="adjustment-reason" class="w-full" disabled={saving}>
-							{reasonLabel(reason)}
-						</Select.Trigger>
-						<Select.Content>
-							{#each STOCK_ADJUSTMENT_REASONS as option (option)}
-								<Select.Item value={option} label={reasonLabel(option)} />
-							{/each}
-						</Select.Content>
-					</Select.Root>
-				</div>
-
-				<div class="grid gap-1.5">
-					<Label for="adjustment-note">{t('stockAdjustments.create.note')}</Label>
-					<Input
-						id="adjustment-note"
-						type="text"
-						autocomplete="off"
-						maxlength={STOCK_ADJUSTMENT_NOTE_MAX_LENGTH}
-						value={note}
-						placeholder={t('stockAdjustments.create.notePlaceholder')}
-						oninput={(event) => setNote(event.currentTarget.value)}
-						disabled={saving}
-						aria-required="true"
-						aria-invalid={showErrors && validation.note ? 'true' : undefined}
-					/>
-					<span class="text-xs text-muted-foreground">
-						{t('stockAdjustments.create.noteHint', { max: STOCK_ADJUSTMENT_NOTE_MAX_LENGTH })}
-					</span>
-					{#if showErrors && validation.note === 'required'}
-						<p class="text-xs text-destructive" role="alert">
-							{t('stockAdjustments.create.noteRequired')}
-						</p>
-					{:else if showErrors && validation.note === 'too_long'}
-						<p class="text-xs text-destructive" role="alert">
-							{t('stockAdjustments.create.noteTooLong', {
-								max: STOCK_ADJUSTMENT_NOTE_MAX_LENGTH
-							})}
-						</p>
-					{/if}
-				</div>
-			</div>
-
-			<section class="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<div>
-						<h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-							{t('stockAdjustments.create.items')}
-						</h3>
-						{#if directionLocked}
-							<p class="mt-0.5 text-xs text-muted-foreground">
-								{t('stockAdjustments.create.directionLockedHint')}
-							</p>
-						{/if}
-					</div>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						onclick={addRow}
-						disabled={saving || products.length === 0}
+						{formError}
+					</p>
+				{/if}
+				{#if productsError}
+					<p
+						role="alert"
+						class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
 					>
-						{t('stockAdjustments.create.addItem')}
-					</Button>
-				</div>
-
-				{#if products.length === 0}
-					<p class="text-sm text-muted-foreground">
-						{productsError
-							? t('stockAdjustments.create.productsLoadFailed')
-							: t('stockAdjustments.create.noProducts')}
+						{productsError}
 					</p>
 				{/if}
 
-				<div class="grid gap-3">
-					{#each rows as line, index (line.key)}
-						{@const product = productById(line.productId)}
-						{@const lineError =
-							showErrors && validation.lines.length > index ? validation.lines[index] : null}
-						<div class="grid gap-3 rounded-lg border border-border bg-background p-3">
-							<div class="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
-								<div class="grid gap-1.5">
-									<Label for={`adjustment-product-${line.key}`}>
-										{t('stockAdjustments.create.product')}
-									</Label>
-									<Select.Root
-										type="single"
-										value={line.productId}
-										onValueChange={(value) => updateRow(line.key, { productId: value })}
-									>
-										<Select.Trigger
-											id={`adjustment-product-${line.key}`}
-											class="w-full"
-											disabled={saving}
-										>
-											{selectedProductLabel(line)}
-										</Select.Trigger>
-										<Select.Content>
-											{#each availableProducts(line.key) as option (option.id)}
-												<Select.Item
-													value={option.id}
-													label={option.sku ? `${option.name} · ${option.sku}` : option.name}
-												/>
-											{/each}
-										</Select.Content>
-									</Select.Root>
-								</div>
+				<div
+					class="adjustment-header-grid grid min-w-0 items-start gap-4 sm:grid-cols-2"
+				>
+					<div class="grid min-w-0 content-start gap-1.5">
+						<Label for="adjustment-reason">{t('stockAdjustments.create.reason')}</Label>
+						<Select.Root
+							type="single"
+							value={reason}
+							onValueChange={(value) => setReason(value as StockAdjustmentReason)}
+						>
+							<Select.Trigger id="adjustment-reason" class="w-full" disabled={saving}>
+								{reasonLabel(reason)}
+							</Select.Trigger>
+							<Select.Content>
+								{#each STOCK_ADJUSTMENT_REASONS as option (option)}
+									<Select.Item value={option} label={reasonLabel(option)} />
+								{/each}
+							</Select.Content>
+						</Select.Root>
+					</div>
 
-								<div class="grid gap-1.5">
-									<Label for={`adjustment-direction-${line.key}`}>
-										{t('stockAdjustments.create.direction')}
-									</Label>
-									{#if directionLocked}
-										<div class="flex h-9 items-center gap-2 rounded-md border border-border px-2.5">
-											<Badge variant="outline">
-												{directionLabel('out')}
-											</Badge>
-											<span class="text-xs text-muted-foreground">
-												{t('stockAdjustments.create.directionLocked')}
-											</span>
-										</div>
-									{:else}
-										<Select.Root
-											type="single"
-											value={line.direction}
-											onValueChange={(value) =>
-												updateRow(line.key, {
-													direction: value as StockAdjustmentDirection
-												})}
-										>
-											<Select.Trigger
-												id={`adjustment-direction-${line.key}`}
-												class="w-full"
-												disabled={saving}
-											>
-												{directionLabel(line.direction)}
-											</Select.Trigger>
-											<Select.Content>
-												<Select.Item value="in" label={directionLabel('in')} />
-												<Select.Item value="out" label={directionLabel('out')} />
-											</Select.Content>
-										</Select.Root>
-									{/if}
-								</div>
+					<div class="grid min-w-0 content-start gap-1.5">
+						<Label for="adjustment-note">{t('stockAdjustments.create.note')}</Label>
+						<Input
+							id="adjustment-note"
+							type="text"
+							autocomplete="off"
+							maxlength={STOCK_ADJUSTMENT_NOTE_MAX_LENGTH}
+							value={note}
+							placeholder={t('stockAdjustments.create.notePlaceholder')}
+							oninput={(event) => setNote(event.currentTarget.value)}
+							disabled={saving}
+							aria-required="true"
+							aria-invalid={showErrors && validation.note ? 'true' : undefined}
+						/>
+						<span class="text-xs text-muted-foreground">
+							{t('stockAdjustments.create.noteHint', {
+								max: STOCK_ADJUSTMENT_NOTE_MAX_LENGTH
+							})}
+						</span>
+						{#if showErrors && validation.note === 'required'}
+							<p class="text-xs text-destructive" role="alert">
+								{t('stockAdjustments.create.noteRequired')}
+							</p>
+						{:else if showErrors && validation.note === 'too_long'}
+							<p class="text-xs text-destructive" role="alert">
+								{t('stockAdjustments.create.noteTooLong', {
+									max: STOCK_ADJUSTMENT_NOTE_MAX_LENGTH
+								})}
+							</p>
+						{/if}
+					</div>
+				</div>
 
-								<div class="grid gap-1.5">
-									<Label for={`adjustment-quantity-${line.key}`}>
-										{t('stockAdjustments.create.quantity')}
-									</Label>
-									<Input
-										id={`adjustment-quantity-${line.key}`}
-										inputmode="decimal"
-										value={line.quantity}
-										placeholder={t('stockAdjustments.create.quantityPlaceholder')}
-										oninput={(event) =>
-											updateRow(line.key, { quantity: event.currentTarget.value })}
-										disabled={saving}
-										aria-invalid={lineError ? 'true' : undefined}
-									/>
-								</div>
-
-								<div class="flex items-end">
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										onclick={() => removeRow(line.key)}
-										disabled={saving || rows.length <= 1}
-										aria-label={t('stockAdjustments.create.removeItem')}
-									>
-										{t('common.remove')}
-									</Button>
-								</div>
-							</div>
-
-							{#if product}
-								<div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-									<span>
-										{t('stockAdjustments.create.stock')}:
-										<span class="font-medium text-foreground tabular-nums">
-											{stockLabel(product)}
-										</span>
-									</span>
-									<span>
-										{t('stockAdjustments.create.cost')}:
-										<span class="font-medium text-foreground tabular-nums">
-											{formatMoney(product.cost)}
-										</span>
-									</span>
-								</div>
-							{/if}
-
-							<div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-								<div class="grid gap-1.5">
-									<Label for={`adjustment-line-note-${line.key}`}>
-										{t('stockAdjustments.create.lineNote')}
-									</Label>
-									<Input
-										id={`adjustment-line-note-${line.key}`}
-										type="text"
-										maxlength={STOCK_ADJUSTMENT_NOTE_MAX_LENGTH}
-										value={line.note}
-										placeholder={t('stockAdjustments.create.lineNotePlaceholder')}
-										oninput={(event) =>
-											updateRow(line.key, { note: event.currentTarget.value })}
-										disabled={saving}
-									/>
-								</div>
-								<div class="grid gap-1 text-right">
-									<span class="text-[11px] text-muted-foreground">
-										{t('stockAdjustments.create.lineCost')}
-									</span>
-									<span class="text-sm font-medium tabular-nums">
-										{lineCostPreview(line)}
-									</span>
-								</div>
-							</div>
-
-							{#if lineError}
-								<p class="text-xs text-destructive" role="alert">
-									{lineErrorMessage(lineError, line)}
+				<section
+					class="grid min-w-0 gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
+				>
+					<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+						<div class="min-w-0">
+							<h3
+								class="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+							>
+								{t('stockAdjustments.create.items')}
+							</h3>
+							{#if directionLocked}
+								<p class="mt-0.5 text-xs text-muted-foreground">
+									{t('stockAdjustments.create.directionLockedHint')}
 								</p>
 							{/if}
 						</div>
-					{/each}
-				</div>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onclick={addRow}
+							disabled={saving || products.length === 0}
+						>
+							{t('stockAdjustments.create.addItem')}
+						</Button>
+					</div>
 
-				<div class="flex items-center justify-between gap-3 border-t border-border pt-3 text-sm">
-					<span class="font-medium">{t('stockAdjustments.create.totalCost')}</span>
-					<span class="text-base font-semibold tabular-nums">{formatMoney(totalPreview)}</span>
-				</div>
-			</section>
+					{#if products.length === 0}
+						<p class="text-sm text-muted-foreground">
+							{productsError
+								? t('stockAdjustments.create.productsLoadFailed')
+								: t('stockAdjustments.create.noProducts')}
+						</p>
+					{/if}
 
-			<Dialog.Footer>
+					<div class="grid min-w-0 gap-3">
+						{#each rows as line, index (line.key)}
+							{@const product = productById(line.productId)}
+							{@const lineError =
+								showErrors && validation.lines.length > index
+									? validation.lines[index]
+									: null}
+							<div
+								class="grid min-w-0 gap-3 rounded-lg border border-border bg-background p-3"
+							>
+								<div
+									class="adjustment-item-grid grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]"
+								>
+									<div class="grid min-w-0 content-start gap-1.5">
+										<Label for={`adjustment-product-${line.key}`}>
+											{t('stockAdjustments.create.product')}
+										</Label>
+										<Select.Root
+											type="single"
+											value={line.productId}
+											onValueChange={(value) =>
+												updateRow(line.key, { productId: value })}
+										>
+											<Select.Trigger
+												id={`adjustment-product-${line.key}`}
+												class="w-full"
+												disabled={saving}
+											>
+												{selectedProductLabel(line)}
+											</Select.Trigger>
+											<Select.Content>
+												{#each availableProducts(line.key) as option (option.id)}
+													<Select.Item
+														value={option.id}
+														label={option.sku
+															? `${option.name} · ${option.sku}`
+															: option.name}
+													/>
+												{/each}
+											</Select.Content>
+										</Select.Root>
+									</div>
+
+									<div class="grid min-w-0 content-start gap-1.5">
+										<Label for={`adjustment-direction-${line.key}`}>
+											{t('stockAdjustments.create.direction')}
+										</Label>
+										{#if directionLocked}
+											<div
+												class="flex h-9 min-h-9 min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-border bg-muted/30 px-2 whitespace-nowrap"
+												title={t(
+													'stockAdjustments.create.directionLocked'
+												)}
+											>
+												<Badge
+													variant="outline"
+													class="h-5 shrink-0 px-2 text-[11px]"
+												>
+													{directionLabel('out')}
+												</Badge>
+												<span
+													class="min-w-0 truncate text-[11px] leading-none text-muted-foreground"
+												>
+													{t(
+														'stockAdjustments.create.directionLocked'
+													)}
+												</span>
+											</div>
+										{:else}
+											<Select.Root
+												type="single"
+												value={line.direction}
+												onValueChange={(value) =>
+													updateRow(line.key, {
+														direction: value as StockAdjustmentDirection
+													})}
+											>
+												<Select.Trigger
+													id={`adjustment-direction-${line.key}`}
+													class="w-full"
+													disabled={saving}
+												>
+													{directionLabel(line.direction)}
+												</Select.Trigger>
+												<Select.Content>
+													<Select.Item value="in" label={directionLabel('in')} />
+													<Select.Item
+														value="out"
+														label={directionLabel('out')}
+													/>
+												</Select.Content>
+											</Select.Root>
+										{/if}
+									</div>
+
+									<div class="grid min-w-0 content-start gap-1.5">
+										<Label for={`adjustment-quantity-${line.key}`}>
+											{t('stockAdjustments.create.quantity')}
+										</Label>
+										<Input
+											id={`adjustment-quantity-${line.key}`}
+											inputmode="decimal"
+											value={line.quantity}
+											placeholder={t(
+												'stockAdjustments.create.quantityPlaceholder'
+											)}
+											oninput={(event) =>
+												updateRow(line.key, {
+													quantity: event.currentTarget.value
+												})}
+											disabled={saving}
+											aria-invalid={lineError ? 'true' : undefined}
+										/>
+									</div>
+
+									<div
+										class="adjustment-item-actions flex items-end justify-end sm:justify-start"
+									>
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											onclick={() => removeRow(line.key)}
+											disabled={saving || rows.length <= 1}
+											aria-label={t(
+												'stockAdjustments.create.removeItem'
+											)}
+										>
+											{t('common.remove')}
+										</Button>
+									</div>
+								</div>
+
+								{#if product}
+									<div
+										class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
+									>
+										<span>
+											{t('stockAdjustments.create.stock')}:
+											<span class="font-medium text-foreground tabular-nums">
+												{stockLabel(product)}
+											</span>
+										</span>
+										<span>
+											{t('stockAdjustments.create.cost')}:
+											<span class="font-medium text-foreground tabular-nums">
+												{formatMoney(product.cost)}
+											</span>
+										</span>
+									</div>
+								{/if}
+
+								<div
+									class="adjustment-item-meta grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+								>
+									<div class="grid min-w-0 gap-1.5">
+										<Label for={`adjustment-line-note-${line.key}`}>
+											{t('stockAdjustments.create.lineNote')}
+										</Label>
+										<Input
+											id={`adjustment-line-note-${line.key}`}
+											type="text"
+											maxlength={STOCK_ADJUSTMENT_NOTE_MAX_LENGTH}
+											value={line.note}
+											placeholder={t(
+												'stockAdjustments.create.lineNotePlaceholder'
+											)}
+											oninput={(event) =>
+												updateRow(line.key, {
+													note: event.currentTarget.value
+												})}
+											disabled={saving}
+										/>
+									</div>
+									<div
+										class="grid shrink-0 gap-1 text-right sm:min-w-[7.5rem]"
+									>
+										<span class="text-[11px] text-muted-foreground">
+											{t('stockAdjustments.create.lineCost')}
+										</span>
+										<span class="text-sm font-medium tabular-nums">
+											{lineCostPreview(line)}
+										</span>
+									</div>
+								</div>
+
+								{#if lineError}
+									<p class="text-xs text-destructive" role="alert">
+										{lineErrorMessage(lineError, line)}
+									</p>
+								{/if}
+							</div>
+						{/each}
+					</div>
+
+					<div
+						class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-sm"
+					>
+						<span class="font-medium">{t('stockAdjustments.create.totalCost')}</span>
+						<span class="text-base font-semibold tabular-nums">
+							{formatMoney(totalPreview)}
+						</span>
+					</div>
+				</section>
+			</div>
+
+			<Dialog.Footer class="min-w-0 shrink-0 border-t border-border bg-popover px-6 py-4">
 				<Button type="button" variant="secondary" disabled={saving} onclick={onClose}>
 					{t('common.cancel')}
 				</Button>
 				<Button type="submit" disabled={saving || products.length === 0}>
-					{saving ? t('stockAdjustments.create.creating') : t('stockAdjustments.create.submit')}
+					{saving
+						? t('stockAdjustments.create.creating')
+						: t('stockAdjustments.create.submit')}
 				</Button>
 			</Dialog.Footer>
 		</form>
 	</Dialog.Content>
 </Dialog.Root>
+
+<style>
+	@media (max-width: 640px) {
+		.adjustment-header-grid,
+		.adjustment-item-grid,
+		.adjustment-item-meta {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.adjustment-item-actions {
+			justify-content: flex-end;
+		}
+	}
+</style>
