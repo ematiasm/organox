@@ -6,7 +6,7 @@ use crate::common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{NaiveDate, TimeZone, Utc};
-use common::{app, seed_user_with_password};
+use common::{app, seed_stock_http, seed_user_with_password};
 use organox::auth::model::Role;
 use organox::debit_notes::pricing::{
     PriceUpdateSettings, SalePricingInput, SalePricingItemInput, compute_sale_price_update,
@@ -120,19 +120,7 @@ async fn seed_product_with_stock(
     .await;
     assert_eq!(status, StatusCode::CREATED, "create product: {body}");
     let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
-    let (status, mv) = send(
-        router,
-        "POST",
-        &format!("/api/v1/products/{id}/movements"),
-        Some(cookie),
-        Some(json!({
-            "reason": "purchase",
-            "quantity": "100",
-            "unit_cost": "50.00"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "seed stock: {mv}");
+    seed_stock_http(router, cookie, id, "100").await;
     id
 }
 

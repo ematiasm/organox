@@ -6,12 +6,21 @@
 // would fail `cargo clippy --all-targets -- -D warnings`.
 #![allow(dead_code)]
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use organox::AppState;
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
 use organox::routes::router;
+use organox::stock_adjustments::model::{
+    StockAdjustmentDirection, StockAdjustmentItemInput, StockAdjustmentReason,
+};
+use organox::stock_adjustments::service as stock_adjustments;
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 /// A valid-shaped Argon2 hash used only by direct-SQL fixtures that need a
@@ -76,4 +85,102 @@ pub async fn seed_user_with_password(pool: &PgPool, username: &str, role: Role) 
     .await
     .expect("user");
     (id, password)
+}
+
+/// Seeds stock through a real `stock_adjustments` count-correction document.
+///
+/// Sourceless manual stock movements are retired, so fixtures use documents.
+pub async fn seed_stock(pool: &PgPool, actor: Uuid, product_id: Uuid, quantity: Decimal) -> Uuid {
+    let items = [StockAdjustmentItemInput {
+        product_id,
+        direction: StockAdjustmentDirection::In,
+        quantity,
+        note: None,
+    }];
+    stock_adjustments::create(
+        pool,
+        stock_adjustments::CreateStockAdjustmentInput {
+            actor_id: actor,
+            reason: StockAdjustmentReason::CountCorrection,
+            note: "Test fixture stock",
+            items: &items,
+            idempotency_key: None,
+        },
+    )
+    .await
+    .expect("seed stock adjustment")
+    .detail
+    .summary
+    .id
+}
+
+/// HTTP twin of [`seed_stock`] for tests that already have a session cookie.
+pub async fn seed_stock_http(
+    router: &axum::Router,
+    cookie: &str,
+    product_id: Uuid,
+    quantity: &str,
+) -> Uuid {
+    post_stock_adjustment_http(
+        router,
+        cookie,
+        "count_correction",
+        "in",
+        product_id,
+        quantity,
+        "Test fixture stock",
+    )
+    .await
+}
+
+/// Seeds a loss document to remove stock through the real HTTP API.
+pub async fn seed_loss_http(
+    router: &axum::Router,
+    cookie: &str,
+    product_id: Uuid,
+    quantity: &str,
+    note: &str,
+) -> Uuid {
+    post_stock_adjustment_http(router, cookie, "loss", "out", product_id, quantity, note).await
+}
+
+async fn post_stock_adjustment_http(
+    router: &axum::Router,
+    cookie: &str,
+    reason: &str,
+    direction: &str,
+    product_id: Uuid,
+    quantity: &str,
+    note: &str,
+) -> Uuid {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/stock-adjustments")
+        .header("cookie", cookie)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "reason": reason,
+                "note": note,
+                "items": [{
+                    "product_id": product_id,
+                    "direction": direction,
+                    "quantity": quantity,
+                }]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let response = router.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "seed stock adjustment failed: {body}"
+    );
+    Uuid::parse_str(body["id"].as_str().expect("stock adjustment id")).expect("uuid")
 }

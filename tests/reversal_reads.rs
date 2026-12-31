@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_stock_http, seed_user_with_password};
 use organox::auth::model::Role;
 use organox::ledger::{self, NewReversal};
 
@@ -108,15 +108,7 @@ async fn setup_product(pool: &PgPool, cookie: &str, name: &str, cost: &str, pric
     assert_eq!(status, StatusCode::CREATED);
     let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
 
-    let (status, _) = send(
-        pool,
-        Method::POST,
-        &format!("/api/v1/products/{id}/movements"),
-        Some(cookie),
-        Some(json!({ "reason": "purchase", "quantity": "20", "unit_cost": cost })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    seed_stock_http(&app(pool.clone()), cookie, id, "20").await;
     id
 }
 

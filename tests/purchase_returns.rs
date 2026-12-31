@@ -4,14 +4,12 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, test_password};
+use common::{app, seed_loss_http, test_password};
 use organox::auth::model::Role;
 use organox::auth::repository::{self as auth_repo, NewUser};
 use organox::auth::{password, validation};
 use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{
-    self as catalog, CreateProductInput, RecordMovementInput, UpdateProductInput,
-};
+use organox::catalog::service::{self as catalog, CreateProductInput, UpdateProductInput};
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use organox::purchases::model::PurchasePaymentInput;
 use organox::purchases::service as purchases;
@@ -739,19 +737,7 @@ async fn stock_check_zero_cost_lines_inactive_supplier_and_validation_guards_hol
     }
 
     // Consume 7 units of p_regular (3 left in stock). Returning 4 must fail 409 (insufficient stock).
-    catalog::record_movement(
-        &pool,
-        RecordMovementInput {
-            product_id: p_regular,
-            reason: MovementReason::Sale,
-            quantity: dec!(7),
-            unit_cost: None,
-            note: Some("sold".into()),
-            actor_id: actor,
-        },
-    )
-    .await
-    .unwrap();
+    seed_loss_http(&app, &cookie, p_regular, "7", "Sold units").await;
 
     let (st_stock, err_stock) = call_json(
         &app,
@@ -916,46 +902,6 @@ async fn concurrent_returns_serialize_on_purchase_and_idempotency_key(pool: PgPo
     assert_eq!(
         catalog::get_product(&pool, product).await.unwrap().stock,
         Some(dec!(2))
-    );
-}
-
-#[sqlx::test]
-async fn manual_stock_movement_rejects_purchase_return_reason(pool: PgPool) {
-    let (actor, pw) = seed_user(&pool, "ret-manual", Role::Manager).await;
-    let app = app(pool.clone());
-    let cookie = login_cookie(&app, "ret-manual", &pw).await;
-
-    let product = seed_product(&pool, "Manual Guard Item").await;
-    catalog::record_movement(
-        &pool,
-        RecordMovementInput {
-            product_id: product,
-            reason: MovementReason::Purchase,
-            quantity: dec!(5),
-            unit_cost: Some(dec!(10.00)),
-            note: Some("seed".into()),
-            actor_id: actor,
-        },
-    )
-    .await
-    .unwrap();
-
-    let (status, body) = call_json(
-        &app,
-        Some(&cookie),
-        "POST",
-        &format!("/api/v1/products/{product}/movements"),
-        Some(json!({
-            "reason": "purchase_return",
-            "quantity": "1"
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body["detail"].as_str().unwrap().contains("purchase_return"));
-    assert_eq!(
-        catalog::get_product(&pool, product).await.unwrap().stock,
-        Some(dec!(5))
     );
 }
 

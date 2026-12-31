@@ -146,24 +146,6 @@ impl MovementReason {
     pub fn signed_effect(self, quantity: Decimal) -> Decimal {
         quantity * Decimal::from(self.sign())
     }
-
-    /// Reasons an operator may record directly through `record_movement`.
-    pub fn is_manual(self) -> bool {
-        match self {
-            MovementReason::Purchase
-            | MovementReason::Sale
-            | MovementReason::Adjustment
-            | MovementReason::Loss => true,
-            MovementReason::Return
-            | MovementReason::PurchaseReturn
-            | MovementReason::CreditNoteReversal
-            | MovementReason::PurchaseReturnReversal
-            | MovementReason::AdjustmentOut
-            | MovementReason::AdjustmentReversal
-            | MovementReason::AdjustmentOutReversal
-            | MovementReason::LossReversal => false,
-        }
-    }
 }
 
 impl fmt::Display for MovementReason {
@@ -202,7 +184,6 @@ impl FromStr for MovementReason {
 /// Document writers set only the column matching their document type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StockMovementSource {
-    Manual,
     Sale(Uuid),
     Purchase(Uuid),
     CreditNote(Uuid),
@@ -511,22 +492,6 @@ mod tests {
         assert_eq!(MovementReason::Loss.sign(), -1);
         assert_eq!(MovementReason::AdjustmentOut.sign(), -1);
         assert_eq!(MovementReason::AdjustmentReversal.sign(), -1);
-    }
-
-    #[test]
-    fn return_reasons_are_not_manual() {
-        assert!(MovementReason::Purchase.is_manual());
-        assert!(MovementReason::Sale.is_manual());
-        assert!(MovementReason::Adjustment.is_manual());
-        assert!(MovementReason::Loss.is_manual());
-        assert!(!MovementReason::Return.is_manual());
-        assert!(!MovementReason::PurchaseReturn.is_manual());
-        assert!(!MovementReason::CreditNoteReversal.is_manual());
-        assert!(!MovementReason::PurchaseReturnReversal.is_manual());
-        assert!(!MovementReason::AdjustmentOut.is_manual());
-        assert!(!MovementReason::AdjustmentReversal.is_manual());
-        assert!(!MovementReason::AdjustmentOutReversal.is_manual());
-        assert!(!MovementReason::LossReversal.is_manual());
     }
 
     #[test]

@@ -1,11 +1,11 @@
 //! Database trigger, ledger reversal engine, allocation unwinding,
 //! return-ceiling, and stock-movement tests for Slice 6 (T1 / S1, S2).
 
-use crate::common::seed_actor;
+use crate::common::{seed_actor, seed_stock};
 
 use organox::catalog::model::{MovementReason, ProductKind};
 use organox::catalog::repository as catalog_repo;
-use organox::catalog::service::{self as catalog_service, CreateProductInput, RecordMovementInput};
+use organox::catalog::service::{self as catalog_service, CreateProductInput};
 use organox::error::AppError;
 use organox::ledger::{
     self, JournalEntrySource, JournalEntryType, JournalLineKind, LedgerAccountKind, NewAllocation,
@@ -13,6 +13,10 @@ use organox::ledger::{
     ReversalError, SALES_REVENUE_ACCOUNT_ID,
 };
 use organox::payments::service::{self as payments_service, CreateMethodInput, CreateWalletInput};
+use organox::stock_adjustments::model::{
+    StockAdjustmentDirection, StockAdjustmentItemInput, StockAdjustmentReason,
+};
+use organox::stock_adjustments::service as stock_adjustments;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
@@ -1795,27 +1799,6 @@ async fn stock_movements_reversal_reasons_enforce_fks_and_update_stock_queries(p
     .await
     .expect("seed pr");
 
-    // Manual record_movement rejects both reversal reasons.
-    for reason in [
-        MovementReason::CreditNoteReversal,
-        MovementReason::PurchaseReturnReversal,
-    ] {
-        let err = catalog_service::record_movement(
-            &pool,
-            RecordMovementInput {
-                product_id,
-                reason,
-                quantity: dec!(1),
-                unit_cost: None,
-                note: None,
-                actor_id: actor,
-            },
-        )
-        .await
-        .expect_err("manual reversal movement must fail");
-        assert!(matches!(AppError::from(err), AppError::Validation(_)));
-    }
-
     // Mismatched / missing FKs are rejected by DB CHECK constraints.
     let err = sqlx::query(
         "INSERT INTO stock_movements (id, product_id, reason, quantity, created_by)
@@ -1896,21 +1879,9 @@ async fn stock_movements_reversal_reasons_enforce_fks_and_update_stock_queries(p
         Some("stock_movements_single_source")
     );
 
-    // Seed stock: +10 purchase, +3 return, -2 credit_note_reversal, -4 purchase_return, +4 purchase_return_reversal
+    // Seed stock: +10 adjustment, +3 return, -2 credit_note_reversal, -4 purchase_return, +4 purchase_return_reversal
     // Net expected stock: 10 + 3 - 2 - 4 + 4 = 11.
-    catalog_service::record_movement(
-        &pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Purchase,
-            quantity: dec!(10),
-            unit_cost: Some(dec!(25.00)),
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("initial stock");
+    seed_stock(&pool, actor, product_id, dec!(10)).await;
 
     sqlx::query(
         "INSERT INTO stock_movements (id, product_id, reason, quantity, credit_note_id, created_by)
@@ -1986,34 +1957,47 @@ async fn stock_movements_reversal_reasons_enforce_fks_and_update_stock_queries(p
         .expect("purchase_return_reversal movement");
     assert_eq!(pr_rev.signed_quantity, dec!(4));
 
-    // Verify manual sale outflow uses the updated stock-sum query in catalog::service:
-    // selling 11 succeeds (brings stock to 0), selling 1 more fails with insufficient stock.
-    catalog_service::record_movement(
+    // Outflow adjustments use the updated stock-sum query:
+    // removing 11 succeeds (brings stock to 0), removing 1 more fails with insufficient stock.
+    let exact_out = [StockAdjustmentItemInput {
+        product_id,
+        direction: StockAdjustmentDirection::Out,
+        quantity: dec!(11),
+        note: None,
+    }];
+    stock_adjustments::create(
         &pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Sale,
-            quantity: dec!(11),
-            unit_cost: None,
-            note: None,
+        stock_adjustments::CreateStockAdjustmentInput {
             actor_id: actor,
+            reason: StockAdjustmentReason::CountCorrection,
+            note: "Remove exact available stock",
+            items: &exact_out,
+            idempotency_key: None,
         },
     )
     .await
-    .expect("selling exact available stock 11 must succeed");
+    .expect("removing exact available stock 11 must succeed");
 
-    let err = catalog_service::record_movement(
+    let too_much_out = [StockAdjustmentItemInput {
+        product_id,
+        direction: StockAdjustmentDirection::Out,
+        quantity: dec!(1),
+        note: None,
+    }];
+    let err = stock_adjustments::create(
         &pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Sale,
-            quantity: dec!(1),
-            unit_cost: None,
-            note: None,
+        stock_adjustments::CreateStockAdjustmentInput {
             actor_id: actor,
+            reason: StockAdjustmentReason::CountCorrection,
+            note: "Remove beyond available stock",
+            items: &too_much_out,
+            idempotency_key: None,
         },
     )
     .await
-    .expect_err("selling beyond 0 stock must fail");
-    assert!(matches!(AppError::from(err), AppError::Conflict(_)));
+    .expect_err("removing beyond 0 stock must fail");
+    assert!(matches!(
+        err,
+        stock_adjustments::StockAdjustmentsError::InsufficientStock { .. }
+    ));
 }

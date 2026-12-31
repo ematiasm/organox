@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{NaiveDate, Utc};
 use organox::auth::model::Role;
 use organox::business_profile::service as business_profile;
-use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::customers::service::{self as customers, CreateCustomerInput};
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use organox::pdf::sales::build_sale_payload;
@@ -26,7 +26,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_stock, seed_user_with_password};
 
 const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQMAAAD+wSzIAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAADUExURcgeHhaI+J4AAAAHdElNRQfqDBsXDRcW9+GkAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDI2LTEyLTI3VDIzOjEzOjIzKzAwOjAwQ6u4NwAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyNi0xMi0yN1QyMzoxMzoyMyswMDowMDL2AIsAAAAodEVYdGRhdGU6dGltZXN0YW1wADIwMjYtMTItMjdUMjM6MTM6MjMrMDA6MDBl4yFUAAAAC0lEQVQI12NgQAUAABAAAaHFIcEAAAAASUVORK5CYII=";
 const JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAAIAAgDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AC0qMdP/2Q==";
@@ -109,19 +109,7 @@ async fn seed_product_with_stock(
     .await
     .expect("create product");
 
-    catalog::record_movement(
-        pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Purchase,
-            quantity: qty,
-            unit_cost: None,
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("record stock");
+    seed_stock(pool, actor, product_id, qty).await;
 
     product_id
 }

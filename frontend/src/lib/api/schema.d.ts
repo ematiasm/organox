@@ -1443,12 +1443,7 @@ export interface paths {
          */
         get: operations["catalog_list_movements"];
         put?: never;
-        /**
-         * Record a stock movement.
-         * @description `quantity` is always positive; `reason` determines the sign. An outflow
-         *     that would leave stock negative is rejected with 409.
-         */
-        post: operations["catalog_record_movement"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2251,6 +2246,71 @@ export interface paths {
         get: operations["setup_status"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stock-adjustments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List stock adjustments, newest first, with filters and pagination. */
+        get: operations["stock_adjustments_list_stock_adjustments"];
+        put?: never;
+        /**
+         * Create a stock adjustment document.
+         * @description Loss-type reasons (`damage`, `expiration`, `loss`) strictly remove stock;
+         *     `count_correction` accepts both directions. Out items check sufficient
+         *     derived stock with `409 InsufficientStock` regardless of the sales policy.
+         *     Each item snapshots `products.cost` on its line and stock movement.
+         */
+        post: operations["stock_adjustments_create_stock_adjustment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stock-adjustments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one stock adjustment with its items and reversal metadata. */
+        get: operations["stock_adjustments_get_stock_adjustment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stock-adjustments/{id}/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reverse a stock adjustment.
+         * @description Locks the adjustment and affected products in `product_id ASC` order,
+         *     verifies sufficient stock for reversed `in` items, marks the header
+         *     reversed, and appends mirrored `*_reversal` stock movements at the frozen
+         *     item cost. Already reversed documents conflict with `409`; an identical
+         *     keyed retry replays with `200`.
+         */
+        post: operations["stock_adjustments_reverse_stock_adjustment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3397,6 +3457,17 @@ export interface components {
              */
             surplus_mode?: components["schemas"]["SurplusMode"];
         };
+        CreateStockAdjustmentRequest: {
+            /**
+             * @description Optional retry key; repeated payloads return the original document with
+             *     `200` while a different payload conflicts with `409`.
+             */
+            idempotency_key?: string | null;
+            items: components["schemas"]["StockAdjustmentItemRequest"][];
+            /** @description Required non-blank header note, trimmed, at most 500 characters. */
+            note: string;
+            reason: components["schemas"]["StockAdjustmentReason"];
+        };
         CreateSupplierRequest: {
             /**
              * @description Optional credit limit: absent or `null` means unlimited, `0` means cash
@@ -4093,7 +4164,7 @@ export interface components {
          * @description Why stock was moved.
          * @enum {string}
          */
-        MovementReason: "purchase" | "sale" | "return" | "purchase_return" | "credit_note_reversal" | "purchase_return_reversal" | "adjustment" | "loss";
+        MovementReason: "purchase" | "sale" | "return" | "purchase_return" | "credit_note_reversal" | "purchase_return_reversal" | "adjustment" | "loss" | "adjustment_out" | "adjustment_reversal" | "adjustment_out_reversal" | "loss_reversal";
         MovementResponse: {
             /** Format: date-time */
             created_at: string;
@@ -4114,10 +4185,10 @@ export interface components {
         /**
          * @description The document that originated a stock movement.
          *
-         *     Hand-recorded `adjustment` and `loss` movements have no source; every other
-         *     movement points at the document whose completion or reversal wrote it. A
-         *     credit note travels with its sale and a purchase return with its purchase,
-         *     so a client can open the document without a second lookup.
+         *     Points at the document whose completion, posting, or reversal wrote it. A
+         *     credit note travels with its sale, a purchase return with its purchase, and
+         *     a stock adjustment with its document number, so clients can open or render
+         *     the originating document without a second lookup.
          */
         MovementSource: {
             /** Format: uuid */
@@ -4143,6 +4214,13 @@ export interface components {
             kind: "purchase_return";
             /** Format: uuid */
             purchase_id: string;
+        } | {
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "stock_adjustment";
         };
         OperatingExpensesSummaryResponse: {
             /** @example 1500.50 */
@@ -5715,14 +5793,6 @@ export interface components {
             /** @example 175.00 */
             total_outstanding: string;
         };
-        RecordMovementRequest: {
-            note?: string | null;
-            /** @example 12.5 */
-            quantity: string;
-            reason: components["schemas"]["MovementReason"];
-            /** @example 1200.00 */
-            unit_cost?: string | null;
-        };
         RecordPayrollProfilePaymentRequest: {
             /**
              * @description Allocate the new payment FIFO across open settlements of this profile
@@ -5888,6 +5958,15 @@ export interface components {
             idempotency_key?: string | null;
             /**
              * @description Why this purchase return is being reversed. Required, non-blank after
+             *     trimming, at most 500 characters.
+             */
+            reason: string;
+        };
+        ReverseStockAdjustmentRequest: {
+            /** @description Optional retry key scoped to this adjustment (trimmed, 1..=100 chars). */
+            idempotency_key?: string | null;
+            /**
+             * @description Why this adjustment is being reversed. Required, non-blank after
              *     trimming, at most 500 characters.
              */
             reason: string;
@@ -6282,6 +6361,100 @@ export interface components {
          * @enum {string}
          */
         StatementOrder: "oldest_first" | "newest_first";
+        /**
+         * @description Whether an item adds stock or removes stock.
+         * @enum {string}
+         */
+        StockAdjustmentDirection: "in" | "out";
+        StockAdjustmentItemRequest: {
+            direction: components["schemas"]["StockAdjustmentDirection"];
+            /** @description Optional line note, trimmed; blank becomes `null`; at most 500 characters. */
+            note?: string | null;
+            /** Format: uuid */
+            product_id: string;
+            /** @example 2 */
+            quantity: string;
+        };
+        StockAdjustmentItemResponse: {
+            direction: components["schemas"]["StockAdjustmentDirection"];
+            /** Format: uuid */
+            id: string;
+            line_cost: string;
+            note?: string | null;
+            /** Format: uuid */
+            product_id: string;
+            product_name: string;
+            quantity: string;
+            sku?: string | null;
+            unit_code: string;
+            unit_cost?: string | null;
+        };
+        StockAdjustmentListResponse: {
+            items: components["schemas"]["StockAdjustmentSummaryResponse"][];
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+            /** Format: int64 */
+            total: number;
+        };
+        /**
+         * @description Why the stock adjustment exists.
+         * @enum {string}
+         */
+        StockAdjustmentReason: "damage" | "expiration" | "loss" | "count_correction";
+        StockAdjustmentResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by: string;
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            is_reversed: boolean;
+            /** Format: int64 */
+            item_count: number;
+            items: components["schemas"]["StockAdjustmentItemResponse"][];
+            note: string;
+            operator?: components["schemas"]["ActorRef"] | null;
+            reason: components["schemas"]["StockAdjustmentReason"];
+            reversal_reason?: string | null;
+            /** Format: date-time */
+            reversed_at?: string | null;
+            /** Format: uuid */
+            reversed_by?: string | null;
+            reversed_by_operator?: components["schemas"]["ActorRef"] | null;
+            total_cost: string;
+        };
+        /**
+         * @description List status filter: active documents or reversed ones.
+         * @enum {string}
+         */
+        StockAdjustmentStatus: "active" | "reversed";
+        StockAdjustmentSummaryResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by: string;
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            is_reversed: boolean;
+            /** Format: int64 */
+            item_count: number;
+            note: string;
+            operator?: components["schemas"]["ActorRef"] | null;
+            reason: components["schemas"]["StockAdjustmentReason"];
+            reversal_reason?: string | null;
+            /** Format: date-time */
+            reversed_at?: string | null;
+            /** Format: uuid */
+            reversed_by?: string | null;
+            reversed_by_operator?: components["schemas"]["ActorRef"] | null;
+            total_cost: string;
+        };
         /**
          * @description Why the supplier's account moved.
          * @enum {string}
@@ -11961,69 +12134,6 @@ export interface operations {
             };
         };
     };
-    catalog_record_movement: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Product ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RecordMovementRequest"];
-            };
-        };
-        responses: {
-            /** @description Movement recorded */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdResponse"];
-                };
-            };
-            /** @description No session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Product not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Insufficient stock */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Invalid input or service without stock */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
     catalog_list_product_supplier_costs: {
         parameters: {
             query?: never;
@@ -13957,7 +14067,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Insufficient stock, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message) */
+            /** @description Insufficient stock, deactivated product, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14600,6 +14710,226 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SetupStatusResponse"];
+                };
+            };
+        };
+    };
+    stock_adjustments_list_stock_adjustments: {
+        parameters: {
+            query?: {
+                reason?: components["schemas"]["StockAdjustmentReason"];
+                /** @description `active` or `reversed`. */
+                status?: components["schemas"]["StockAdjustmentStatus"];
+                product_id?: string;
+                /** @description Inclusive lower bound on `created_at` (RFC 3339 timestamp). */
+                from?: string;
+                /** @description Inclusive upper bound on `created_at` (RFC 3339 timestamp). */
+                to?: string;
+                /**
+                 * @description Case-insensitive, word-order-insensitive search across the note,
+                 *     document number, and item product names/SKUs.
+                 */
+                q?: string;
+                /** @description Page size (default 50, clamped to 1..=200). */
+                limit?: number;
+                /** @description Rows to skip from the newest (default 0). */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stock adjustment page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockAdjustmentListResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stock_adjustments_create_stock_adjustment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateStockAdjustmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Existing adjustment returned for a repeated idempotency key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockAdjustmentResponse"];
+                };
+            };
+            /** @description Stock adjustment created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockAdjustmentResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Product not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Inactive product, insufficient stock, or idempotency conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid note, items, direction, quantity, or idempotency key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stock_adjustments_get_stock_adjustment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Stock adjustment ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stock adjustment detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockAdjustmentResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stock adjustment not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stock_adjustments_reverse_stock_adjustment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Stock adjustment ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReverseStockAdjustmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Stock adjustment reversed (or idempotent replay) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockAdjustmentResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stock adjustment not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Already reversed, idempotency conflict, insufficient stock, or busy document/product */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Blank or oversized reason or invalid idempotency key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
