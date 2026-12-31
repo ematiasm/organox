@@ -229,9 +229,9 @@ fn map_unit_violation(err: sqlx::Error) -> RepoError {
 /// It avoids the common mistake of `N+1` queries or adding a column that must
 /// later be reconciled.
 ///
-/// The sign is applied in SQL with `CASE`, replicating `MovementReason::sign`.
-/// This is the only deliberate duplication of that rule and integration tests
-/// cover it by comparing both paths.
+/// Stock sums read the DB-generated `stock_movements.signed_quantity` column,
+/// keeping the sign rule in a single source of truth shared with
+/// `MovementReason::sign`.
 /// A page of products plus the number of products the filters match in total.
 ///
 /// `pattern` are the finished `LIKE` patterns built by [`crate::search::patterns`],
@@ -305,18 +305,7 @@ pub async fn list_products(
         LEFT JOIN public.categories c ON c.id = p.category_id
         JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
-            SELECT COALESCE(SUM(
-                CASE m.reason
-                    WHEN 'purchase'                 THEN m.quantity
-                    WHEN 'return'                   THEN m.quantity
-                    WHEN 'purchase_return_reversal' THEN m.quantity
-                    WHEN 'adjustment'               THEN m.quantity
-                    WHEN 'sale'                     THEN -m.quantity
-                    WHEN 'purchase_return'          THEN -m.quantity
-                    WHEN 'credit_note_reversal'     THEN -m.quantity
-                    WHEN 'loss'                     THEN -m.quantity
-                END
-            ), 0) AS stock
+            SELECT COALESCE(SUM(m.signed_quantity), 0) AS stock
             FROM stock_movements m
             WHERE m.product_id = p.id
         ) s ON true
@@ -637,18 +626,7 @@ pub async fn search_catalog(
         LEFT JOIN public.categories c ON c.id = p.category_id
         JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
-            SELECT COALESCE(SUM(
-                CASE m.reason
-                    WHEN 'purchase'                 THEN m.quantity
-                    WHEN 'return'                   THEN m.quantity
-                    WHEN 'purchase_return_reversal' THEN m.quantity
-                    WHEN 'adjustment'               THEN m.quantity
-                    WHEN 'sale'                     THEN -m.quantity
-                    WHEN 'purchase_return'          THEN -m.quantity
-                    WHEN 'credit_note_reversal'     THEN -m.quantity
-                    WHEN 'loss'                     THEN -m.quantity
-                END
-            ), 0) AS stock
+            SELECT COALESCE(SUM(m.signed_quantity), 0) AS stock
             FROM stock_movements m
             WHERE m.product_id = p.id
         ) s ON true
@@ -856,18 +834,7 @@ pub async fn find_product(pool: &PgPool, id: Uuid) -> Result<Option<ProductWithS
         LEFT JOIN public.categories c ON c.id = p.category_id
         JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
-            SELECT COALESCE(SUM(
-                CASE m.reason
-                    WHEN 'purchase'                 THEN m.quantity
-                    WHEN 'return'                   THEN m.quantity
-                    WHEN 'purchase_return_reversal' THEN m.quantity
-                    WHEN 'adjustment'               THEN m.quantity
-                    WHEN 'sale'                     THEN -m.quantity
-                    WHEN 'purchase_return'          THEN -m.quantity
-                    WHEN 'credit_note_reversal'     THEN -m.quantity
-                    WHEN 'loss'                     THEN -m.quantity
-                END
-            ), 0) AS stock
+            SELECT COALESCE(SUM(m.signed_quantity), 0) AS stock
             FROM stock_movements m
             WHERE m.product_id = p.id
         ) s ON true
@@ -1218,8 +1185,8 @@ where
         r#"
         INSERT INTO stock_movements
             (id, product_id, reason, quantity, unit_cost, note, created_by,
-             sale_id, purchase_id, credit_note_id, purchase_return_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             sale_id, purchase_id, credit_note_id, purchase_return_id, stock_adjustment_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         "#,
         id,
         new.product_id,
@@ -1232,6 +1199,7 @@ where
         new.source.purchase_id(),
         new.source.credit_note_id(),
         new.source.purchase_return_id(),
+        new.source.stock_adjustment_id(),
     )
     .execute(executor)
     .await
@@ -1262,26 +1230,34 @@ pub struct MovementRow {
     pub created_at: DateTime<Utc>,
 }
 
-/// Resolve the originating document from the movement's four typed foreign
-/// keys. The database permits at most one at a time, and the joined parent ids
-/// turn a credit note or purchase return into a navigable source.
-fn movement_source(
+struct MovementSourceColumns {
     sale_id: Option<Uuid>,
     purchase_id: Option<Uuid>,
     credit_note_id: Option<Uuid>,
     credit_note_sale_id: Option<Uuid>,
     purchase_return_id: Option<Uuid>,
     purchase_return_purchase_id: Option<Uuid>,
-) -> Option<MovementSource> {
-    if let Some(id) = sale_id {
+    stock_adjustment_id: Option<Uuid>,
+    stock_adjustment_doc_number: Option<i64>,
+}
+
+/// Resolve the originating document from the movement's five typed foreign
+/// keys. The database permits at most one at a time, and the joined parent ids
+/// or document numbers turn each link into a navigable source.
+fn movement_source(cols: MovementSourceColumns) -> Option<MovementSource> {
+    if let Some(id) = cols.sale_id {
         Some(MovementSource::Sale { id })
-    } else if let Some(id) = purchase_id {
+    } else if let Some(id) = cols.purchase_id {
         Some(MovementSource::Purchase { id })
-    } else if let Some(id) = credit_note_id {
-        credit_note_sale_id.map(|sale_id| MovementSource::CreditNote { id, sale_id })
-    } else if let Some(id) = purchase_return_id {
-        purchase_return_purchase_id
+    } else if let Some(id) = cols.credit_note_id {
+        cols.credit_note_sale_id
+            .map(|sale_id| MovementSource::CreditNote { id, sale_id })
+    } else if let Some(id) = cols.purchase_return_id {
+        cols.purchase_return_purchase_id
             .map(|purchase_id| MovementSource::PurchaseReturn { id, purchase_id })
+    } else if let Some(id) = cols.stock_adjustment_id {
+        cols.stock_adjustment_doc_number
+            .map(|doc_number| MovementSource::StockAdjustment { id, doc_number })
     } else {
         None
     }
@@ -1293,22 +1269,35 @@ pub async fn list_movements(
     product_id: Uuid,
     limit: i64,
 ) -> Result<Vec<MovementRow>, RepoError> {
-    let rows = sqlx::query!(
+    struct MovementDbRow {
+        id: Uuid,
+        reason: MovementReason,
+        quantity: Decimal,
+        signed_quantity: Decimal,
+        unit_cost: Option<Decimal>,
+        note: Option<String>,
+        created_by: Option<Uuid>,
+        operator_id: Option<Uuid>,
+        operator_display_name: Option<String>,
+        sale_id: Option<Uuid>,
+        purchase_id: Option<Uuid>,
+        credit_note_id: Option<Uuid>,
+        credit_note_sale_id: Option<Uuid>,
+        purchase_return_id: Option<Uuid>,
+        purchase_return_purchase_id: Option<Uuid>,
+        stock_adjustment_id: Option<Uuid>,
+        stock_adjustment_doc_number: Option<i64>,
+        created_at: DateTime<Utc>,
+    }
+
+    let rows = sqlx::query_as!(
+        MovementDbRow,
         r#"
         SELECT
             m.id,
             m.reason AS "reason: MovementReason",
             m.quantity,
-            CASE m.reason
-                WHEN 'purchase'                 THEN m.quantity
-                WHEN 'return'                   THEN m.quantity
-                WHEN 'purchase_return_reversal' THEN m.quantity
-                WHEN 'adjustment'               THEN m.quantity
-                WHEN 'sale'                     THEN -m.quantity
-                WHEN 'purchase_return'          THEN -m.quantity
-                WHEN 'credit_note_reversal'     THEN -m.quantity
-                WHEN 'loss'                     THEN -m.quantity
-            END AS "signed_quantity!",
+            m.signed_quantity,
             m.unit_cost,
             m.note,
             m.created_by,
@@ -1320,11 +1309,14 @@ pub async fn list_movements(
             cn.sale_id AS "credit_note_sale_id?",
             m.purchase_return_id,
             pr.purchase_id AS "purchase_return_purchase_id?",
+            m.stock_adjustment_id,
+            sa.doc_number AS "stock_adjustment_doc_number?",
             m.created_at
         FROM stock_movements m
         LEFT JOIN users u ON u.id = m.created_by
         LEFT JOIN credit_notes cn ON cn.id = m.credit_note_id
         LEFT JOIN purchase_returns pr ON pr.id = m.purchase_return_id
+        LEFT JOIN stock_adjustments sa ON sa.id = m.stock_adjustment_id
         WHERE m.product_id = $1
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT $2
@@ -1346,14 +1338,16 @@ pub async fn list_movements(
             note: r.note,
             created_by: r.created_by,
             operator: crate::auth::ActorRef::from_optional(r.operator_id, r.operator_display_name),
-            source: movement_source(
-                r.sale_id,
-                r.purchase_id,
-                r.credit_note_id,
-                r.credit_note_sale_id,
-                r.purchase_return_id,
-                r.purchase_return_purchase_id,
-            ),
+            source: movement_source(MovementSourceColumns {
+                sale_id: r.sale_id,
+                purchase_id: r.purchase_id,
+                credit_note_id: r.credit_note_id,
+                credit_note_sale_id: r.credit_note_sale_id,
+                purchase_return_id: r.purchase_return_id,
+                purchase_return_purchase_id: r.purchase_return_purchase_id,
+                stock_adjustment_id: r.stock_adjustment_id,
+                stock_adjustment_doc_number: r.stock_adjustment_doc_number,
+            }),
             created_at: r.created_at,
         })
         .collect())
@@ -1378,18 +1372,7 @@ pub async fn product_exists(pool: &PgPool, product_id: Uuid) -> Result<bool, Rep
 pub async fn current_stock(pool: &PgPool, product_id: Uuid) -> Result<Decimal, RepoError> {
     let stock = sqlx::query_scalar!(
         r#"
-        SELECT COALESCE(SUM(
-            CASE reason
-                WHEN 'purchase'                 THEN quantity
-                WHEN 'return'                   THEN quantity
-                WHEN 'purchase_return_reversal' THEN quantity
-                WHEN 'adjustment'               THEN quantity
-                WHEN 'sale'                     THEN -quantity
-                WHEN 'purchase_return'          THEN -quantity
-                WHEN 'credit_note_reversal'     THEN -quantity
-                WHEN 'loss'                     THEN -quantity
-            END
-        ), 0) AS "stock!"
+        SELECT COALESCE(SUM(signed_quantity), 0) AS "stock!"
         FROM stock_movements
         WHERE product_id = $1
         "#,
@@ -2348,7 +2331,7 @@ where
     }))
 }
 
-/// Whether any of the five quantity tables holds a fractional quantity for
+/// Whether any of the six quantity tables holds a fractional quantity for
 /// this product: moving it to a non-fractional unit would invalidate that
 /// history (S3).
 pub async fn has_fractional_quantity_history<'e, E>(
@@ -2365,6 +2348,7 @@ where
             OR EXISTS (SELECT 1 FROM purchase_items WHERE product_id = $1 AND quantity <> trunc(quantity))
             OR EXISTS (SELECT 1 FROM credit_note_items WHERE product_id = $1 AND quantity <> trunc(quantity))
             OR EXISTS (SELECT 1 FROM purchase_return_items WHERE product_id = $1 AND quantity <> trunc(quantity))
+            OR EXISTS (SELECT 1 FROM stock_adjustment_items WHERE product_id = $1 AND quantity <> trunc(quantity))
         "#,
     )
     .bind(product_id)
@@ -2468,18 +2452,7 @@ pub async fn list_group_members(
         LEFT JOIN public.categories c ON c.id = p.category_id
         JOIN public.product_units u ON u.id = p.unit_id
         LEFT JOIN LATERAL (
-            SELECT COALESCE(SUM(
-                CASE m.reason
-                    WHEN 'purchase'                 THEN m.quantity
-                    WHEN 'return'                   THEN m.quantity
-                    WHEN 'purchase_return_reversal' THEN m.quantity
-                    WHEN 'adjustment'               THEN m.quantity
-                    WHEN 'sale'                     THEN -m.quantity
-                    WHEN 'purchase_return'          THEN -m.quantity
-                    WHEN 'credit_note_reversal'     THEN -m.quantity
-                    WHEN 'loss'                     THEN -m.quantity
-                END
-            ), 0) AS stock
+            SELECT COALESCE(SUM(m.signed_quantity), 0) AS stock
             FROM stock_movements m
             WHERE m.product_id = p.id
         ) s ON true

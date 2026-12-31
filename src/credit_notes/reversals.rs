@@ -262,18 +262,7 @@ pub async fn reverse_credit_note(
     for (&product_id, (product_name, required)) in &required_by_product {
         let available: Decimal = sqlx::query_scalar!(
             r#"
-            SELECT COALESCE(SUM(
-                CASE reason
-                    WHEN 'purchase'                 THEN quantity
-                    WHEN 'return'                   THEN quantity
-                    WHEN 'purchase_return_reversal' THEN quantity
-                    WHEN 'adjustment'               THEN quantity
-                    WHEN 'sale'                     THEN -quantity
-                    WHEN 'purchase_return'          THEN -quantity
-                    WHEN 'credit_note_reversal'     THEN -quantity
-                    WHEN 'loss'                     THEN -quantity
-                END
-            ), 0) AS "stock!"
+            SELECT COALESCE(SUM(signed_quantity), 0) AS "stock!"
             FROM stock_movements
             WHERE product_id = $1
             "#,
