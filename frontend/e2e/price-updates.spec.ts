@@ -132,12 +132,11 @@ async function seedProduct(
 		data: { kind: 'product', name, sku, price },
 		status: 201
 	});
-	await api<{ id: string }>(page, 'POST', `/api/v1/products/${product.id}/movements`, {
+	await api<{ id: string }>(page, 'POST', '/api/v1/stock-adjustments', {
 		data: {
-			reason: 'purchase',
-			quantity: '10',
-			unit_cost: price,
-			note: `E2E price stock ${label} ${stamp}`
+			reason: 'count_correction',
+			note: 'Seed stock for E2E',
+			items: [{ product_id: product.id, direction: 'in', quantity: '10' }]
 		},
 		status: 201
 	});

@@ -87,15 +87,14 @@ async function login(page) {
 	await page.waitForURL(/\/(products|operations)/, { timeout: 15000 });
 }
 
-/** Give a product stock through the movements ledger, as a purchase would. */
-async function stockUp(page, productId, quantity, unitCost) {
-	return api(page, `/api/v1/products/${productId}/movements`, {
+/** Give a product stock through a count-correction stock adjustment. */
+async function stockUp(page, productId, quantity) {
+	return api(page, '/api/v1/stock-adjustments', {
 		method: 'POST',
 		body: {
-			reason: 'purchase',
-			quantity,
-			unit_cost: unitCost,
-			note: `POS equivalents probe ${stamp}`
+			reason: 'count_correction',
+			note: 'Seed stock for E2E',
+			items: [{ product_id: productId, direction: 'in', quantity }]
 		}
 	});
 }
@@ -153,8 +152,8 @@ async function stockUp(page, productId, quantity, unitCost) {
 		const [matched, alternative, other] = created;
 
 		// The matched variant has no stock; the other two can be sold.
-		const stockAlternative = await stockUp(page, alternative.id, '4', '10.00');
-		const stockOther = await stockUp(page, other.id, '2', '12.00');
+		const stockAlternative = await stockUp(page, alternative.id, '4');
+		const stockOther = await stockUp(page, other.id, '2');
 		if (stockAlternative.status !== 201 || stockOther.status !== 201) {
 			throw new Error(
 				`setup failed: stock ${JSON.stringify(stockAlternative)} ${JSON.stringify(stockOther)}`
