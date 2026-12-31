@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE stock_adjustments\n        SET reversed_at = now(),\n            reversed_by = $2,\n            reversal_reason = $3,\n            reversal_idempotency_key = $4,\n            reversal_idempotency_hash = $5\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "741989c0df6a8f99cb54221efb828ddc6f1df6d36cb8a6edded43767eac0095f"
+}

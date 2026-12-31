@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO stock_adjustment_items\n                (id, adjustment_id, product_id, direction, quantity, unit_cost, note)\n            VALUES ($1, $2, $3, $4, $5, $6, $7)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        {
+          "Custom": {
+            "name": "stock_adjustment_direction",
+            "kind": {
+              "Enum": [
+                "in",
+                "out"
+              ]
+            }
+          }
+        },
+        "Numeric",
+        "Numeric",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d36dec21930a58f9ea0539bd8bf077ffa99077f2eb0f9e42ab3e06dcecb48f49"
+}

@@ -1,0 +1,134 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT i.id,\n               i.product_id,\n               p.name AS \"product_name!\",\n               p.sku,\n               u.code AS \"unit_code!\",\n               i.direction AS \"direction: StockAdjustmentDirection\",\n               i.quantity,\n               i.unit_cost,\n               i.note\n        FROM stock_adjustment_items i\n        JOIN products p ON p.id = i.product_id\n        JOIN product_units u ON u.id = p.unit_id\n        WHERE i.adjustment_id = $1\n        ORDER BY i.product_id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustment_items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustment_items",
+            "name": "product_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "product_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "unit_code!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_units",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "direction: StockAdjustmentDirection",
+        "type_info": {
+          "Custom": {
+            "name": "stock_adjustment_direction",
+            "kind": {
+              "Enum": [
+                "in",
+                "out"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "stock_adjustment_items",
+            "name": "direction"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustment_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "unit_cost",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustment_items",
+            "name": "unit_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustment_items",
+            "name": "note"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f2aee70375f64d19ccc5419f12f905719de2913c740a2dbfb28ed5ab69fdee95"
+}
