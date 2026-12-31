@@ -44,7 +44,7 @@
 		scalePrice
 	} from '$lib/money';
 	import { MOVEMENT_REASON_LABEL, PRODUCT_KIND_LABEL, activeLabelKey, labelKey } from '$lib/i18n/enums.ts';
-	import { formatDateTime, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { formatDateTime, formatDocNumber, formatMoney, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { groupSyncConfirmation, type GroupSyncPending } from '$lib/product-groups.ts';
 	import { resolveStockBounds, type StockBoundsError } from './product-stock-bounds.ts';
 	import { PreferredRequestGuard } from './preferred-request-guard.ts';
@@ -902,6 +902,13 @@
 			{reasonLabel(movement.reason)}
 		</Badge>
 		<p class="mt-1 truncate text-xs text-muted-foreground">
+			{#if movement.source?.kind === 'stock_adjustment'}
+				<span class="font-mono">
+					{formatDocNumber('stock_adjustment', movement.source.doc_number) ??
+						t('stockAdjustments.documentTitle')}
+				</span>
+				<span> · </span>
+			{/if}
 			{movement.note ?? t('common.none')}
 		</p>
 	</div>
@@ -1587,8 +1594,22 @@
 					<ul class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-muted/20">
 						{#each movements as movement (movement.id)}
 							{@const source = movement.source ?? null}
+							{@const stockAdjustment =
+								source?.kind === 'stock_adjustment' ? source : null}
 							<li>
-								{#if source}
+								{#if stockAdjustment}
+									{@const docNumber =
+										formatDocNumber('stock_adjustment', stockAdjustment.doc_number) ??
+										t('stockAdjustments.documentTitle')}
+									<a
+										href={`/operations/adjustments?id=${encodeURIComponent(stockAdjustment.id)}`}
+										class="flex w-full items-start justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset"
+										aria-label={t('stockAdjustments.openDocument', { docNumber })}
+										title={t('stockAdjustments.openDocument', { docNumber })}
+									>
+										{@render movementContent(movement)}
+									</a>
+								{:else if source}
 									<button
 										type="button"
 										class="flex w-full items-start justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset"

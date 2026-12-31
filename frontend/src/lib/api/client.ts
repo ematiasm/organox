@@ -147,6 +147,17 @@ export type PayablesAgingBuckets = components['schemas']['PayablesAgingBucketsRe
 export type Movement = components['schemas']['MovementResponse'];
 export type MovementSource = components['schemas']['MovementSource'];
 export type MovementReason = components['schemas']['MovementReason'];
+export type StockAdjustmentReason = components['schemas']['StockAdjustmentReason'];
+export type StockAdjustmentDirection = components['schemas']['StockAdjustmentDirection'];
+export type StockAdjustmentStatus = components['schemas']['StockAdjustmentStatus'];
+export type StockAdjustmentSummary = components['schemas']['StockAdjustmentSummaryResponse'];
+export type StockAdjustmentDetail = components['schemas']['StockAdjustmentResponse'];
+export type StockAdjustmentItem = components['schemas']['StockAdjustmentItemResponse'];
+export type StockAdjustmentList = components['schemas']['StockAdjustmentListResponse'];
+export type CreateStockAdjustmentRequest =
+	components['schemas']['CreateStockAdjustmentRequest'];
+export type ReverseStockAdjustmentRequest =
+	components['schemas']['ReverseStockAdjustmentRequest'];
 export type Role = components['schemas']['Role'];
 export type ActorRef = components['schemas']['ActorRef'];
 export type SessionUser = components['schemas']['UserResponse'];
@@ -260,6 +271,18 @@ export type ExpenseListParams = {
 	date_to?: string | null;
 	limit?: number | null;
 	before_id?: string | null;
+};
+
+/** Filters accepted by `GET /api/v1/stock-adjustments`. */
+export type StockAdjustmentListParams = {
+	reason?: StockAdjustmentReason | null;
+	status?: StockAdjustmentStatus | null;
+	product_id?: string | null;
+	from?: string | null;
+	to?: string | null;
+	q?: string | null;
+	limit?: number | null;
+	offset?: number | null;
 };
 
 /** Filters accepted by `GET /api/v1/payroll/profiles`. */
@@ -1497,5 +1520,50 @@ export const api = {
 		request<PurchaseReturn>(`/api/v1/purchase-returns/${encodeURIComponent(id)}/reverse`, {
 			method: 'POST',
 			body
-		})
+		}),
+
+	// --- Stock adjustments ---
+	//
+	// Auditable, reversible stock documents. Loss-type reasons lock every line
+	// to `out`; only `count_correction` accepts both directions. Quantities and
+	// cost snapshots are formatted by the server; the client displays them.
+
+	listStockAdjustments: (params: StockAdjustmentListParams = {}) =>
+		request<StockAdjustmentList>('/api/v1/stock-adjustments', {
+			query: {
+				reason: params.reason ?? undefined,
+				status: params.status ?? undefined,
+				product_id: params.product_id?.trim() || undefined,
+				from: params.from?.trim() || undefined,
+				to: params.to?.trim() || undefined,
+				q: params.q?.trim() || undefined,
+				limit:
+					typeof params.limit === 'number' &&
+					Number.isSafeInteger(params.limit) &&
+					params.limit > 0
+						? params.limit
+						: undefined,
+				offset:
+					typeof params.offset === 'number' &&
+					Number.isSafeInteger(params.offset) &&
+					params.offset >= 0
+						? params.offset
+						: undefined
+			}
+		}),
+
+	getStockAdjustment: (id: string) =>
+		request<StockAdjustmentDetail>(`/api/v1/stock-adjustments/${encodeURIComponent(id)}`),
+
+	createStockAdjustment: (body: CreateStockAdjustmentRequest) =>
+		request<StockAdjustmentDetail>('/api/v1/stock-adjustments', {
+			method: 'POST',
+			body
+		}),
+
+	reverseStockAdjustment: (id: string, body: ReverseStockAdjustmentRequest) =>
+		request<StockAdjustmentDetail>(
+			`/api/v1/stock-adjustments/${encodeURIComponent(id)}/reverse`,
+			{ method: 'POST', body }
+		)
 };

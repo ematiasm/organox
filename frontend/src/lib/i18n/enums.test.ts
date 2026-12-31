@@ -15,6 +15,9 @@ import {
 	PAYROLL_LEDGER_ENTRY_LABEL,
 	PAYROLL_SETTLEMENT_ITEM_KIND_LABEL,
 	PAYROLL_SETTLEMENT_STATUS_LABEL,
+	STOCK_ADJUSTMENT_DIRECTION_LABEL,
+	STOCK_ADJUSTMENT_REASON_LABEL,
+	STOCK_ADJUSTMENT_STATUS_LABEL,
 	SUPPLIER_ENTRY_LABEL,
 	WALLET_MOVEMENT_KIND_LABEL,
 	WALLET_MOVEMENT_KIND_REDACTED_LABEL,
@@ -37,6 +40,43 @@ test('reversal movement reasons and statement entry kinds resolve labels in both
 		assert.ok(key, 'expected label key');
 		assert.ok(translate(en, key).trim().length > 0, `${key} missing in en`);
 		assert.ok(translate(es, key).trim().length > 0, `${key} missing in es`);
+	}
+});
+
+test('every movement reason and stock adjustment enum resolves in both locales', () => {
+	const movementReasons = [
+		'purchase',
+		'sale',
+		'return',
+		'purchase_return',
+		'credit_note_reversal',
+		'purchase_return_reversal',
+		'adjustment',
+		'loss',
+		'adjustment_out',
+		'adjustment_reversal',
+		'adjustment_out_reversal',
+		'loss_reversal'
+	] as const;
+	for (const reason of movementReasons) {
+		const key = labelKey(MOVEMENT_REASON_LABEL, reason);
+		assert.ok(key, `expected a movement label for ${reason}`);
+		assert.ok(translate(en, key).trim().length > 0, `${reason} missing in en`);
+		assert.ok(translate(es, key).trim().length > 0, `${reason} missing in es`);
+	}
+
+	const maps = [
+		[STOCK_ADJUSTMENT_REASON_LABEL, ['damage', 'expiration', 'loss', 'count_correction']],
+		[STOCK_ADJUSTMENT_DIRECTION_LABEL, ['in', 'out']],
+		[STOCK_ADJUSTMENT_STATUS_LABEL, ['active', 'reversed']]
+	] as const;
+	for (const [map, values] of maps) {
+		for (const value of values) {
+			const key = labelKey(map, value);
+			assert.ok(key, `expected a stock adjustment label for ${value}`);
+			assert.ok(translate(en, key).trim().length > 0, `${value} missing in en`);
+			assert.ok(translate(es, key).trim().length > 0, `${value} missing in es`);
+		}
 	}
 });
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { Badge } from '$lib/components/ui/badge';
 	import MovementDocumentDetail from '$lib/components/movement-document-detail.svelte';
 	import { Sheet, SheetContent } from '$lib/components/ui/sheet';
@@ -12,7 +13,7 @@
 	} from '$lib/components/ui/table';
 	import { cn } from '$lib/utils';
 	import type { MovementReason, MovementSource } from '$lib/api/client';
-	import { formatDateTime, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
+	import { formatDateTime, formatDocNumber, formatNumber, t, tp } from '$lib/i18n/index.svelte.ts';
 	import { MOVEMENT_REASON_LABEL, labelKey } from '$lib/i18n/enums.ts';
 	import type { MovementRow } from './+page';
 
@@ -20,6 +21,19 @@
 
 	/** The movement whose originating document is open in the detail drawer. */
 	let inspectedSource = $state<MovementSource | null>(null);
+
+	/** Stock adjustments live in their own workspace; other sources open in the sheet. */
+	function openSource(source: MovementSource) {
+		if (source.kind === 'stock_adjustment') {
+			void goto(`/operations/adjustments?id=${encodeURIComponent(source.id)}`);
+			return;
+		}
+		inspectedSource = source;
+	}
+
+	function adjustmentDocNumber(source: Extract<MovementSource, { kind: 'stock_adjustment' }>): string {
+		return formatDocNumber('stock_adjustment', source.doc_number) ?? t('stockAdjustments.documentTitle');
+	}
 
 	/** The wire reason becomes a label key; the product drawer shows the same words. */
 	function reasonLabel(reason: MovementReason): string {
@@ -74,9 +88,11 @@
 			<TableBody>
 				{#each data.movements as movement (movement.id)}
 					{@const source = movement.source ?? null}
+					{@const stockAdjustment =
+						source?.kind === 'stock_adjustment' ? source : null}
 					<TableRow
 						class={cn(source && 'cursor-pointer')}
-						onclick={source ? () => (inspectedSource = source) : undefined}
+						onclick={source ? () => openSource(source) : undefined}
 					>
 						<TableCell class="text-muted-foreground">{formatDateTime(movement.created_at)}</TableCell>
 						<TableCell>{movement.product_name}</TableCell>
@@ -95,7 +111,24 @@
 							>{movement.operator?.display_name ?? t('common.none')}</TableCell
 						>
 						<TableCell class="text-muted-foreground">
-							{#if source}
+							{#if stockAdjustment}
+								{@const docNumber = adjustmentDocNumber(stockAdjustment)}
+								<button
+									type="button"
+									class="rounded-sm text-left font-mono text-xs underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+									aria-label={t('stockAdjustments.openDocument', { docNumber })}
+									title={t('stockAdjustments.openDocument', { docNumber })}
+									onclick={(event) => {
+										event.stopPropagation();
+										openSource(stockAdjustment);
+									}}
+								>
+									{docNumber}
+								</button>
+								<span class="mt-0.5 block text-xs text-muted-foreground">
+									{movement.note ?? t('common.none')}
+								</span>
+							{:else if source}
 								<button
 									type="button"
 									class="rounded-sm text-left underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
@@ -103,7 +136,7 @@
 									title={t('movements.openDocument')}
 									onclick={(event) => {
 										event.stopPropagation();
-										inspectedSource = source;
+										openSource(source);
 									}}
 								>
 									{movement.note ?? t('common.none')}

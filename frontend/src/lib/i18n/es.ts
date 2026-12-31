@@ -105,6 +105,7 @@ export const es = {
 			sales: 'Ventas',
 			purchases: 'Compras',
 			expenses: 'Gastos',
+			stockAdjustments: 'Ajustes de stock',
 			payroll: 'Salarios',
 			purchaseOrders: 'Pedidos',
 			operationalPayments: 'Pagos',
@@ -270,7 +271,25 @@ export const es = {
 			creditNoteReversal: 'Reversión de nota de crédito',
 			purchaseReturnReversal: 'Reversión de devolución de compra',
 			adjustment: 'Ajuste',
-			loss: 'Pérdida'
+			loss: 'Pérdida',
+			adjustmentOut: 'Ajuste de salida',
+			adjustmentReversal: 'Reversión de ajuste',
+			adjustmentOutReversal: 'Reversión de ajuste de salida',
+			lossReversal: 'Reversión de pérdida',
+		},
+		stockAdjustmentReason: {
+			damage: 'Daño',
+			expiration: 'Vencimiento',
+			loss: 'Pérdida',
+			countCorrection: 'Corrección de conteo'
+		},
+		stockAdjustmentDirection: {
+			in: 'Entrada',
+			out: 'Salida'
+		},
+		stockAdjustmentStatus: {
+			active: 'Activo',
+			reversed: 'Reversado'
 		},
 		customerEntry: {
 			saleCharge: 'Venta',
@@ -2411,6 +2430,114 @@ export const es = {
 			empty: 'No hay proveedores con saldo abierto ni crédito disponible.',
 			partyPlural: 'proveedores',
 			partyHead: 'Proveedor'
+		}
+	},
+	stockAdjustments: {
+		title: 'Ajustes de stock',
+		description:
+			'Registra daños, vencimientos, pérdidas y correcciones de conteo con trazabilidad completa en el ledger.',
+		documentTitle: 'Ajuste de stock',
+		openDocument: 'Abrir ajuste de stock {docNumber}',
+		createAction: 'Nuevo ajuste',
+		filters: {
+			searchLabel: 'Buscar ajustes de stock',
+			searchPlaceholder: 'Buscar por nota, documento o producto…',
+			reason: 'Motivo',
+			allReasons: 'Todos los motivos',
+			status: 'Estado',
+			allStatuses: 'Todos los estados',
+			clear: 'Limpiar filtros'
+		},
+		table: {
+			document: 'Documento',
+			reason: 'Motivo',
+			note: 'Nota',
+			items: 'Artículos',
+			totalCost: 'Impacto de costo',
+			operator: 'Operador',
+			date: 'Fecha',
+			status: 'Estado',
+			openDetail: 'Abrir ajuste {docNumber}'
+		},
+		empty: 'Aún no hay ajustes de stock registrados.',
+		emptyFiltered: 'Ningún ajuste de stock coincide con estos filtros.',
+		listError: 'No se pudieron cargar los ajustes de stock.',
+		totalCount_one: '{count} ajuste',
+		totalCount_other: '{count} ajustes',
+		create: {
+			title: 'Nuevo ajuste de stock',
+			subtitle:
+				'Los motivos de pérdida solo quitan stock; las correcciones de conteo permiten sumar o quitar stock.',
+			reason: 'Motivo',
+			note: 'Nota',
+			notePlaceholder: 'Explica qué pasó y por qué se ajusta el stock',
+			noteHint: 'Obligatorio, hasta {max} caracteres.',
+			noteRequired: 'Ingresa una nota para el ajuste.',
+			noteTooLong: 'La nota es demasiado larga (máximo {max} caracteres).',
+			items: 'Artículos',
+			addItem: 'Agregar producto',
+			removeItem: 'Quitar producto',
+			product: 'Producto',
+			selectProduct: 'Elige un producto',
+			noProducts: 'No hay productos activos con control de stock disponibles.',
+			productsLoadFailed: 'No se pudo cargar la lista de productos.',
+			stock: 'Stock actual',
+			cost: 'Costo unitario',
+			direction: 'Dirección',
+			directionLocked: 'Quita stock',
+			directionLockedHint:
+				'Los ajustes por daño, vencimiento y pérdida siempre quitan stock.',
+			quantity: 'Cantidad',
+			quantityPlaceholder: '0',
+			lineNote: 'Nota del artículo',
+			lineNotePlaceholder: 'Detalle opcional para este producto',
+			lineCost: 'Costo de la línea',
+			totalCost: 'Impacto total de costo',
+			submit: 'Crear ajuste',
+			creating: 'Creando…',
+			created: 'Ajuste {docNumber} creado.',
+			errors: {
+				itemsRequired: 'Agrega al menos un producto.',
+				productRequired: 'Elige un producto en cada línea.',
+				duplicateProduct: 'Cada producto puede aparecer una sola vez.',
+				directionNotAllowed: 'Este motivo solo permite líneas de salida de stock.',
+				quantityRequired: 'Ingresa una cantidad.',
+				quantityDecimal: 'Ingresa un número con como máximo tres decimales.',
+				quantityPositive: 'Ingresa una cantidad mayor que cero.',
+				quantityWhole: 'Este producto usa unidades enteras ({unit}).',
+				exceedsStock: 'La cantidad supera el stock actual ({stock}).',
+				lineNoteTooLong:
+					'La nota del artículo es demasiado larga (máximo {max} caracteres).',
+				fixErrors: 'Corrige los campos marcados antes de crear el ajuste.'
+			}
+		},
+		detail: {
+			title: 'Ajuste de stock',
+			loading: 'Cargando ajuste…',
+			loadFailed: 'No se pudo cargar este ajuste de stock.',
+			status: 'Estado',
+			reason: 'Motivo',
+			note: 'Nota',
+			created: 'Creado',
+			createdBy: 'Creado por',
+			reversedAt: 'Reversado el',
+			reversedBy: 'Reversado por',
+			reversalReason: 'Motivo de la reversión',
+			items: 'Artículos',
+			product: 'Producto',
+			direction: 'Dirección',
+			quantity: 'Cantidad',
+			unitCost: 'Costo unitario',
+			lineCost: 'Costo de la línea',
+			lineNote: 'Nota del artículo',
+			totalCost: 'Impacto total de costo',
+			reverseAction: 'Revertir ajuste',
+			reversalNotice: 'Ajuste reversado.',
+			reversalTitle: 'Revertir ajuste de stock',
+			reversalDescription:
+				'La reversión restaura el stock afectado y conserva el documento original en el ledger.',
+			refreshFailed:
+				'El ajuste se revirtió, pero la pantalla no se pudo actualizar. Recarga la página.'
 		}
 	},
 	movements: {

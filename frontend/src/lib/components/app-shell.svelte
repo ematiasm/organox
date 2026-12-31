@@ -36,6 +36,7 @@
 	import WalletIcon from '@lucide/svelte/icons/wallet';
 	import BoxesIcon from '@lucide/svelte/icons/boxes';
 	import ClipboardListIcon from '@lucide/svelte/icons/clipboard-list';
+	import ClipboardPenLineIcon from '@lucide/svelte/icons/clipboard-pen-line';
 	import ReceiptTextIcon from '@lucide/svelte/icons/receipt-text';
 	import HandCoinsIcon from '@lucide/svelte/icons/hand-coins';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
@@ -99,6 +100,13 @@
 					labelKey: 'nav.items.expenses',
 					icon: ReceiptTextIcon,
 					current: (path) => path.startsWith('/operations/expenses')
+				},
+				{
+					href: '/operations/adjustments',
+					labelKey: 'nav.items.stockAdjustments',
+					icon: ClipboardPenLineIcon,
+					ownerOnly: false,
+					current: (path) => path.startsWith('/operations/adjustments')
 				},
 				{
 					href: '/operations/payroll',
