@@ -74,6 +74,7 @@ pub enum DocNumberKind {
     CreditNote,
     DebitNote,
     PurchaseReturn,
+    StockAdjustment,
     Payment,
     Expense,
     PayrollSettlement,
@@ -98,6 +99,7 @@ pub fn format_doc_number(kind: DocNumberKind, number: i64, locale: AppLocale) ->
         (AppLocale::En, DocNumberKind::CreditNote) => ("CN-", 0),
         (AppLocale::En, DocNumberKind::DebitNote) => ("DN-", 0),
         (AppLocale::En, DocNumberKind::PurchaseReturn) => ("PR-", 0),
+        (AppLocale::En, DocNumberKind::StockAdjustment) => ("ADJ-", 0),
         (AppLocale::En, DocNumberKind::Payment) => ("PAY-", 0),
         (AppLocale::En, DocNumberKind::Expense) => ("EXP-", 6),
         (AppLocale::En, DocNumberKind::PayrollSettlement) => ("PAY-", 6),
@@ -106,6 +108,7 @@ pub fn format_doc_number(kind: DocNumberKind, number: i64, locale: AppLocale) ->
         (AppLocale::Es, DocNumberKind::CreditNote) => ("NC-", 0),
         (AppLocale::Es, DocNumberKind::DebitNote) => ("ND-", 0),
         (AppLocale::Es, DocNumberKind::PurchaseReturn) => ("DP-", 0),
+        (AppLocale::Es, DocNumberKind::StockAdjustment) => ("AJ-", 0),
         (AppLocale::Es, DocNumberKind::Payment) => ("PAG-", 0),
         (AppLocale::Es, DocNumberKind::Expense) => ("EXP-", 6),
         (AppLocale::Es, DocNumberKind::PayrollSettlement) => ("PAY-", 6),
@@ -290,6 +293,8 @@ mod tests {
         assert_eq!(es(DocNumberKind::DebitNote, 3), "ND-3");
         assert_eq!(en(DocNumberKind::PurchaseReturn, 3), "PR-3");
         assert_eq!(es(DocNumberKind::PurchaseReturn, 3), "DP-3");
+        assert_eq!(en(DocNumberKind::StockAdjustment, 5), "ADJ-5");
+        assert_eq!(es(DocNumberKind::StockAdjustment, 5), "AJ-5");
         assert_eq!(en(DocNumberKind::Payment, 12), "PAY-12");
         assert_eq!(es(DocNumberKind::Payment, 12), "PAG-12");
         assert_eq!(en(DocNumberKind::Expense, 1), "EXP-000001");

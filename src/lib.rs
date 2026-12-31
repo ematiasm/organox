@@ -29,6 +29,7 @@ pub mod routes;
 pub mod sales;
 pub mod search;
 pub mod settings;
+pub mod stock_adjustments;
 pub mod supplier_accounts;
 pub mod suppliers;
 pub mod telemetry;

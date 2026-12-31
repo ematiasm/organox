@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT reason::text AS \"reason!\", signed_quantity, note\n        FROM stock_movements\n        WHERE product_id = $1 AND reason = 'adjustment_out'\n        ORDER BY created_at DESC, id DESC\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reason!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "signed_quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "signed_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_movements",
+            "name": "note"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true
+    ]
+  },
+  "hash": "249f3397ab0003a7a28c9d87d18bbb4142457383195ac76ebe5f2f06abc52455"
+}

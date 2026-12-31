@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM stock_adjustments a\n        WHERE ($1::stock_adjustment_reason IS NULL OR a.reason = $1::stock_adjustment_reason)\n          AND ($2::text IS NULL\n               OR ($2 = 'active' AND a.reversed_at IS NULL)\n               OR ($2 = 'reversed' AND a.reversed_at IS NOT NULL))\n          AND ($3::uuid IS NULL OR EXISTS (\n              SELECT 1\n              FROM stock_adjustment_items i\n              WHERE i.adjustment_id = a.id AND i.product_id = $3::uuid\n          ))\n          AND ($4::timestamptz IS NULL OR a.created_at >= $4::timestamptz)\n          AND ($5::timestamptz IS NULL OR a.created_at <= $5::timestamptz)\n          AND public.search_matches(\n              $6::text[],\n              concat_ws(\n                  ' ',\n                  a.note,\n                  a.doc_number::text,\n                  'ADJ-' || a.doc_number::text,\n                  'AJ-' || a.doc_number::text,\n                  (\n                      SELECT string_agg(concat_ws(' ', p.name, p.sku), ' ')\n                      FROM stock_adjustment_items i\n                      JOIN products p ON p.id = i.product_id\n                      WHERE i.adjustment_id = a.id\n                  )\n              )\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "stock_adjustment_reason",
+            "kind": {
+              "Enum": [
+                "damage",
+                "expiration",
+                "loss",
+                "count_correction"
+              ]
+            }
+          }
+        },
+        "Text",
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2677c97cf92b0e60bd5332032161445a6ef13c35ac348f68c3f3f781d078c6c5"
+}
