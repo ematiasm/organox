@@ -61,6 +61,7 @@
 		type AccountDocumentTarget
 	} from '$lib/components/account-document-dialog.svelte';
 	import CustomerPriceUpdateReview from '$lib/components/customer-price-update-review.svelte';
+	import CustomerUnpaidSalesDialog from '$lib/components/customer-unpaid-sales-dialog.svelte';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -589,6 +590,7 @@
 
 	let activeForm = $state<ActiveForm>(null);
 	let selectedDoc = $state<AccountDocumentTarget | null>(null);
+	let unpaidSalesDialogOpen = $state(false);
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 	let account = $state<PanelAccount | null>(null);
@@ -1002,6 +1004,7 @@
 		loadedEntityId = id;
 		activeForm = null;
 		selectedDoc = null;
+		unpaidSalesDialogOpen = false;
 		account = null;
 		pricePreview = null;
 		statementPage = 1;
@@ -1318,6 +1321,20 @@
 						{/if}
 					</div>
 				</div>
+				<Button
+					type="button"
+					size="sm"
+					variant="outline"
+					data-slot="unpaid-sales-trigger"
+					disabled={loading || !account || account.outstanding.length === 0}
+					onclick={() => (unpaidSalesDialogOpen = true)}
+				>
+					{account && account.outstanding.length > 0
+						? t('account.unpaidSales.buttonWithCount', {
+								count: account.outstanding.length
+							})
+						: t('account.unpaidSales.button')}
+				</Button>
 			</div>
 			{#if pendingPriceTotalCents !== 0n}
 				<div
@@ -2383,4 +2400,11 @@
 	onMutated={async () => {
 		await Promise.all([loadAccount(entityId), onMutated()]);
 	}}
+/>
+
+<CustomerUnpaidSalesDialog
+	open={unpaidSalesDialogOpen && party === 'customer'}
+	customerId={entityId}
+	{customerName}
+	onClose={() => (unpaidSalesDialogOpen = false)}
 />

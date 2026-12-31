@@ -1606,6 +1606,28 @@ export const es = {
 			creditInFavor: 'Crédito a favor',
 			noPendingCredit: 'Ninguna venta abierta tiene una actualización de precio pendiente en este saldo a favor.'
 		},
+		unpaidSales: {
+			button: 'Ventas impagas',
+			buttonWithCount: 'Ventas impagas ({count})',
+			title: 'Ventas impagas',
+			description: 'Ventas pendientes con detalle de productos listas para imprimir o descargar.',
+			loading: 'Cargando ventas impagas…',
+			loadFailed: 'No se pudieron cargar las ventas impagas.',
+			empty: 'Este cliente no tiene ventas impagas.',
+			summaryCount_one: '{count} venta impaga',
+			summaryCount_other: '{count} ventas impagas',
+			totalDue: 'Total adeudado',
+			charged: 'Cargado',
+			credited: 'Acreditado',
+			paid: 'Pagado',
+			balanceDue: 'Saldo pendiente',
+			item: 'Ítem',
+			qty: 'Cant.',
+			unitPrice: 'Precio unitario',
+			noItems: 'No hay productos registrados en esta venta.',
+			debitNotesHeading: 'Actualizaciones de precio (notas de débito)',
+			pdfFilenamePrefix: 'ventas-impagas'
+		},
 		supplier: {
 			negativeHint: 'Crédito con el proveedor',
 			positiveHint: 'Debemos al proveedor',

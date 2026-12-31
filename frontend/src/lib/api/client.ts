@@ -89,6 +89,10 @@ export type StatementOrder = components['schemas']['StatementOrder'];
 export type AccountStatementEntry = components['schemas']['AccountStatementEntryResponse'];
 export type AccountEntryKind = components['schemas']['CustomerAccountEntryKind'];
 export type OutstandingSale = components['schemas']['OutstandingSaleResponse'];
+export type CustomerUnpaidSales = components['schemas']['CustomerUnpaidSalesResponse'];
+export type UnpaidSaleDetail = components['schemas']['UnpaidSaleDetailResponse'];
+export type UnpaidSaleItem = components['schemas']['UnpaidSaleItemResponse'];
+export type UnpaidSaleDebitNote = components['schemas']['UnpaidSaleDebitNoteResponse'];
 export type CollectReceiptRequest = components['schemas']['CollectReceiptRequest'];
 export type ReceiptAllocationRequest = components['schemas']['ReceiptAllocationRequest'];
 export type Receipt = components['schemas']['ReceiptResponse'];
@@ -999,6 +1003,11 @@ export const api = {
 		request<CustomerAccount>(`/api/v1/customers/${encodeURIComponent(customerId)}/account`, {
 			query: { limit: params?.limit, offset: params?.offset, order: params?.order }
 		}),
+
+	getCustomerUnpaidSales: (customerId: string) =>
+		request<CustomerUnpaidSales>(
+			`/api/v1/customers/${encodeURIComponent(customerId)}/unpaid-sales`
+		),
 
 	listCustomerReceipts: (customerId: string, limit?: number) =>
 		request<ReceiptLog[]>(`/api/v1/customers/${encodeURIComponent(customerId)}/receipts`, {
