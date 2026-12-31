@@ -192,13 +192,12 @@ function customerOption(page, name) {
 			throw new Error('setup failed: see the checks above');
 		const productId = product.body.id;
 
-		const stock = await api(page, `/api/v1/products/${productId}/movements`, {
+		const stock = await api(page, '/api/v1/stock-adjustments', {
 			method: 'POST',
 			body: {
-				reason: 'purchase',
-				quantity: '10',
-				unit_cost: '12.50',
-				note: `POS customer probe stock ${stamp}`
+				reason: 'count_correction',
+				note: 'Seed stock for E2E',
+				items: [{ product_id: productId, direction: 'in', quantity: '10' }]
 			}
 		});
 		if (

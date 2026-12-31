@@ -187,17 +187,16 @@ async function main() {
 		}),
 		'create the distractor product'
 	).id;
-	// A purchase is how an empty shelf gets refilled, so stock is shown on a row
-	// and never gates it. The ledger entry is only what makes each product real.
+	// Stock is shown on a purchase row and never gates it; the ledger entry is
+	// only what makes each product real.
 	for (const id of [productId, otherId]) {
 		must(
-			await api(page, `/api/v1/products/${id}/movements`, {
+			await api(page, '/api/v1/stock-adjustments', {
 				method: 'POST',
 				body: {
-					reason: 'purchase',
-					quantity: '5',
-					unit_cost: '10.00',
-					note: `Searchers probe stock ${stamp}`
+					reason: 'count_correction',
+					note: 'Seed stock for E2E',
+					items: [{ product_id: id, direction: 'in', quantity: '5' }]
 				}
 			}),
 			'stock up a product'
