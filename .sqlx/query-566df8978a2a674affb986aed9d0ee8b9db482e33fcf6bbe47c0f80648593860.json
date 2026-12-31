@@ -19,7 +19,11 @@
                 "return",
                 "purchase_return",
                 "credit_note_reversal",
-                "purchase_return_reversal"
+                "purchase_return_reversal",
+                "adjustment_out",
+                "adjustment_reversal",
+                "adjustment_out_reversal",
+                "loss_reversal"
               ]
             }
           }

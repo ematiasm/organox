@@ -79,14 +79,22 @@ pub enum MovementReason {
     PurchaseReturnReversal,
     Adjustment,
     Loss,
+    /// Outflow recorded by a physical count correction adjustment.
+    AdjustmentOut,
+    /// Contra-entry subtracting a reversed positive count-correction adjustment.
+    AdjustmentReversal,
+    /// Contra-entry restoring a reversed negative count-correction adjustment.
+    AdjustmentOutReversal,
+    /// Contra-entry restoring stock from a reversed loss/damage/expiration adjustment.
+    LossReversal,
 }
 
 /// The document that originated a stock movement.
 ///
-/// Hand-recorded `adjustment` and `loss` movements have no source; every other
-/// movement points at the document whose completion or reversal wrote it. A
-/// credit note travels with its sale and a purchase return with its purchase,
-/// so a client can open the document without a second lookup.
+/// Points at the document whose completion, posting, or reversal wrote it. A
+/// credit note travels with its sale, a purchase return with its purchase, and
+/// a stock adjustment with its document number, so clients can open or render
+/// the originating document without a second lookup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MovementSource {
@@ -94,6 +102,7 @@ pub enum MovementSource {
     Purchase { id: Uuid },
     CreditNote { id: Uuid, sale_id: Uuid },
     PurchaseReturn { id: Uuid, purchase_id: Uuid },
+    StockAdjustment { id: Uuid, doc_number: i64 },
 }
 
 impl MovementReason {
@@ -107,23 +116,29 @@ impl MovementReason {
             MovementReason::PurchaseReturnReversal => "purchase_return_reversal",
             MovementReason::Adjustment => "adjustment",
             MovementReason::Loss => "loss",
+            MovementReason::AdjustmentOut => "adjustment_out",
+            MovementReason::AdjustmentReversal => "adjustment_reversal",
+            MovementReason::AdjustmentOutReversal => "adjustment_out_reversal",
+            MovementReason::LossReversal => "loss_reversal",
         }
     }
 
     /// The sign the reason applies to stock. Quantity is always stored positive;
-    /// only this function decides whether to add or subtract. Keeping it here
-    /// (rather than in scattered SQL) avoids the classic bug of a sale adding
-    /// stock because someone forgot the `-`.
+    /// PostgreSQL derives the same sign in `stock_movements.signed_quantity`.
     pub fn sign(self) -> i8 {
         match self {
             MovementReason::Purchase
             | MovementReason::Return
             | MovementReason::PurchaseReturnReversal
-            | MovementReason::Adjustment => 1,
+            | MovementReason::Adjustment
+            | MovementReason::LossReversal
+            | MovementReason::AdjustmentOutReversal => 1,
             MovementReason::Sale
             | MovementReason::PurchaseReturn
             | MovementReason::CreditNoteReversal
-            | MovementReason::Loss => -1,
+            | MovementReason::Loss
+            | MovementReason::AdjustmentOut
+            | MovementReason::AdjustmentReversal => -1,
         }
     }
 
@@ -133,11 +148,6 @@ impl MovementReason {
     }
 
     /// Reasons an operator may record directly through `record_movement`.
-    ///
-    /// `Return`, `PurchaseReturn`, `CreditNoteReversal`, and
-    /// `PurchaseReturnReversal` are written exclusively by credit notes,
-    /// purchase returns, and their contra-entry reversals so stock inflows and
-    /// outflows stay tied to their source documents.
     pub fn is_manual(self) -> bool {
         match self {
             MovementReason::Purchase
@@ -147,7 +157,11 @@ impl MovementReason {
             MovementReason::Return
             | MovementReason::PurchaseReturn
             | MovementReason::CreditNoteReversal
-            | MovementReason::PurchaseReturnReversal => false,
+            | MovementReason::PurchaseReturnReversal
+            | MovementReason::AdjustmentOut
+            | MovementReason::AdjustmentReversal
+            | MovementReason::AdjustmentOutReversal
+            | MovementReason::LossReversal => false,
         }
     }
 }
@@ -171,8 +185,12 @@ impl FromStr for MovementReason {
             "purchase_return_reversal" => Ok(MovementReason::PurchaseReturnReversal),
             "adjustment" | "ajuste" => Ok(MovementReason::Adjustment),
             "loss" | "perdida" | "p\u{e9}rdida" => Ok(MovementReason::Loss),
+            "adjustment_out" => Ok(MovementReason::AdjustmentOut),
+            "adjustment_reversal" => Ok(MovementReason::AdjustmentReversal),
+            "adjustment_out_reversal" => Ok(MovementReason::AdjustmentOutReversal),
+            "loss_reversal" => Ok(MovementReason::LossReversal),
             other => Err(format!(
-                "unknown reason: {other:?} (valid: purchase, sale, return, purchase_return, credit_note_reversal, purchase_return_reversal, adjustment, loss)"
+                "unknown reason: {other:?} (valid: purchase, sale, return, purchase_return, credit_note_reversal, purchase_return_reversal, adjustment, loss, adjustment_out, adjustment_reversal, adjustment_out_reversal, loss_reversal)"
             )),
         }
     }
@@ -180,9 +198,8 @@ impl FromStr for MovementReason {
 
 /// Which document produced a stock movement, if any.
 ///
-/// Mirrors the four nullable document foreign keys on `stock_movements`.
-/// Manual movements carry `Manual` and leave all four columns NULL; document
-/// writers set only the column matching their document type.
+/// Mirrors the five nullable document foreign keys on `stock_movements`.
+/// Document writers set only the column matching their document type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StockMovementSource {
     Manual,
@@ -190,6 +207,7 @@ pub enum StockMovementSource {
     Purchase(Uuid),
     CreditNote(Uuid),
     PurchaseReturn(Uuid),
+    StockAdjustment(Uuid),
 }
 
 impl StockMovementSource {
@@ -217,6 +235,13 @@ impl StockMovementSource {
     pub fn purchase_return_id(self) -> Option<Uuid> {
         match self {
             Self::PurchaseReturn(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn stock_adjustment_id(self) -> Option<Uuid> {
+        match self {
+            Self::StockAdjustment(id) => Some(id),
             _ => None,
         }
     }
@@ -478,10 +503,14 @@ mod tests {
         assert_eq!(MovementReason::Return.sign(), 1);
         assert_eq!(MovementReason::PurchaseReturnReversal.sign(), 1);
         assert_eq!(MovementReason::Adjustment.sign(), 1);
+        assert_eq!(MovementReason::LossReversal.sign(), 1);
+        assert_eq!(MovementReason::AdjustmentOutReversal.sign(), 1);
         assert_eq!(MovementReason::Sale.sign(), -1);
         assert_eq!(MovementReason::PurchaseReturn.sign(), -1);
         assert_eq!(MovementReason::CreditNoteReversal.sign(), -1);
         assert_eq!(MovementReason::Loss.sign(), -1);
+        assert_eq!(MovementReason::AdjustmentOut.sign(), -1);
+        assert_eq!(MovementReason::AdjustmentReversal.sign(), -1);
     }
 
     #[test]
@@ -494,6 +523,10 @@ mod tests {
         assert!(!MovementReason::PurchaseReturn.is_manual());
         assert!(!MovementReason::CreditNoteReversal.is_manual());
         assert!(!MovementReason::PurchaseReturnReversal.is_manual());
+        assert!(!MovementReason::AdjustmentOut.is_manual());
+        assert!(!MovementReason::AdjustmentReversal.is_manual());
+        assert!(!MovementReason::AdjustmentOutReversal.is_manual());
+        assert!(!MovementReason::LossReversal.is_manual());
     }
 
     #[test]
