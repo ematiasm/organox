@@ -411,6 +411,78 @@ async fn completing_a_sale_discounts_stock_exactly_once(pool: PgPool) {
     assert_eq!(source, (Some(draft), None, None, None));
 }
 
+/// `stock_movements.unit_cost` on a sale is the product's cost snapshot, not
+/// the retail unit price frozen on the sale line.
+#[sqlx::test]
+async fn completing_a_sale_records_product_cost_as_unit_cost(pool: PgPool) {
+    let actor = seed_user(&pool).await;
+    let product = seed_product(&pool, "Flour", dec!(1500.50)).await;
+    sqlx::query("UPDATE products SET cost = $2 WHERE id = $1")
+        .bind(product)
+        .bind(dec!(900.25))
+        .execute(&pool)
+        .await
+        .unwrap();
+    stock(&pool, actor, product, dec!(10)).await;
+
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(3))
+        .await
+        .unwrap();
+    complete(&pool, draft, actor, dec!(4501.50)).await.unwrap();
+
+    let unit_cost: Option<Decimal> = sqlx::query_scalar(
+        "SELECT unit_cost FROM stock_movements \
+         WHERE sale_id = $1 AND product_id = $2 AND reason = 'sale'",
+    )
+    .bind(draft)
+    .bind(product)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unit_cost, Some(dec!(900.25)));
+    assert_ne!(unit_cost, Some(dec!(1500.50)));
+}
+
+/// A product deactivated after it joined a draft cannot be sold on completion:
+/// 409 conflict, readable detail, and neither the sale nor the stock ledger move.
+#[sqlx::test]
+async fn http_completing_a_sale_with_a_deactivated_product_is_rejected(pool: PgPool) {
+    let (actor, password) = seed_user_with_password(&pool, "cashier", Role::Owner).await;
+    let product = seed_product(&pool, "Flour", dec!(100)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+
+    let (draft, _) = sales::open_draft(&pool, actor).await.unwrap();
+    sales::add_item(&pool, draft, product, dec!(1))
+        .await
+        .unwrap();
+    catalog::deactivate_product(&pool, product)
+        .await
+        .expect("deactivate product");
+
+    let cookie = login_cookie(&pool, &password).await;
+    let method = cash(&pool).await;
+    let response = http_complete(
+        &pool,
+        &cookie,
+        draft,
+        serde_json::json!({
+            "payments": [{ "payment_method_id": method, "amount": "100.00" }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        problem_detail(response).await,
+        "the product Flour is deactivated and cannot be sold"
+    );
+
+    let sale = sales::get(&pool, draft).await.unwrap();
+    assert_eq!(sale.status, SaleStatus::Draft);
+    assert_eq!(current_stock(&pool, product).await, dec!(10));
+    assert_eq!(stock_outflow_count(&pool).await, 0);
+}
+
 #[sqlx::test]
 async fn completing_twice_is_rejected(pool: PgPool) {
     let actor = seed_user(&pool).await;

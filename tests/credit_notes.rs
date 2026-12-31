@@ -272,6 +272,101 @@ async fn a_partial_return_moves_only_what_came_back(pool: PgPool) {
     assert_eq!(balance(&pool, wallet).await, dec!(3001.00));
 }
 
+/// The return movement carries the original sale movement's unit cost, even if
+/// the product's current cost changed after the sale.
+#[sqlx::test]
+async fn a_credit_note_carries_the_sale_movements_unit_cost_to_the_return(pool: PgPool) {
+    let actor = seed_user(&pool).await;
+    let product = seed_product(&pool, "Flour", dec!(1500.50)).await;
+    sqlx::query("UPDATE products SET cost = $2 WHERE id = $1")
+        .bind(product)
+        .bind(dec!(800.25))
+        .execute(&pool)
+        .await
+        .unwrap();
+    stock(&pool, actor, product, dec!(10)).await;
+
+    let (sale, _, _) = charged_sale(&pool, actor, product, dec!(3)).await;
+    // Change the catalog cost after the sale: the return must carry the sale
+    // snapshot, not the live product cost.
+    sqlx::query("UPDATE products SET cost = $2 WHERE id = $1")
+        .bind(product)
+        .bind(dec!(999.99))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let note = credit_notes::create(
+        &pool,
+        sale,
+        actor,
+        "Customer changed their mind",
+        &[line(product, dec!(2))],
+    )
+    .await
+    .expect("credit note");
+
+    let unit_cost: Option<Decimal> = sqlx::query_scalar(
+        "SELECT unit_cost FROM stock_movements \
+         WHERE credit_note_id = $1 AND product_id = $2 AND reason = 'return'",
+    )
+    .bind(note.note.id)
+    .bind(product)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unit_cost, Some(dec!(800.25)));
+}
+
+/// A legacy sale movement with NULL unit cost falls back to the product's
+/// current cost when the credit note is created.
+#[sqlx::test]
+async fn a_credit_note_falls_back_to_product_cost_when_sale_movement_cost_is_null(pool: PgPool) {
+    let actor = seed_user(&pool).await;
+    let product = seed_product(&pool, "Flour", dec!(1500.50)).await;
+    stock(&pool, actor, product, dec!(10)).await;
+
+    let (sale, _, _) = charged_sale(&pool, actor, product, dec!(3)).await;
+    let sale_unit_cost: Option<Decimal> = sqlx::query_scalar(
+        "SELECT unit_cost FROM stock_movements \
+         WHERE sale_id = $1 AND product_id = $2 AND reason = 'sale'",
+    )
+    .bind(sale)
+    .bind(product)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sale_unit_cost, None);
+
+    sqlx::query("UPDATE products SET cost = $2 WHERE id = $1")
+        .bind(product)
+        .bind(dec!(700.00))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let note = credit_notes::create(
+        &pool,
+        sale,
+        actor,
+        "Legacy return",
+        &[line(product, dec!(1))],
+    )
+    .await
+    .expect("credit note");
+
+    let unit_cost: Option<Decimal> = sqlx::query_scalar(
+        "SELECT unit_cost FROM stock_movements \
+         WHERE credit_note_id = $1 AND product_id = $2 AND reason = 'return'",
+    )
+    .bind(note.note.id)
+    .bind(product)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unit_cost, Some(dec!(700.00)));
+}
+
 // --- Reading a sale's credits ------------------------------------------
 
 #[sqlx::test]

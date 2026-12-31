@@ -1183,19 +1183,46 @@ async fn insert_note_items_and_stock(
         .execute(&mut *conn)
         .await?;
 
+        // Carry the original sale movement's unit cost onto the return. A
+        // legacy sale movement with NULL cost falls back to the live product
+        // cost so the returned stock never loses its valuation snapshot.
+        let unit_cost: Option<Decimal> = sqlx::query_scalar!(
+            r#"
+            SELECT COALESCE(
+                (
+                    SELECT sm.unit_cost
+                    FROM stock_movements sm
+                    WHERE sm.sale_id = $1
+                      AND sm.product_id = $2
+                      AND sm.reason = 'sale'
+                    ORDER BY sm.created_at ASC, sm.id ASC
+                    LIMIT 1
+                ),
+                p.cost
+            ) AS "unit_cost?"
+            FROM products p
+            WHERE p.id = $2
+            "#,
+            new.sale_id,
+            sold.product_id,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+
         // Returned goods rejoin stock. Same append-only ledger as every other
         // movement; the reason carries the sign.
         sqlx::query!(
             r#"
             INSERT INTO stock_movements
-                (id, product_id, reason, quantity, note, created_by,
+                (id, product_id, reason, quantity, unit_cost, note, created_by,
                  sale_id, purchase_id, credit_note_id, purchase_return_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             "#,
             Uuid::now_v7(),
             sold.product_id,
             MovementReason::Return as MovementReason,
             quantity,
+            unit_cost,
             label,
             new.created_by,
             source.sale_id(),

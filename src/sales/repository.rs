@@ -34,6 +34,9 @@ pub enum RepoError {
     #[error("product not found")]
     ProductNotFound,
 
+    #[error("the product {name} is deactivated and cannot be sold")]
+    ProductInactive { name: String },
+
     #[error("the product does not sell stock (it is a service)")]
     ProductDoesNotTrackStock,
 
@@ -1110,20 +1113,31 @@ async fn lock_products_and_check_stock(
     conn: &mut sqlx::PgConnection,
     items: &[DraftLine],
     allow_out_of_stock_sales: bool,
-) -> Result<Decimal, RepoError> {
+) -> Result<(Decimal, HashMap<Uuid, Option<Decimal>>), RepoError> {
     let mut total = Decimal::ZERO;
+    let mut unit_costs: HashMap<Uuid, Option<Decimal>> = HashMap::with_capacity(items.len());
 
     for item in items {
         // Lock the product row: serialize concurrent outflows for this product,
-        // as in the stock ledger.
-        // `query_scalar!` because `query!` with a SELECT returning rows
-        // requires `fetch_*`, not `execute`.
-        sqlx::query_scalar!(
-            "SELECT id FROM products WHERE id = $1 FOR UPDATE",
+        // as in the stock ledger. The lock also freezes the product's active
+        // state and cost snapshot for the rest of the completion transaction.
+        let product = sqlx::query!(
+            r#"
+            SELECT is_active, cost, name
+            FROM products
+            WHERE id = $1
+            FOR UPDATE
+            "#,
             item.product_id
         )
         .fetch_optional(&mut *conn)
-        .await?;
+        .await?
+        .ok_or(RepoError::ProductNotFound)?;
+
+        if !product.is_active {
+            return Err(RepoError::ProductInactive { name: product.name });
+        }
+        unit_costs.insert(item.product_id, product.cost);
 
         let available: Decimal = sqlx::query_scalar!(
             r#"
@@ -1150,7 +1164,7 @@ async fn lock_products_and_check_stock(
             crate::money::checked_add_amount(total, subtotal).ok_or(RepoError::TotalTooLarge)?;
     }
 
-    Ok(total)
+    Ok((total, unit_costs))
 }
 
 /// Acquire the customer's advisory lock whenever a registered customer
@@ -1189,6 +1203,7 @@ async fn insert_stock_movements(
     conn: &mut sqlx::PgConnection,
     sale_id: Uuid,
     items: &[DraftLine],
+    unit_costs: &HashMap<Uuid, Option<Decimal>>,
     note: &str,
     actor: Uuid,
 ) -> Result<Vec<Uuid>, RepoError> {
@@ -1198,6 +1213,7 @@ async fn insert_stock_movements(
         // The stock movement is the ONLY thing that deducts: the `sales` table
         // has no stock column, and the ledger remains the source of truth.
         let movement_id = Uuid::now_v7();
+        let unit_cost = unit_costs.get(&item.product_id).copied().flatten();
         sqlx::query!(
             r#"
             INSERT INTO stock_movements
@@ -1208,7 +1224,7 @@ async fn insert_stock_movements(
             movement_id,
             item.product_id,
             item.quantity,
-            item.unit_price,
+            unit_cost,
             Some(note),
             actor,
             source.sale_id(),
@@ -1553,7 +1569,8 @@ pub async fn complete_with_idempotency(
     let allow_out_of_stock_sales = crate::settings::repository::get(&mut *tx)
         .await?
         .allow_out_of_stock_sales;
-    let total = lock_products_and_check_stock(&mut tx, &items, allow_out_of_stock_sales).await?;
+    let (total, unit_costs) =
+        lock_products_and_check_stock(&mut tx, &items, allow_out_of_stock_sales).await?;
 
     // The money must add up to the total the server computed — the wallets'
     // part plus the account's part — and every method must still be usable.
@@ -1565,7 +1582,8 @@ pub async fn complete_with_idempotency(
 
     let note = format!("Sale {}", &sale_id.to_string()[..8]);
 
-    let movement_ids = insert_stock_movements(&mut tx, sale_id, &items, &note, actor).await?;
+    let movement_ids =
+        insert_stock_movements(&mut tx, sale_id, &items, &unit_costs, &note, actor).await?;
     let (doc_number, completed_at) =
         match close_sale(&mut tx, sale_id, total, actor, due_date, idempotency_key).await {
             Ok(closed) => closed,
