@@ -64,7 +64,7 @@ async function login(page) {
 	await login(page);
 
 	// `/pos` remains a redirect; the new path is the actual destination.
-	const screens = ['/products', '/users', '/operations/pos', '/operations/movements'];
+	const screens = ['/products', '/users', '/operations/pos', '/operations/adjustments', '/operations/movements'];
 	const navSets = {};
 
 	for (const path of screens) {
@@ -83,7 +83,7 @@ async function login(page) {
 			// like the "Business" item that closes the System group (business profile
 			// tab).
 			const expected =
-				'Sale, Sales, Purchases, Purchase orders, Payments, Expenses, Payroll, Products, Customers, Suppliers, Receivables, Payables, Movements, Wallets, Sales and stock, Orders, System, Business';
+				'Sale, Sales, Purchases, Purchase orders, Payments, Expenses, Stock adjustments, Payroll, Products, Customers, Suppliers, Receivables, Payables, Movements, Wallets, Sales and stock, Orders, System, Business';
 			check('R1', `${path}: canonical navigation`, links === expected, `"${links}" != "${expected}"`);
 		}
 	}

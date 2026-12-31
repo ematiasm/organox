@@ -1,0 +1,224 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT a.id,\n               a.doc_number,\n               a.reason AS \"reason: StockAdjustmentReason\",\n               a.note,\n               a.created_by,\n               cu.id AS \"operator_id?\",\n               cu.display_name AS \"operator_display_name?\",\n               a.created_at,\n               a.reversed_at,\n               a.reversed_by,\n               ru.id AS \"reversed_by_operator_id?\",\n               ru.display_name AS \"reversed_by_operator_display_name?\",\n               a.reversal_reason,\n               COALESCE((\n                   SELECT COUNT(*)\n                   FROM stock_adjustment_items i\n                   WHERE i.adjustment_id = a.id\n               ), 0)::bigint AS \"item_count!\",\n               COALESCE((\n                   SELECT SUM(ROUND(i.quantity * COALESCE(i.unit_cost, 0), 2))\n                   FROM stock_adjustment_items i\n                   WHERE i.adjustment_id = a.id\n               ), 0)::numeric(14, 2) AS \"total_cost!\",\n               COUNT(*) OVER () AS \"row_total!\"\n        FROM stock_adjustments a\n        LEFT JOIN users cu ON cu.id = a.created_by\n        LEFT JOIN users ru ON ru.id = a.reversed_by\n        WHERE ($1::stock_adjustment_reason IS NULL OR a.reason = $1::stock_adjustment_reason)\n          AND ($2::text IS NULL\n               OR ($2 = 'active' AND a.reversed_at IS NULL)\n               OR ($2 = 'reversed' AND a.reversed_at IS NOT NULL))\n          AND ($3::uuid IS NULL OR EXISTS (\n              SELECT 1\n              FROM stock_adjustment_items i\n              WHERE i.adjustment_id = a.id AND i.product_id = $3::uuid\n          ))\n          AND ($4::timestamptz IS NULL OR a.created_at >= $4::timestamptz)\n          AND ($5::timestamptz IS NULL OR a.created_at <= $5::timestamptz)\n          AND public.search_matches(\n              $6::text[],\n              concat_ws(\n                  ' ',\n                  a.note,\n                  a.doc_number::text,\n                  'ADJ-' || a.doc_number::text,\n                  'AJ-' || a.doc_number::text,\n                  (\n                      SELECT string_agg(concat_ws(' ', p.name, p.sku), ' ')\n                      FROM stock_adjustment_items i\n                      JOIN products p ON p.id = i.product_id\n                      WHERE i.adjustment_id = a.id\n                  )\n              )\n          )\n        ORDER BY a.created_at DESC, a.id DESC\n        LIMIT $7 OFFSET $8\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "doc_number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reason: StockAdjustmentReason",
+        "type_info": {
+          "Custom": {
+            "name": "stock_adjustment_reason",
+            "kind": {
+              "Enum": [
+                "damage",
+                "expiration",
+                "loss",
+                "count_correction"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "reversed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "reversed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "reversed_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "reversed_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "reversed_by_operator_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "reversed_by_operator_display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "reversal_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "reversal_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "item_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "total_cost!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "row_total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "stock_adjustment_reason",
+            "kind": {
+              "Enum": [
+                "damage",
+                "expiration",
+                "loss",
+                "count_correction"
+              ]
+            }
+          }
+        },
+        "Text",
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz",
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "9346e920a796627260ab4e847e0e6f11bf9cb6c73168da3bcee215170a6d03e2"
+}

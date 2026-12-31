@@ -83,6 +83,7 @@ struct ReturnStockMovement {
     product_id: Uuid,
     product_name: String,
     quantity: Decimal,
+    unit_cost: Option<Decimal>,
 }
 
 /// Aggregate total required reversal quantity per `product_id`, ordered by
@@ -164,7 +165,8 @@ pub async fn reverse_credit_note(
         r#"
         SELECT sm.product_id,
                p.name AS "product_name!",
-               sm.quantity
+               sm.quantity,
+               sm.unit_cost
         FROM stock_movements sm
         JOIN products p ON p.id = sm.product_id
         WHERE sm.credit_note_id = $1
@@ -180,6 +182,7 @@ pub async fn reverse_credit_note(
         product_id: row.product_id,
         product_name: row.product_name,
         quantity: row.quantity,
+        unit_cost: row.unit_cost,
     })
     .collect();
 
@@ -262,18 +265,7 @@ pub async fn reverse_credit_note(
     for (&product_id, (product_name, required)) in &required_by_product {
         let available: Decimal = sqlx::query_scalar!(
             r#"
-            SELECT COALESCE(SUM(
-                CASE reason
-                    WHEN 'purchase'                 THEN quantity
-                    WHEN 'return'                   THEN quantity
-                    WHEN 'purchase_return_reversal' THEN quantity
-                    WHEN 'adjustment'               THEN quantity
-                    WHEN 'sale'                     THEN -quantity
-                    WHEN 'purchase_return'          THEN -quantity
-                    WHEN 'credit_note_reversal'     THEN -quantity
-                    WHEN 'loss'                     THEN -quantity
-                END
-            ), 0) AS "stock!"
+            SELECT COALESCE(SUM(signed_quantity), 0) AS "stock!"
             FROM stock_movements
             WHERE product_id = $1
             "#,
@@ -321,14 +313,15 @@ pub async fn reverse_credit_note(
             sqlx::query!(
                 r#"
                 INSERT INTO stock_movements
-                    (id, product_id, reason, quantity, note, created_by,
+                    (id, product_id, reason, quantity, unit_cost, note, created_by,
                      sale_id, purchase_id, credit_note_id, purchase_return_id)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                 "#,
                 Uuid::now_v7(),
                 mv.product_id,
                 MovementReason::CreditNoteReversal as MovementReason,
                 mv.quantity,
+                mv.unit_cost,
                 Some(reason),
                 actor_id,
                 source.sale_id(),
@@ -363,16 +356,19 @@ mod tests {
                 product_id: prod_b,
                 product_name: "Beta".into(),
                 quantity: dec!(2.500),
+                unit_cost: Some(dec!(10.00)),
             },
             ReturnStockMovement {
                 product_id: prod_a,
                 product_name: "Alpha".into(),
                 quantity: dec!(1.000),
+                unit_cost: Some(dec!(5.00)),
             },
             ReturnStockMovement {
                 product_id: prod_b,
                 product_name: "Beta".into(),
                 quantity: dec!(1.500),
+                unit_cost: Some(dec!(10.00)),
             },
         ];
 

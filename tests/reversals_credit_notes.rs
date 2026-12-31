@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_loss_http, seed_stock_http, seed_user_with_password};
 use organox::auth::model::Role;
 
 async fn send(
@@ -114,19 +114,7 @@ async fn setup_product(
     let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
 
     if initial_stock != "0" {
-        let (status, mv) = send(
-            pool,
-            Method::POST,
-            &format!("/api/v1/products/{id}/movements"),
-            Some(cookie),
-            Some(json!({
-                "reason": "purchase",
-                "quantity": initial_stock,
-                "unit_cost": cost
-            })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "seed stock failed: {mv}");
+        seed_stock_http(&app(pool.clone()), cookie, id, initial_stock).await;
     }
     id
 }
@@ -539,6 +527,69 @@ async fn walkin_credit_note_reversal_restores_multiple_tenders_stock_and_allows_
     assert_trial_balance_is_balanced(&pool, &owner_cookie).await;
 }
 
+/// Reversing a credit note carries the return movement's unit cost onto the
+/// `credit_note_reversal` stock movement.
+#[sqlx::test]
+async fn credit_note_reversal_carries_return_movement_unit_cost(pool: PgPool) {
+    let (_, owner_cookie) = login_as(&pool, "owner_cn_mv_cost", Role::Owner).await;
+    let (_, method_id) = setup_wallet_and_method(&pool, &owner_cookie, "CostCash").await;
+    let product_id = setup_product(&pool, &owner_cookie, "Yerba", "50.00", "100.00", "10").await;
+
+    let (sale_id, _) = complete_sale(
+        &pool,
+        &owner_cookie,
+        None,
+        &[(product_id, "2")],
+        json!([{ "payment_method_id": method_id, "amount": "200.00" }]),
+        "0.00",
+    )
+    .await;
+
+    let (status, cn) = send(
+        &pool,
+        Method::POST,
+        &format!("/api/v1/sales/{sale_id}/credit-notes"),
+        Some(&owner_cookie),
+        Some(json!({
+            "reason": "Returned",
+            "items": [{ "product_id": product_id, "quantity": "1" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create cn failed: {cn}");
+    let cn_id = Uuid::parse_str(cn["id"].as_str().unwrap()).unwrap();
+
+    let return_unit_cost: Option<String> = sqlx::query_scalar(
+        "SELECT unit_cost::text FROM stock_movements \
+         WHERE credit_note_id = $1 AND reason = 'return'",
+    )
+    .bind(cn_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(return_unit_cost.as_deref(), Some("50.00"));
+
+    let (status, reversed) = send(
+        &pool,
+        Method::POST,
+        &format!("/api/v1/credit-notes/{cn_id}/reverse"),
+        Some(&owner_cookie),
+        Some(json!({ "reason": "Wrong document" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse cn failed: {reversed}");
+
+    let reversal_unit_cost: Option<String> = sqlx::query_scalar(
+        "SELECT unit_cost::text FROM stock_movements \
+         WHERE credit_note_id = $1 AND reason = 'credit_note_reversal'",
+    )
+    .bind(cn_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reversal_unit_cost.as_deref(), Some("50.00"));
+}
+
 #[sqlx::test]
 async fn stock_availability_guard_rejects_reversal_when_returned_goods_were_resold(pool: PgPool) {
     let (_, owner_cookie) = login_as(&pool, "owner_cn_stock", Role::Owner).await;
@@ -619,15 +670,7 @@ async fn stock_availability_guard_rejects_reversal_when_returned_goods_were_reso
     assert_eq!(summary["credit_notes"][0]["is_reversed"], false);
 
     // Once stock is replenished back to 2, reversing succeeds.
-    let (status, _) = send(
-        &pool,
-        Method::POST,
-        &format!("/api/v1/products/{product_id}/movements"),
-        Some(&owner_cookie),
-        Some(json!({ "reason": "purchase", "quantity": "1", "unit_cost": "20.00" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    seed_stock_http(&app(pool.clone()), &owner_cookie, product_id, "1").await;
 
     let (status, reversed) = send(
         &pool,
@@ -894,16 +937,15 @@ async fn auth_not_found_validation_zero_total_idempotency_and_double_reversal_ru
     let reversal_entry_id = first_rev["reversal_entry_id"].as_str().unwrap().to_string();
     assert_eq!(product_stock(&pool, &owner_cookie, paid_product).await, "3");
 
-    // Drain all remaining stock to 0 via a manual loss movement.
-    let (status, _) = send(
-        &pool,
-        Method::POST,
-        &format!("/api/v1/products/{paid_product}/movements"),
-        Some(&owner_cookie),
-        Some(json!({ "reason": "loss", "quantity": "3", "note": "Clear shelf" })),
+    // Drain all remaining stock to 0 via a loss adjustment.
+    seed_loss_http(
+        &app(pool.clone()),
+        &owner_cookie,
+        paid_product,
+        "3",
+        "Clear shelf",
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
     assert_eq!(product_stock(&pool, &owner_cookie, paid_product).await, "0");
 
     // Identical retry with same key & reason returns 200 OK even though stock is now 0,

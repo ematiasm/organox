@@ -230,6 +230,7 @@ export type DocNumberKind =
 	| 'credit_note'
 	| 'debit_note'
 	| 'purchase_return'
+	| 'stock_adjustment'
 	| 'payment'
 	| 'expense'
 	| 'payroll_settlement';
@@ -242,6 +243,7 @@ export const DOC_NUMBER_PREFIX = {
 		credit_note: 'CN-',
 		debit_note: 'DN-',
 		purchase_return: 'PR-',
+		stock_adjustment: 'ADJ-',
 		payment: 'PAY-',
 		expense: 'EXP-',
 		payroll_settlement: 'PAY-'
@@ -252,6 +254,7 @@ export const DOC_NUMBER_PREFIX = {
 		credit_note: 'NC-',
 		debit_note: 'ND-',
 		purchase_return: 'DP-',
+		stock_adjustment: 'AJ-',
 		payment: 'PAG-',
 		expense: 'EXP-',
 		payroll_settlement: 'PAY-'

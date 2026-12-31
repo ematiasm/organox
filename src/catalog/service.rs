@@ -11,12 +11,12 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::model::{
-    CatalogItem, CategoryWithProductCount, MovementReason, ProductGroupWithMemberCount,
-    ProductKind, ProductUnitWithProductCount, ProductWithStock, StockMovementSource,
+    CatalogItem, CategoryWithProductCount, ProductGroupWithMemberCount, ProductKind,
+    ProductUnitWithProductCount, ProductWithStock,
 };
 use super::repository::{
-    self, CategoryUpdate, GroupUpdate, MovementRow, NewCategory, NewGroup, NewMovement, NewProduct,
-    NewUnit, ProductUpdate, RepoError, UnitUpdate,
+    self, CategoryUpdate, GroupUpdate, MovementRow, NewCategory, NewGroup, NewProduct, NewUnit,
+    ProductUpdate, RepoError, UnitUpdate,
 };
 use super::validation::{self, ValidationError};
 use crate::money::{MAX_UNIT_PRICE, round_money};
@@ -46,12 +46,6 @@ pub enum CatalogError {
 
     #[error("product not found")]
     NotFound,
-
-    #[error("insufficient stock: available {}, requested {}", normalize_quantity(*available), normalize_quantity(*requested))]
-    InsufficientStock {
-        available: Decimal,
-        requested: Decimal,
-    },
 
     #[error("internal catalog error")]
     Internal(#[from] RepoError),
@@ -2247,112 +2241,6 @@ fn normalize_optional_text(value: Option<String>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub struct RecordMovementInput {
-    pub product_id: Uuid,
-    pub reason: MovementReason,
-    pub quantity: Decimal,
-    pub unit_cost: Option<Decimal>,
-    pub note: Option<String>,
-    pub actor_id: Uuid,
-}
-
-/// Record a stock movement.
-///
-/// Available stock verification and the INSERT run in the **same transaction**
-/// with `SELECT ... FOR UPDATE` on the product. Without this, two simultaneous
-/// sales of the last unit can both succeed: each reads stock before the other
-/// commits.
-pub async fn record_movement(
-    pool: &PgPool,
-    input: RecordMovementInput,
-) -> Result<Uuid, CatalogError> {
-    if !input.reason.is_manual() {
-        return Err(ValidationError::NonManualReason {
-            reason: input.reason,
-        }
-        .into());
-    }
-    let quantity = validation::validate_quantity(input.quantity)?;
-    let unit_cost = validation::validate_unit_cost(input.unit_cost)?;
-    let note = validation::validate_note(input.note.as_deref())?;
-
-    let mut tx = pool.begin().await.map_err(RepoError::Database)?;
-
-    // Lock the product row until commit: serialize concurrent outflows for
-    // this product. The cost is per-product contention, not global; the right
-    // price to pay for not selling nonexistent stock. The joined unit rides
-    // along so the whole-quantity rule is judged on the row already loaded.
-    let product = sqlx::query!(
-        r#"SELECT p.kind AS "kind: ProductKind", u.code AS "unit_code!", u.allows_fractional AS "unit_allows_fractional!" FROM products p JOIN product_units u ON u.id = p.unit_id WHERE p.id = $1 FOR UPDATE OF p"#,
-        input.product_id
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(RepoError::Database)?
-    .ok_or(CatalogError::NotFound)?;
-
-    if !product.kind.tracks_stock() {
-        return Err(ValidationError::ServiceHasNoStock.into());
-    }
-    validation::validate_whole_quantity(
-        quantity,
-        &product.unit_code,
-        product.unit_allows_fractional,
-    )?;
-
-    // If the movement subtracts, it cannot leave stock negative.
-    if input.reason.sign() < 0 {
-        let current: Decimal = sqlx::query_scalar!(
-            r#"
-            SELECT COALESCE(SUM(
-                CASE reason
-                    WHEN 'purchase'                 THEN quantity
-                    WHEN 'return'                   THEN quantity
-                    WHEN 'purchase_return_reversal' THEN quantity
-                    WHEN 'adjustment'               THEN quantity
-                    WHEN 'sale'                     THEN -quantity
-                    WHEN 'purchase_return'          THEN -quantity
-                    WHEN 'credit_note_reversal'     THEN -quantity
-                    WHEN 'loss'                     THEN -quantity
-                END
-            ), 0) AS "stock!"
-            FROM stock_movements
-            WHERE product_id = $1
-            "#,
-            input.product_id
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(RepoError::Database)?;
-
-        if current < quantity {
-            return Err(CatalogError::InsufficientStock {
-                available: current,
-                requested: quantity,
-            });
-        }
-    }
-
-    let id = repository::insert_movement(
-        &mut *tx,
-        NewMovement {
-            product_id: input.product_id,
-            reason: input.reason,
-            quantity,
-            unit_cost,
-            note: note.as_deref(),
-            created_by: Some(input.actor_id),
-            source: StockMovementSource::Manual,
-        },
-    )
-    .await
-    .map_err(map_repo_error)?;
-
-    tx.commit().await.map_err(RepoError::Database)?;
-
-    Ok(id)
-}
-
 pub async fn list_movements(
     pool: &PgPool,
     product_id: Uuid,
@@ -2370,12 +2258,6 @@ pub async fn list_movements(
     repository::list_movements(pool, product_id, limit)
         .await
         .map_err(map_repo_error)
-}
-
-/// Remove zeros added by `numeric(12,3)` on `SUM`, so error messages show
-/// `12.5`, not `12.500`, just like the API.
-fn normalize_quantity(value: Decimal) -> String {
-    value.normalize().to_string()
 }
 
 /// Resolve the cost and sale price a product write persists.

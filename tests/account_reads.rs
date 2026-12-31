@@ -14,7 +14,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, test_password};
+use common::{app, seed_stock_http, test_password};
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
@@ -193,19 +193,7 @@ async fn create_product_with_stock(
     assert_eq!(status, StatusCode::CREATED, "create product: {body}");
     let id = Uuid::parse_str(body["id"].as_str().expect("id")).expect("uuid");
 
-    let (status, body) = send(
-        router,
-        "POST",
-        &format!("/api/v1/products/{id}/movements"),
-        Some(cookie),
-        Some(json!({
-            "reason": "purchase",
-            "quantity": stock,
-            "unit_cost": "10.00",
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "seed stock: {body}");
+    seed_stock_http(router, cookie, id, stock).await;
     id
 }
 

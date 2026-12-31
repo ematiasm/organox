@@ -475,7 +475,7 @@ async fn remove_item(
          content_type = "application/problem+json"),
         (status = 404, description = "Not found", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
-        (status = 409, description = "Insufficient stock, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message)", body = crate::openapi::Problem,
+        (status = 409, description = "Insufficient stock, deactivated product, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message)", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
         (status = 422, description = "Sale empty, blank or overlong idempotency key, wrong sum, unusable method, or an on-account amount without an active customer", body = crate::openapi::Problem,
          content_type = "application/problem+json"),
@@ -785,6 +785,7 @@ impl From<SalesError> for AppError {
             SalesError::QuantityRuleConflict => {
                 AppError::Conflict(crate::error::QUANTITY_RULE_CONFLICT_MESSAGE.into())
             }
+            SalesError::ProductInactive { .. } => AppError::Conflict(err.to_string()),
             SalesError::CustomerInactive => AppError::Conflict(err.to_string()),
             SalesError::CustomerAccountBusy => AppError::Conflict(err.to_string()),
             SalesError::InvalidPaymentText(_) => AppError::BadRequest(err.to_string()),

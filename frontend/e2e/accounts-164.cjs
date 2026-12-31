@@ -179,10 +179,10 @@ async function pickProduct(page, name, sku) {
 		);
 		mustCreate(
 			'the free product stock',
-			await send(page, 'POST', `/api/v1/products/${free.id}/movements`, {
-				reason: 'purchase',
-				quantity: '5',
-				unit_cost: '1.00'
+			await send(page, 'POST', '/api/v1/stock-adjustments', {
+				reason: 'count_correction',
+				note: 'Seed stock for E2E',
+				items: [{ product_id: free.id, direction: 'in', quantity: '5' }]
 			})
 		);
 
@@ -199,10 +199,10 @@ async function pickProduct(page, name, sku) {
 		);
 		mustCreate(
 			'the goods stock',
-			await send(page, 'POST', `/api/v1/products/${goods.id}/movements`, {
-				reason: 'purchase',
-				quantity: '5',
-				unit_cost: '60.00'
+			await send(page, 'POST', '/api/v1/stock-adjustments', {
+				reason: 'count_correction',
+				note: 'Seed stock for E2E',
+				items: [{ product_id: goods.id, direction: 'in', quantity: '5' }]
 			})
 		);
 

@@ -10,7 +10,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, test_password};
+use common::{app, seed_stock_http, test_password};
 use organox::auth::model::Role;
 use organox::auth::repository::{self, NewUser};
 use organox::auth::{password, validation};
@@ -1694,15 +1694,7 @@ async fn operational_payments_search_folds_accents_and_ignores_word_order(pool: 
         .await,
         "id",
     );
-    req_expect(
-        &pool,
-        &owner_cookie,
-        "POST",
-        &format!("/api/v1/products/{product}/movements"),
-        Some(json!({ "reason": "purchase", "quantity": "5", "unit_cost": "10.00" })),
-        StatusCode::CREATED,
-    )
-    .await;
+    seed_stock_http(&app(pool.clone()), &owner_cookie, product, "5").await;
     let customer = uuid_field(
         &req_expect(
             &pool,
@@ -1792,15 +1784,7 @@ async fn wallet_movements_enrich_operational_payments_and_preserve_manual_and_le
         .await,
         "id",
     );
-    req_expect(
-        &pool,
-        &cookie,
-        "POST",
-        &format!("/api/v1/products/{product}/movements"),
-        Some(json!({ "reason": "purchase", "quantity": "5" })),
-        StatusCode::CREATED,
-    )
-    .await;
+    seed_stock_http(&app(pool.clone()), &cookie, product, "5").await;
 
     // 1. Manual adjustment_in movement (no payments row).
     assert_eq!(

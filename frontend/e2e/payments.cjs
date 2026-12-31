@@ -30,7 +30,7 @@ const stamp = Date.now().toString().slice(-6);
 const WALLET = `Probe cash ${stamp}`;
 const METHOD = `Probe card ${stamp}`;
 // The POS only offers a tile for a product with stock, so this product and its
-// stock movement are this probe's own setup, not another probe's leftovers.
+// stock adjustment are this probe's own setup, not another probe's leftovers.
 const PRODUCT = `Probe goods ${stamp}`;
 const SKU = `PAY-${stamp}`;
 const PRICE = '19.90';
@@ -181,7 +181,7 @@ async function openWalletDrawer(page, walletName) {
 		await login(page);
 
 		// --- Setup: the product the till charges for --------------------------
-		// Created here through the API, with the stock movement that makes its
+		// Created here through the API, with the stock adjustment that makes its
 		// tile clickable, so P3/P4/P6 do not depend on another probe having run
 		// first or on the development database holding a product in stock.
 		const product = must(
@@ -192,13 +192,12 @@ async function openWalletDrawer(page, walletName) {
 			'create the product'
 		);
 		must(
-			await api(page, `/api/v1/products/${product.id}/movements`, {
+			await api(page, '/api/v1/stock-adjustments', {
 				method: 'POST',
 				body: {
-					reason: 'purchase',
-					quantity: '10',
-					unit_cost: PRICE,
-					note: `Payments probe stock ${stamp}`
+					reason: 'count_correction',
+					note: 'Seed stock for E2E',
+					items: [{ product_id: product.id, direction: 'in', quantity: '10' }]
 				}
 			}),
 			'stock the product'

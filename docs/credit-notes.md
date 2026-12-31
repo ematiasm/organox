@@ -11,7 +11,9 @@ sources:
   - migrations/0010_debit_notes_enum.sql
   - migrations/0011_debit_notes.sql
   - migrations/0012_credit_note_line_reconciliation.sql
-verified: f53bfa9
+  - migrations/0016_stock_adjustments.sql
+  - migrations/0017_stock_movements_require_source.sql
+verified: 13ca126
 status: current
 ---
 
@@ -40,7 +42,11 @@ Why:
 2. **Returned goods always go back to stock.** Every credited line writes a new
    `stock_movements` row with reason `return` and `credit_note_id = note.id`, in
    the same transaction as the note. `stock_movements` stays append-only: stock
-   is still the signed sum of its ledger, not a column to adjust.
+   is still the signed sum of its ledger, not a column to adjust. Its `unit_cost`
+   copies the original sale movement's `unit_cost` (falling back to
+   `products.cost` for a legacy sale movement with `NULL`); the sale itself
+   snapshots `products.cost`, not the retail `unit_price`. Reversing the note
+   carries that return movement's `unit_cost` into `credit_note_reversal`.
 3. **Debt is cancelled before any paid surplus is settled (unified double-entry).**
    - **Registered customer sale (Option A)**: the note posts one balanced
      `journal_entry` (`entry_type = 'credit_note'`, `credit_note_id = note.id`) with `Dr SalesRevenue (N)`
@@ -312,8 +318,9 @@ reverse it via `POST /api/v1/credit-notes/{id}/reverse` with
   cn_entry_id`, `note = reason`), reversing sales revenue, customer AR, and any
   `credit_note_refund` wallet `cash_leg` lines (visible as `reversal_in` on
   `GET /api/v1/wallets/{id}/movements`), and inserts one `stock_movements` row
-  with `reason = 'credit_note_reversal'`, `credit_note_id = cn.id`, and
-  `note = reason` mirroring every original `return` movement.
+  with `reason = 'credit_note_reversal'`, `credit_note_id = cn.id`,
+  `unit_cost` copied from the original `return` movement, and `note = reason`
+  mirroring every original `return` movement.
 - **Freed return ceilings**: both read projections (`for_sale`,
   `creditable_lines`, `remaining_tenders`) and write-side ceilings
   (`refunded_so_far`, `creditable_lines`, `remaining_tenders`, and the DB

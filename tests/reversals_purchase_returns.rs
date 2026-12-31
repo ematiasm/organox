@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_loss_http, seed_stock_http, seed_user_with_password};
 use organox::auth::model::Role;
 
 async fn send(
@@ -294,15 +294,14 @@ async fn purchase_return_reversal_restores_ap_wallet_stock_from_zero_and_reretur
 
     // Drain remaining 1 unit to 0 stock — reversing a purchase return restores stock
     // (+1) and must succeed even when stock is currently 0.
-    let (status, _) = send(
-        &pool,
-        Method::POST,
-        &format!("/api/v1/products/{product_id}/movements"),
-        Some(&owner_cookie),
-        Some(json!({ "reason": "loss", "quantity": "1", "note": "Shelf empty" })),
+    seed_loss_http(
+        &app(pool.clone()),
+        &owner_cookie,
+        product_id,
+        "1",
+        "Shelf empty",
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
     assert_eq!(product_stock(&pool, &owner_cookie, product_id).await, "0");
 
     // Manager reverses the purchase return (proving manager role is authorized).
@@ -414,15 +413,7 @@ async fn purchase_return_reversal_restores_ap_wallet_stock_from_zero_and_reretur
     assert_eq!(summary["items"][0]["returnable_quantity"], "3");
 
     // Replenish the 1 lost unit so all 3 units can be returned on a fresh purchase return.
-    let (status, _) = send(
-        &pool,
-        Method::POST,
-        &format!("/api/v1/products/{product_id}/movements"),
-        Some(&owner_cookie),
-        Some(json!({ "reason": "adjustment", "quantity": "1", "note": "Count fix" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    seed_stock_http(&app(pool.clone()), &owner_cookie, product_id, "1").await;
     assert_eq!(product_stock(&pool, &owner_cookie, product_id).await, "3");
 
     // Re-issuing a full purchase return for all 3 units ($300 = $100 debt + $200 wallet refund)

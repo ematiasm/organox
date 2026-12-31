@@ -60,6 +60,7 @@ mod sales;
 mod schema_baseline;
 mod security;
 mod settings;
+mod stock_adjustments;
 mod supplier_accounts;
 mod supplier_accounts_ledger;
 mod supplier_costs;

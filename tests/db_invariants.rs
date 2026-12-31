@@ -1694,18 +1694,35 @@ async fn seed_purchase_return_on(pool: &PgPool, purchase: Uuid, actor: Uuid) -> 
     id
 }
 
+async fn seed_stock_adjustment(pool: &PgPool) -> Uuid {
+    let actor = seed_actor(pool, "movement-actor").await;
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO stock_adjustments (id, reason, note, created_by)
+         VALUES ($1, 'count_correction', 'Test movement', $2)",
+    )
+    .bind(id)
+    .bind(actor)
+    .execute(pool)
+    .await
+    .expect("seed stock adjustment");
+    id
+}
+
 async fn try_movement(
     pool: &PgPool,
     product: Uuid,
     quantity: rust_decimal::Decimal,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    let adjustment = seed_stock_adjustment(pool).await;
     sqlx::query(
-        "INSERT INTO stock_movements (id, product_id, reason, quantity)
-         VALUES ($1, $2, 'purchase', $3)",
+        "INSERT INTO stock_movements (id, product_id, reason, quantity, stock_adjustment_id)
+         VALUES ($1, $2, 'adjustment', $3, $4)",
     )
     .bind(Uuid::now_v7())
     .bind(product)
     .bind(quantity)
+    .bind(adjustment)
     .execute(pool)
     .await
 }
@@ -2197,17 +2214,19 @@ async fn a_quantity_insert_waits_for_a_concurrent_unit_change(pool: PgPool) {
     .await
     .expect("the change itself is legal: no fractional history yet");
 
+    let adjustment = seed_stock_adjustment(&pool).await;
     let mut writer = pool.begin().await.expect("tx writer");
     sqlx::query("SET LOCAL lock_timeout = '200ms'")
         .execute(&mut *writer)
         .await
         .expect("lock_timeout");
     let err = sqlx::query(
-        "INSERT INTO stock_movements (id, product_id, reason, quantity)
-         VALUES ($1, $2, 'purchase', 1.5)",
+        "INSERT INTO stock_movements (id, product_id, reason, quantity, stock_adjustment_id)
+         VALUES ($1, $2, 'adjustment', 1.5, $3)",
     )
     .bind(Uuid::now_v7())
     .bind(flour)
+    .bind(adjustment)
     .execute(&mut *writer)
     .await
     .expect_err("the writer must wait for the unit change");
@@ -3468,13 +3487,6 @@ async fn stock_movements_enforce_typed_document_sources(pool: PgPool) {
     .await;
     let purchase_return = seed_purchase_return_on(&pool, purchase, actor).await;
 
-    // Manual movements keep all four document FKs NULL.
-    for reason in ["sale", "purchase", "adjustment", "loss"] {
-        try_sourced_movement(&pool, product, reason, MovementSource::default())
-            .await
-            .unwrap_or_else(|err| panic!("manual {reason} movement must be accepted: {err}"));
-    }
-
     // Document-backed movements accept only their matching FK.
     for (reason, source) in [
         ("sale", MovementSource::sale(sale)),
@@ -3527,14 +3539,13 @@ async fn stock_movements_enforce_typed_document_sources(pool: PgPool) {
         );
     }
 
-    // Reason and source FK must agree.
-    let mismatches: [(&str, MovementSource); 6] = [
-        ("purchase", MovementSource::sale(sale)),
-        ("adjustment", MovementSource::sale(sale)),
-        ("loss", MovementSource::sale(sale)),
-        ("sale", MovementSource::purchase(purchase)),
+    // Reason and source FK must agree; these reasons are outside the
+    // require-document-source constraint, so only `source_matches_reason` fires.
+    let mismatches: [(&str, MovementSource); 4] = [
         ("return", MovementSource::default()),
         ("purchase_return", MovementSource::default()),
+        ("credit_note_reversal", MovementSource::default()),
+        ("purchase_return_reversal", MovementSource::default()),
     ];
     for (reason, source) in mismatches {
         let err = try_sourced_movement(&pool, product, reason, source)
@@ -3552,13 +3563,42 @@ async fn stock_movements_enforce_typed_document_sources(pool: PgPool) {
         );
     }
 
-    // Manual movements and document-backed rows coexist: only the 4 manual plus
-    // the 4 document-backed inserts above exist.
+    // Only the document-backed inserts above exist.
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(count, 8);
+    assert_eq!(count, 4);
+}
+
+#[sqlx::test]
+async fn stock_movements_require_document_source_rejects_sourceless_inserts(pool: PgPool) {
+    let actor = seed_actor(&pool, "require-source-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+
+    for reason in ["sale", "purchase", "adjustment", "loss"] {
+        let err = sqlx::query(
+            "INSERT INTO stock_movements (id, product_id, reason, quantity, created_by)
+             VALUES ($1, $2, $3::movement_reason, 1, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(product)
+        .bind(reason)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect_err("sourceless movement must be rejected");
+        assert_eq!(
+            db_error_code(&err).as_deref(),
+            Some("23514"),
+            "{reason}: {err}"
+        );
+        assert_eq!(
+            db_error_constraint(&err).as_deref(),
+            Some("stock_movements_require_document_source"),
+            "{reason}: {err}"
+        );
+    }
 }
 
 #[sqlx::test]
@@ -3765,11 +3805,12 @@ async fn actor_columns_reject_unknown_users(pool: PgPool) {
     assert_eq!(db_error_code(&err).as_deref(), Some("23503"), "{err}");
 
     let err = sqlx::query(
-        "INSERT INTO stock_movements (id, product_id, reason, quantity, created_by)
-         VALUES ($1, $2, 'purchase', 1, $3)",
+        "INSERT INTO stock_movements (id, product_id, reason, quantity, purchase_id, created_by)
+         VALUES ($1, $2, 'purchase', 1, $3, $4)",
     )
     .bind(Uuid::now_v7())
     .bind(product)
+    .bind(purchase)
     .bind(unknown)
     .execute(&pool)
     .await
@@ -3882,11 +3923,12 @@ async fn referenced_users_cannot_be_deleted(pool: PgPool) {
             }
             "stock_movements.created_by" => {
                 sqlx::query(
-                    "INSERT INTO stock_movements (id, product_id, reason, quantity, created_by)
-                     VALUES ($1, $2, 'purchase', 1, $3)",
+                    "INSERT INTO stock_movements (id, product_id, reason, quantity, purchase_id, created_by)
+                     VALUES ($1, $2, 'purchase', 1, $3, $4)",
                 )
                 .bind(Uuid::now_v7())
                 .bind(product)
+                .bind(purchase)
                 .bind(target)
                 .execute(&pool)
                 .await
@@ -8565,4 +8607,403 @@ async fn debit_note_reversal_rejects_active_credit_notes_above_restored_cap(pool
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await.unwrap();
 
     reverse_entry(&pool, actor, dn_entry, ar_account, dec!(0.00), dec!(20.00)).await.unwrap();
+}
+
+#[sqlx::test]
+async fn stock_movements_signed_quantity_covers_every_reason(pool: PgPool) {
+    let actor = seed_actor(&pool, "signed-qty-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+    let customer = seed_customer(&pool, "Alice").await;
+    let supplier = seed_supplier(&pool, "Mill Co").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+    let (purchase, _) = seed_completed_purchase_with_item(
+        &pool,
+        actor,
+        supplier,
+        product,
+        dec!(1),
+        dec!(5.00),
+        dec!(10.00),
+    )
+    .await;
+    let cn = seed_credit_note(&pool, sale, actor).await;
+    let pr = seed_purchase_return_on(&pool, purchase, actor).await;
+    let adj = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO stock_adjustments (id, reason, note, created_by)
+         VALUES ($1, 'count_correction', 'Cycle count', $2)",
+    )
+    .bind(adj)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed stock adjustment");
+
+    type SignedQuantityCase = (
+        &'static str,
+        Decimal,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+    );
+    let cases: &[SignedQuantityCase] = &[
+        (
+            "purchase",
+            dec!(2.000),
+            None,
+            Some(purchase),
+            None,
+            None,
+            None,
+        ),
+        ("return", dec!(2.000), None, None, Some(cn), None, None),
+        (
+            "purchase_return_reversal",
+            dec!(2.000),
+            None,
+            None,
+            None,
+            Some(pr),
+            None,
+        ),
+        ("adjustment", dec!(2.000), None, None, None, None, Some(adj)),
+        (
+            "loss_reversal",
+            dec!(2.000),
+            None,
+            None,
+            None,
+            None,
+            Some(adj),
+        ),
+        (
+            "adjustment_out_reversal",
+            dec!(2.000),
+            None,
+            None,
+            None,
+            None,
+            Some(adj),
+        ),
+        ("sale", dec!(-2.000), Some(sale), None, None, None, None),
+        (
+            "purchase_return",
+            dec!(-2.000),
+            None,
+            None,
+            None,
+            Some(pr),
+            None,
+        ),
+        (
+            "credit_note_reversal",
+            dec!(-2.000),
+            None,
+            None,
+            Some(cn),
+            None,
+            None,
+        ),
+        ("loss", dec!(-2.000), None, None, None, None, Some(adj)),
+        (
+            "adjustment_out",
+            dec!(-2.000),
+            None,
+            None,
+            None,
+            None,
+            Some(adj),
+        ),
+        (
+            "adjustment_reversal",
+            dec!(-2.000),
+            None,
+            None,
+            None,
+            None,
+            Some(adj),
+        ),
+    ];
+
+    for &(reason, expected_signed, sale_id, purchase_id, cn_id, pr_id, adj_id) in cases {
+        let signed: Decimal = sqlx::query_scalar(
+            "INSERT INTO stock_movements
+                (id, product_id, reason, quantity, sale_id, purchase_id, credit_note_id, purchase_return_id, stock_adjustment_id)
+             VALUES ($1, $2, $3::movement_reason, 2.000, $4, $5, $6, $7, $8)
+             RETURNING signed_quantity",
+        )
+        .bind(Uuid::now_v7())
+        .bind(product)
+        .bind(reason)
+        .bind(sale_id)
+        .bind(purchase_id)
+        .bind(cn_id)
+        .bind(pr_id)
+        .bind(adj_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("insert movement for {reason}: {e}"));
+        assert_eq!(
+            signed, expected_signed,
+            "wrong signed_quantity for {reason}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn stock_adjustments_invariants_enforce_direction_immutability_and_source(pool: PgPool) {
+    let actor = seed_actor(&pool, "adj-inv-actor").await;
+    let product = seed_product(&pool, "Flour").await;
+
+    // Blank note is rejected.
+    let err = sqlx::query(
+        "INSERT INTO stock_adjustments (id, reason, note, created_by)
+         VALUES ($1, 'damage', '   ', $2)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect_err("blank adjustment note must fail");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    // Loss/damage/expiration headers reject `in` items.
+    for reason in ["damage", "expiration", "loss"] {
+        let adj = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO stock_adjustments (id, reason, note, created_by)
+             VALUES ($1, $2::stock_adjustment_reason, 'Broken bottle', $3)",
+        )
+        .bind(adj)
+        .bind(reason)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect("seed loss-like adjustment");
+
+        let err = sqlx::query(
+            "INSERT INTO stock_adjustment_items (id, adjustment_id, product_id, direction, quantity)
+             VALUES ($1, $2, $3, 'in', 1)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(adj)
+        .bind(product)
+        .execute(&pool)
+        .await
+        .expect_err("loss-like adjustment must reject `in` item");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+        // `out` item succeeds and is append-only.
+        let item = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO stock_adjustment_items (id, adjustment_id, product_id, direction, quantity)
+             VALUES ($1, $2, $3, 'out', 1)",
+        )
+        .bind(item)
+        .bind(adj)
+        .bind(product)
+        .execute(&pool)
+        .await
+        .expect("out item must succeed");
+
+        let err = sqlx::query("UPDATE stock_adjustment_items SET quantity = 2 WHERE id = $1")
+            .bind(item)
+            .execute(&pool)
+            .await
+            .expect_err("stock_adjustment_items must reject UPDATE");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+        // Rewriting header note is rejected; single reversal transition succeeds; second transition fails.
+        let err = sqlx::query("UPDATE stock_adjustments SET note = 'Changed' WHERE id = $1")
+            .bind(adj)
+            .execute(&pool)
+            .await
+            .expect_err("stock_adjustments must reject header rewrite");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+        sqlx::query(
+            "UPDATE stock_adjustments
+             SET reversed_at = now(), reversed_by = $2, reversal_reason = 'Entered in error'
+             WHERE id = $1",
+        )
+        .bind(adj)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .expect("single reversal transition must succeed");
+
+        let err =
+            sqlx::query("UPDATE stock_adjustments SET reversal_reason = 'Edited' WHERE id = $1")
+                .bind(adj)
+                .execute(&pool)
+                .await
+                .expect_err("already reversed stock_adjustment must reject UPDATE");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    }
+
+    // New adjustment/reversal movement reasons require stock_adjustment_id.
+    for reason in [
+        "adjustment_out",
+        "adjustment_reversal",
+        "adjustment_out_reversal",
+        "loss_reversal",
+    ] {
+        let err = sqlx::query(
+            "INSERT INTO stock_movements (id, product_id, reason, quantity)
+             VALUES ($1, $2, $3::movement_reason, 1)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(product)
+        .bind(reason)
+        .execute(&pool)
+        .await
+        .expect_err("new adjustment/reversal reasons must require stock_adjustment_id");
+        assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    }
+}
+
+#[sqlx::test]
+async fn stock_adjustment_items_reject_inserts_into_reversed_adjustment(pool: PgPool) {
+    let actor = seed_actor(&pool, "reversed-adj-actor").await;
+    let product = seed_product(&pool, "Sugar").await;
+    let adj = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO stock_adjustments (id, reason, note, created_by)
+         VALUES ($1, 'count_correction', 'Cycle count', $2)",
+    )
+    .bind(adj)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed stock adjustment");
+    sqlx::query(
+        "UPDATE stock_adjustments
+         SET reversed_at = now(), reversed_by = $2, reversal_reason = 'Entered in error'
+         WHERE id = $1",
+    )
+    .bind(adj)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("reverse stock adjustment");
+
+    let err = sqlx::query(
+        "INSERT INTO stock_adjustment_items (id, adjustment_id, product_id, direction, quantity)
+         VALUES ($1, $2, $3, 'in', 1)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(adj)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("reversed stock adjustment must reject new items");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+    assert!(err.to_string().contains("reversed"), "{err}");
+}
+
+#[sqlx::test]
+async fn stock_adjustments_block_deletes_multi_source_and_unit_violations(pool: PgPool) {
+    let actor = seed_actor(&pool, "adj-extra-actor").await;
+    let product = seed_product(&pool, "Sugar").await;
+    let customer = seed_customer(&pool, "Bob").await;
+    let sale = seed_completed_sale(&pool, actor, customer).await;
+
+    let service_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO products (id, kind, name) VALUES ($1, 'service', 'Delivery')")
+        .bind(service_id)
+        .execute(&pool)
+        .await
+        .expect("seed service");
+
+    let adj = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO stock_adjustments (id, reason, note, created_by)
+         VALUES ($1, 'count_correction', 'Physical count', $2)",
+    )
+    .bind(adj)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .expect("seed stock adjustment");
+
+    // Services cannot appear in stock_adjustment_items.
+    let err = sqlx::query(
+        "INSERT INTO stock_adjustment_items (id, adjustment_id, product_id, direction, quantity)
+         VALUES ($1, $2, $3, 'in', 1)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(adj)
+    .bind(service_id)
+    .execute(&pool)
+    .await
+    .expect_err("service in stock_adjustment_items must fail");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    // Whole-unit product rejects fractional quantity in stock_adjustment_items.
+    let err = sqlx::query(
+        "INSERT INTO stock_adjustment_items (id, adjustment_id, product_id, direction, quantity)
+         VALUES ($1, $2, $3, 'in', 1.500)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(adj)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect_err("fractional quantity on whole-unit product must fail");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let item = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO stock_adjustment_items (id, adjustment_id, product_id, direction, quantity)
+         VALUES ($1, $2, $3, 'in', 1)",
+    )
+    .bind(item)
+    .bind(adj)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .expect("seed valid adjustment item");
+
+    // A product referenced by stock_adjustment_items cannot turn into a service.
+    let err = sqlx::query("UPDATE products SET kind = 'service' WHERE id = $1")
+        .bind(product)
+        .execute(&pool)
+        .await
+        .expect_err("product with stock_adjustment_items cannot become service");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    // Append-only DELETE guards on items and header.
+    let err = sqlx::query("DELETE FROM stock_adjustment_items WHERE id = $1")
+        .bind(item)
+        .execute(&pool)
+        .await
+        .expect_err("items DELETE must fail");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    let err = sqlx::query("DELETE FROM stock_adjustments WHERE id = $1")
+        .bind(adj)
+        .execute(&pool)
+        .await
+        .expect_err("header DELETE must fail");
+    assert_eq!(db_error_code(&err).as_deref(), Some("23514"), "{err}");
+
+    // single_source rejects stock_adjustment_id paired with another source FK.
+    let err = sqlx::query(
+        "INSERT INTO stock_movements (id, product_id, reason, quantity, sale_id, stock_adjustment_id)
+         VALUES ($1, $2, 'adjustment', 1, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(product)
+    .bind(sale)
+    .bind(adj)
+    .execute(&pool)
+    .await
+    .expect_err("stock_adjustment_id + sale_id must fail");
+    assert_eq!(
+        db_error_constraint(&err).as_deref(),
+        Some("stock_movements_single_source"),
+        "{err}"
+    );
 }

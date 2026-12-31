@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO stock_adjustments\n            (id, reason, note, idempotency_key, idempotency_hash, created_by)\n        VALUES ($1, $2, $3, $4, $5, $6)\n        RETURNING doc_number\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "doc_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_adjustments",
+            "name": "doc_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "stock_adjustment_reason",
+            "kind": {
+              "Enum": [
+                "damage",
+                "expiration",
+                "loss",
+                "count_correction"
+              ]
+            }
+          }
+        },
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ae6bf5ab8b2892857c0b390c879b16cc54503dd19b307b7206cefcd47faf522b"
+}

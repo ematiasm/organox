@@ -6416,88 +6416,6 @@
             }
           }
         }
-      },
-      "post": {
-        "tags": [
-          "catalog"
-        ],
-        "summary": "Record a stock movement.",
-        "description": "`quantity` is always positive; `reason` determines the sign. An outflow\nthat would leave stock negative is rejected with 409.",
-        "operationId": "catalog_record_movement",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Product ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RecordMovementRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Movement recorded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/IdResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No session",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Product not found",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Insufficient stock",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Invalid input or service without stock",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/api/v1/products/{id}/supplier-costs": {
@@ -9070,7 +8988,7 @@
             }
           },
           "409": {
-            "description": "Insufficient stock, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message)",
+            "description": "Insufficient stock, deactivated product, sale already closed, idempotency key already used by another sale, busy customer account, or an on-account amount beyond the customer's credit limit (the remaining credit is named in the message)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9908,6 +9826,331 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SetupStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stock-adjustments": {
+      "get": {
+        "tags": [
+          "stock_adjustments"
+        ],
+        "summary": "List stock adjustments, newest first, with filters and pagination.",
+        "operationId": "stock_adjustments_list_stock_adjustments",
+        "parameters": [
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StockAdjustmentReason"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`active` or `reversed`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StockAdjustmentStatus"
+            }
+          },
+          {
+            "name": "product_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive lower bound on `created_at` (RFC 3339 timestamp).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Inclusive upper bound on `created_at` (RFC 3339 timestamp).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive, word-order-insensitive search across the note,\ndocument number, and item product names/SKUs.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (default 50, clamped to 1..=200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Rows to skip from the newest (default 0).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stock adjustment page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockAdjustmentListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "stock_adjustments"
+        ],
+        "summary": "Create a stock adjustment document.",
+        "description": "Loss-type reasons (`damage`, `expiration`, `loss`) strictly remove stock;\n`count_correction` accepts both directions. Out items check sufficient\nderived stock with `409 InsufficientStock` regardless of the sales policy.\nEach item snapshots `products.cost` on its line and stock movement.",
+        "operationId": "stock_adjustments_create_stock_adjustment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStockAdjustmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Existing adjustment returned for a repeated idempotency key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockAdjustmentResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Stock adjustment created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockAdjustmentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Inactive product, insufficient stock, or idempotency conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid note, items, direction, quantity, or idempotency key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stock-adjustments/{id}": {
+      "get": {
+        "tags": [
+          "stock_adjustments"
+        ],
+        "summary": "Read one stock adjustment with its items and reversal metadata.",
+        "operationId": "stock_adjustments_get_stock_adjustment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stock adjustment ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stock adjustment detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockAdjustmentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Stock adjustment not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stock-adjustments/{id}/reverse": {
+      "post": {
+        "tags": [
+          "stock_adjustments"
+        ],
+        "summary": "Reverse a stock adjustment.",
+        "description": "Locks the adjustment and affected products in `product_id ASC` order,\nverifies sufficient stock for reversed `in` items, marks the header\nreversed, and appends mirrored `*_reversal` stock movements at the frozen\nitem cost. Already reversed documents conflict with `409`; an identical\nkeyed retry replays with `200`.",
+        "operationId": "stock_adjustments_reverse_stock_adjustment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stock adjustment ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReverseStockAdjustmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stock adjustment reversed (or idempotent replay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockAdjustmentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Stock adjustment not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already reversed, idempotency conflict, insufficient stock, or busy document/product",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Blank or oversized reason or invalid idempotency key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -13161,6 +13404,39 @@
           }
         }
       },
+      "CreateStockAdjustmentRequest": {
+        "type": "object",
+        "required": [
+          "reason",
+          "note",
+          "items"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retry key; repeated payloads return the original document with\n`200` while a different payload conflicts with `409`.",
+            "maxLength": 100
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockAdjustmentItemRequest"
+            }
+          },
+          "note": {
+            "type": "string",
+            "description": "Required non-blank header note, trimmed, at most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "reason": {
+            "$ref": "#/components/schemas/StockAdjustmentReason"
+          }
+        }
+      },
       "CreateSupplierRequest": {
         "type": "object",
         "required": [
@@ -15022,7 +15298,11 @@
           "credit_note_reversal",
           "purchase_return_reversal",
           "adjustment",
-          "loss"
+          "loss",
+          "adjustment_out",
+          "adjustment_reversal",
+          "adjustment_out_reversal",
+          "loss_reversal"
         ]
       },
       "MovementResponse": {
@@ -15074,7 +15354,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/MovementSource",
-                "description": "The document that caused this movement; `null` for hand-recorded\n`adjustment` and `loss` rows."
+                "description": "The document that caused this movement."
               },
               {
                 "type": "null"
@@ -15176,9 +15456,33 @@
                 "format": "uuid"
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "doc_number",
+              "kind"
+            ],
+            "properties": {
+              "doc_number": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "stock_adjustment"
+                ]
+              }
+            }
           }
         ],
-        "description": "The document that originated a stock movement.\n\nHand-recorded `adjustment` and `loss` movements have no source; every other\nmovement points at the document whose completion or reversal wrote it. A\ncredit note travels with its sale and a purchase return with its purchase,\nso a client can open the document without a second lookup."
+        "description": "The document that originated a stock movement.\n\nPoints at the document whose completion, posting, or reversal wrote it. A\ncredit note travels with its sale, a purchase return with its purchase, and\na stock adjustment with its document number, so clients can open or render\nthe originating document without a second lookup."
       },
       "OperatingExpensesSummaryResponse": {
         "type": "object",
@@ -19158,35 +19462,6 @@
           }
         }
       },
-      "RecordMovementRequest": {
-        "type": "object",
-        "required": [
-          "reason",
-          "quantity"
-        ],
-        "properties": {
-          "note": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "quantity": {
-            "type": "string",
-            "example": "12.5"
-          },
-          "reason": {
-            "$ref": "#/components/schemas/MovementReason"
-          },
-          "unit_cost": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "1200.00"
-          }
-        }
-      },
       "RecordPayrollProfilePaymentRequest": {
         "type": "object",
         "properties": {
@@ -19526,6 +19801,28 @@
           "reason": {
             "type": "string",
             "description": "Why this purchase return is being reversed. Required, non-blank after\ntrimming, at most 500 characters.",
+            "maxLength": 500,
+            "minLength": 1
+          }
+        }
+      },
+      "ReverseStockAdjustmentRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retry key scoped to this adjustment (trimmed, 1..=100 chars).",
+            "maxLength": 100
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this adjustment is being reversed. Required, non-blank after\ntrimming, at most 500 characters.",
             "maxLength": 500,
             "minLength": 1
           }
@@ -20324,6 +20621,328 @@
           "oldest_first",
           "newest_first"
         ]
+      },
+      "StockAdjustmentDirection": {
+        "type": "string",
+        "description": "Whether an item adds stock or removes stock.",
+        "enum": [
+          "in",
+          "out"
+        ]
+      },
+      "StockAdjustmentItemRequest": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "direction",
+          "quantity"
+        ],
+        "properties": {
+          "direction": {
+            "$ref": "#/components/schemas/StockAdjustmentDirection"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional line note, trimmed; blank becomes `null`; at most 500 characters.",
+            "maxLength": 500
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "string",
+            "example": "2"
+          }
+        }
+      },
+      "StockAdjustmentItemResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "product_name",
+          "unit_code",
+          "direction",
+          "quantity",
+          "line_cost"
+        ],
+        "properties": {
+          "direction": {
+            "$ref": "#/components/schemas/StockAdjustmentDirection"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "line_cost": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "string"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit_code": {
+            "type": "string"
+          },
+          "unit_cost": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StockAdjustmentListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "limit",
+          "offset",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockAdjustmentSummaryResponse"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "StockAdjustmentReason": {
+        "type": "string",
+        "description": "Why the stock adjustment exists.",
+        "enum": [
+          "damage",
+          "expiration",
+          "loss",
+          "count_correction"
+        ]
+      },
+      "StockAdjustmentResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "reason",
+          "note",
+          "is_reversed",
+          "item_count",
+          "total_cost",
+          "created_by",
+          "created_at",
+          "items"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_reversed": {
+            "type": "boolean"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockAdjustmentItemResponse"
+            }
+          },
+          "note": {
+            "type": "string"
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/StockAdjustmentReason"
+          },
+          "reversal_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reversed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "reversed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reversed_by_operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total_cost": {
+            "type": "string"
+          }
+        }
+      },
+      "StockAdjustmentStatus": {
+        "type": "string",
+        "description": "List status filter: active documents or reversed ones.",
+        "enum": [
+          "active",
+          "reversed"
+        ]
+      },
+      "StockAdjustmentSummaryResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "doc_number",
+          "reason",
+          "note",
+          "is_reversed",
+          "item_count",
+          "total_cost",
+          "created_by",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_reversed": {
+            "type": "boolean"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "note": {
+            "type": "string"
+          },
+          "operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/StockAdjustmentReason"
+          },
+          "reversal_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reversed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "reversed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reversed_by_operator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total_cost": {
+            "type": "string"
+          }
+        }
       },
       "SupplierAccountEntryKind": {
         "type": "string",
@@ -22305,6 +22924,10 @@
     {
       "name": "purchase_returns",
       "description": "Returns of a completed purchase to its supplier"
+    },
+    {
+      "name": "stock_adjustments",
+      "description": "Auditable losses, damages, expirations, and count corrections"
     },
     {
       "name": "ledger",

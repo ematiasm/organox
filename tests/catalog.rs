@@ -8,12 +8,16 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, seed_actor, seed_user_with_password};
+use common::{app, seed_actor, seed_stock, seed_user_with_password};
 use organox::auth::model::Role;
 use organox::catalog::model::{MovementReason, ProductKind};
 use organox::catalog::repository::{self, ProductUpdate};
-use organox::catalog::service::{self, CatalogError, CreateProductInput, RecordMovementInput};
+use organox::catalog::service::{self, CatalogError, CreateProductInput};
 use organox::catalog::validation::ValidationError;
+use organox::stock_adjustments::model::{
+    StockAdjustmentDirection, StockAdjustmentItemInput, StockAdjustmentReason,
+};
+use organox::stock_adjustments::service as stock_adjustments;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
@@ -63,25 +67,32 @@ async fn assign_gram_unit(pool: &PgPool, product: Uuid) {
         .unwrap();
 }
 
-async fn move_stock(
+async fn adjust_stock(
     pool: &PgPool,
     actor: Uuid,
     product: Uuid,
-    reason: MovementReason,
+    reason: StockAdjustmentReason,
+    direction: StockAdjustmentDirection,
     quantity: Decimal,
-) -> Result<Uuid, CatalogError> {
-    service::record_movement(
+) -> Result<Uuid, stock_adjustments::StockAdjustmentsError> {
+    let items = [StockAdjustmentItemInput {
+        product_id: product,
+        direction,
+        quantity,
+        note: None,
+    }];
+    stock_adjustments::create(
         pool,
-        RecordMovementInput {
-            product_id: product,
-            reason,
-            quantity,
-            unit_cost: None,
-            note: None,
+        stock_adjustments::CreateStockAdjustmentInput {
             actor_id: actor,
+            reason,
+            note: "Catalog test adjustment",
+            items: &items,
+            idempotency_key: None,
         },
     )
     .await
+    .map(|created| created.detail.summary.id)
 }
 
 async fn stock_of(pool: &PgPool, product: Uuid) -> Decimal {
@@ -209,89 +220,49 @@ async fn stock_is_the_signed_sum_of_movements(pool: PgPool) {
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     assign_gram_unit(&pool, product).await;
 
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(10))
-        .await
-        .unwrap();
-    move_stock(&pool, actor, product, MovementReason::Sale, dec!(3.5))
-        .await
-        .unwrap();
-    move_stock(&pool, actor, product, MovementReason::Loss, dec!(1))
-        .await
-        .unwrap();
-    move_stock(&pool, actor, product, MovementReason::Adjustment, dec!(2))
-        .await
-        .unwrap();
-
-    // 10 - 3.5 - 1 + 2 = 7.5
-    assert_eq!(stock_of(&pool, product).await, dec!(7.5));
-}
-
-#[sqlx::test]
-async fn sale_cannot_make_stock_negative(pool: PgPool) {
-    let actor = seed_user(&pool, "user_a", Role::Owner).await;
-    let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
-
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(2))
-        .await
-        .unwrap();
-
-    let err = move_stock(&pool, actor, product, MovementReason::Sale, dec!(3))
-        .await
-        .expect_err("cannot sell more than available");
-
-    match err {
-        CatalogError::InsufficientStock {
-            available,
-            requested,
-        } => {
-            assert_eq!(available, dec!(2));
-            assert_eq!(requested, dec!(3));
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
-
-    // Rejection left no trace: stock and movement count are unchanged.
-    assert_eq!(stock_of(&pool, product).await, dec!(2));
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 1);
-}
-
-#[sqlx::test]
-async fn service_cannot_receive_movements(pool: PgPool) {
-    let actor = seed_user(&pool, "user_a", Role::Owner).await;
-    let service_id = seed_product(&pool, ProductKind::Service, "Delivery", None).await;
-
-    let err = move_stock(&pool, actor, service_id, MovementReason::Purchase, dec!(1))
-        .await
-        .expect_err("a service has no stock");
-
-    assert!(matches!(err, CatalogError::Validation(_)));
-
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
-}
-
-#[sqlx::test]
-async fn movement_on_unknown_product_is_not_found(pool: PgPool) {
-    let actor = seed_user(&pool, "user_a", Role::Owner).await;
-
-    let err = move_stock(
+    adjust_stock(
         &pool,
         actor,
-        Uuid::now_v7(),
-        MovementReason::Purchase,
+        product,
+        StockAdjustmentReason::CountCorrection,
+        StockAdjustmentDirection::In,
+        dec!(10),
+    )
+    .await
+    .unwrap();
+    adjust_stock(
+        &pool,
+        actor,
+        product,
+        StockAdjustmentReason::CountCorrection,
+        StockAdjustmentDirection::Out,
+        dec!(3.5),
+    )
+    .await
+    .unwrap();
+    adjust_stock(
+        &pool,
+        actor,
+        product,
+        StockAdjustmentReason::Loss,
+        StockAdjustmentDirection::Out,
         dec!(1),
     )
     .await
-    .expect_err("unknown product");
+    .unwrap();
+    adjust_stock(
+        &pool,
+        actor,
+        product,
+        StockAdjustmentReason::CountCorrection,
+        StockAdjustmentDirection::In,
+        dec!(2),
+    )
+    .await
+    .unwrap();
 
-    assert!(matches!(err, CatalogError::NotFound));
+    // 10 - 3.5 - 1 + 2 = 7.5
+    assert_eq!(stock_of(&pool, product).await, dec!(7.5));
 }
 
 /// Preserves the invariant: the ledger is immutable at the database level.
@@ -299,9 +270,7 @@ async fn movement_on_unknown_product_is_not_found(pool: PgPool) {
 async fn movement_history_cannot_be_modified(pool: PgPool) {
     let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, product, dec!(5)).await;
 
     let update = sqlx::query("UPDATE stock_movements SET quantity = 99")
         .execute(&pool)
@@ -321,86 +290,29 @@ async fn listing_movements_returns_signed_quantities_newest_first(pool: PgPool) 
     let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
 
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(10))
-        .await
-        .unwrap();
-    move_stock(&pool, actor, product, MovementReason::Sale, dec!(4))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, product, dec!(10)).await;
+    adjust_stock(
+        &pool,
+        actor,
+        product,
+        StockAdjustmentReason::Loss,
+        StockAdjustmentDirection::Out,
+        dec!(4),
+    )
+    .await
+    .unwrap();
 
     let rows = service::list_movements(&pool, product, 10).await.unwrap();
     assert_eq!(rows.len(), 2);
 
     // The stored quantity is positive; the effect is calculated.
-    assert_eq!(rows[0].reason, MovementReason::Sale);
+    assert_eq!(rows[0].reason, MovementReason::Loss);
     assert_eq!(rows[0].quantity, dec!(4));
     assert_eq!(rows[0].signed_quantity, dec!(-4));
     assert_eq!(rows[1].signed_quantity, dec!(10));
 
     // Authorship: the actor is recorded.
     assert_eq!(rows[0].created_by, Some(actor));
-}
-
-/// Product and stock ledger in one transaction: if the movement INSERT fails,
-/// the product still has no stock and no movement rows.
-#[sqlx::test]
-async fn failed_movement_leaves_no_partial_state(pool: PgPool) {
-    let actor = seed_user(&pool, "user_a", Role::Owner).await;
-    let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
-
-    // A quantity with more decimals than the column supports is rejected during
-    // validation, before touching the database.
-    let err = move_stock(
-        &pool,
-        actor,
-        product,
-        MovementReason::Purchase,
-        dec!(1.0004),
-    )
-    .await
-    .expect_err("invalid precision");
-    assert!(matches!(err, CatalogError::Validation(_)));
-
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
-}
-
-#[sqlx::test]
-async fn manual_movements_leave_document_fks_null(pool: PgPool) {
-    let actor = seed_user(&pool, "user_a", Role::Owner).await;
-    let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
-
-    for reason in [
-        MovementReason::Purchase,
-        MovementReason::Sale,
-        MovementReason::Adjustment,
-        MovementReason::Loss,
-    ] {
-        move_stock(&pool, actor, product, reason, dec!(1))
-            .await
-            .unwrap();
-    }
-
-    let sourced: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM stock_movements \
-         WHERE sale_id IS NOT NULL OR purchase_id IS NOT NULL \
-            OR credit_note_id IS NOT NULL OR purchase_return_id IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        sourced, 0,
-        "manual movements must leave all four document FKs NULL"
-    );
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(total, 4);
 }
 
 // --- Update and deactivation --------------------------------------------
@@ -817,9 +729,7 @@ async fn the_last_purchase_cost_is_exposed_next_to_the_manual_cost(pool: PgPool)
 async fn deactivate_hides_from_default_list_but_keeps_history(pool: PgPool) {
     let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, product, dec!(5)).await;
 
     service::deactivate_product(&pool, product).await.unwrap();
 
@@ -940,9 +850,7 @@ async fn low_stock_flag_reflects_threshold(pool: PgPool) {
     let low = organox::catalog::model::is_low_stock(&view.product, view.stock);
     assert_eq!(low, Some(true), "stock 0 is below minimum 5");
 
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(20))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, product, dec!(20)).await;
     let view = service::get_product(&pool, product).await.unwrap();
     assert_eq!(
         organox::catalog::model::is_low_stock(&view.product, view.stock),
@@ -1021,21 +929,33 @@ async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
     assert_eq!(created.status(), StatusCode::CREATED);
     let id = body_json(created).await["id"].as_str().unwrap().to_string();
 
-    let moved = app(pool.clone())
+    let adjusted = app(pool.clone())
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/products/{id}/movements"))
+                .uri("/api/v1/stock-adjustments")
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
                 .body(Body::from(
-                    json!({ "reason": "purchase", "quantity": "12.5" }).to_string(),
+                    json!({
+                        "reason": "count_correction",
+                        "note": "Initial stock",
+                        "items": [{
+                            "product_id": id,
+                            "direction": "in",
+                            "quantity": "12.5"
+                        }]
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(moved.status(), StatusCode::CREATED);
+    assert_eq!(adjusted.status(), StatusCode::CREATED);
+    let adjustment = body_json(adjusted).await;
+    let adjustment_id = adjustment["id"].clone();
+    let doc_number = adjustment["doc_number"].clone();
 
     let fetched = app(pool.clone())
         .oneshot(
@@ -1071,13 +991,14 @@ async fn http_flow_creates_product_and_moves_stock(pool: PgPool) {
     assert_eq!(items[0]["operator"]["id"], user_id.to_string());
     assert_eq!(items[0]["operator"]["display_name"], "user_a");
     assert!(items[0].get("created_by").is_none());
-    assert!(
-        items[0].get("source").is_some(),
-        "every movement response carries a source field"
-    );
-    assert!(
-        items[0]["source"].is_null(),
-        "a manual movement has no originating document"
+    assert_eq!(
+        items[0]["source"],
+        json!({
+            "kind": "stock_adjustment",
+            "id": adjustment_id,
+            "doc_number": doc_number,
+        }),
+        "the movement identifies its originating stock adjustment"
     );
 }
 
@@ -1167,9 +1088,7 @@ async fn http_movements_of_an_existing_product_stay_200(pool: PgPool) {
     let cookie = login_cookie(&pool, "user_a", &password).await;
     let never_moved = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     let deactivated = seed_product(&pool, ProductKind::Product, "Rice", None).await;
-    move_stock(&pool, actor, deactivated, MovementReason::Purchase, dec!(5))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, deactivated, dec!(5)).await;
     service::deactivate_product(&pool, deactivated)
         .await
         .unwrap();
@@ -1210,14 +1129,10 @@ async fn http_movements_of_an_existing_product_stay_200(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn http_insufficient_stock_returns_409_with_normalized_quantities(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
+async fn http_post_manual_movement_is_method_not_allowed(pool: PgPool) {
+    let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
     let cookie = login_cookie(&pool, "user_a", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
-    assign_gram_unit(&pool, product).await;
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(12.5))
-        .await
-        .unwrap();
 
     let response = app(pool)
         .oneshot(
@@ -1227,21 +1142,14 @@ async fn http_insufficient_stock_returns_409_with_normalized_quantities(pool: Pg
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
                 .body(Body::from(
-                    json!({ "reason": "sale", "quantity": "20" }).to_string(),
+                    json!({ "reason": "purchase", "quantity": "1" }).to_string(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    // `numeric(12,3)` must not leak into the message: the operator reads the
-    // same quantities the API returns, `12.5` and `20`, not `12.500`/`20.000`.
-    let body = body_json(response).await;
-    assert_eq!(
-        body["detail"],
-        "insufficient stock: available 12.5, requested 20"
-    );
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[sqlx::test]
@@ -1562,16 +1470,13 @@ async fn concurrent_cost_edit_preserves_an_explicit_price_edit(pool: PgPool) {
 /// sleeping test would also pass if the worker had not started yet. `green`
 /// here means another backend was seen waiting for a lock.
 ///
-/// This lock is what makes two simultaneous sales of the last unit take
-/// turns; `sale_cannot_make_stock_negative` covers the business rule and the
-/// database CHECK on their own.
+/// This lock is what makes two simultaneous outflows of the last unit take
+/// turns; stock adjustments enforce the same serialization.
 #[sqlx::test]
-async fn record_movement_waits_for_product_lock(pool: PgPool) {
+async fn stock_adjustment_waits_for_product_lock(pool: PgPool) {
     let actor = seed_user(&pool, "user_a", Role::Owner).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, product, dec!(5)).await;
 
     // An "other process" holds a lock that only `FOR UPDATE` conflicts with.
     let mut blocker = pool.begin().await.unwrap();
@@ -1583,7 +1488,15 @@ async fn record_movement_waits_for_product_lock(pool: PgPool) {
 
     let worker_pool = pool.clone();
     let handle = tokio::spawn(async move {
-        move_stock(&worker_pool, actor, product, MovementReason::Sale, dec!(1)).await
+        adjust_stock(
+            &worker_pool,
+            actor,
+            product,
+            StockAdjustmentReason::CountCorrection,
+            StockAdjustmentDirection::Out,
+            dec!(1),
+        )
+        .await
     });
 
     // Wait for the worker to be *seen* queued behind the product row lock. The
@@ -1621,7 +1534,7 @@ async fn record_movement_waits_for_product_lock(pool: PgPool) {
     );
     assert!(
         !handle.is_finished(),
-        "the movement must not complete while the product lock is held"
+        "the adjustment must not complete while the product lock is held"
     );
 
     // Once the lock is released, the movement proceeds normally.
@@ -1845,49 +1758,6 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
     let created: Value = serde_json::from_slice(&body).unwrap();
     let product_id = created["id"].as_str().unwrap();
 
-    // Stock movement quantity above numeric(12,3) -> 422.
-    let res = app(pool.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/products/{product_id}/movements"))
-                .header("cookie", format!("session={cookie}"))
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "reason": "purchase",
-                        "quantity": "1000000000"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Stock movement unit_cost above numeric(12,2) -> 422.
-    let res = app(pool.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/products/{product_id}/movements"))
-                .header("cookie", format!("session={cookie}"))
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "reason": "purchase",
-                        "quantity": "1",
-                        "unit_cost": "10000000000.00"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-
     // PATCH with price or stock bounds above column ceilings -> 422 and stored values unchanged.
     for payload in [
         json!({ "price": "10000000000.00" }),
@@ -1913,126 +1783,6 @@ async fn http_catalog_rejects_values_above_numeric_column_ceilings_with_422(pool
     assert_eq!(stored.product.price, Some(dec!(9_999_999_999.99)));
     assert_eq!(stored.product.min_stock, Some(dec!(999_999_999.999)));
     assert_eq!(stored.product.max_stock, Some(dec!(999_999_999.999)));
-}
-
-#[sqlx::test]
-async fn manual_stock_movement_rejects_non_manual_reasons(pool: PgPool) {
-    let (actor, password) = seed_user_with_password(&pool, "manual-ret", Role::Manager).await;
-    let cookie = login_cookie(&pool, "manual-ret", &password).await;
-    let product = seed_product(&pool, ProductKind::Product, "Guard Item", None).await;
-
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(5))
-        .await
-        .unwrap();
-
-    // Customer returns (`return`) must come through credit notes, never the
-    // manual movement endpoint.
-    let res = app(pool.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/products/{product}/movements"))
-                .header("cookie", format!("session={cookie}"))
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({ "reason": "return", "quantity": "2" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let body = body_json(res).await;
-    let detail = body["detail"].as_str().unwrap();
-    assert!(detail.contains("return"), "unexpected detail: {detail}");
-    assert!(
-        detail.contains("credit note"),
-        "unexpected detail: {detail}"
-    );
-    assert!(
-        !detail.contains("purchase_return"),
-        "return rejection must not mention purchase_return: {detail}"
-    );
-
-    // Supplier returns (`purchase_return`) stay rejected with their own message.
-    let res = app(pool.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/api/v1/products/{product}/movements"))
-                .header("cookie", format!("session={cookie}"))
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({ "reason": "purchase_return", "quantity": "1" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let body = body_json(res).await;
-    let detail = body["detail"].as_str().unwrap();
-    assert!(
-        detail.contains("purchase_return"),
-        "unexpected detail: {detail}"
-    );
-
-    // Neither rejection wrote a movement or changed stock.
-    assert_eq!(stock_of(&pool, product).await, dec!(5));
-
-    // Direct service calls also reject both reasons with `NonManualReason`.
-    for reason in [MovementReason::Return, MovementReason::PurchaseReturn] {
-        let err = move_stock(&pool, actor, product, reason, dec!(1))
-            .await
-            .expect_err("non-manual reason must be rejected");
-        assert!(
-            matches!(
-                err,
-                CatalogError::Validation(organox::catalog::validation::ValidationError::NonManualReason {
-                    reason: rejected,
-                }) if rejected == reason
-            ),
-            "unexpected error for {reason}: {err:?}"
-        );
-    }
-    assert_eq!(stock_of(&pool, product).await, dec!(5));
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM stock_movements WHERE product_id = $1")
-            .bind(product)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(count, 1);
-
-    // Manual reasons keep working through the same HTTP endpoint.
-    for (reason, quantity) in [
-        ("purchase", "3"),
-        ("sale", "2"),
-        ("adjustment", "1"),
-        ("loss", "1"),
-    ] {
-        let res = app(pool.clone())
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/api/v1/products/{product}/movements"))
-                    .header("cookie", format!("session={cookie}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({ "reason": reason, "quantity": quantity }).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            res.status(),
-            StatusCode::CREATED,
-            "manual reason {reason} should still succeed"
-        );
-    }
-    // 5 + 3 - 2 + 1 - 1 = 6
-    assert_eq!(stock_of(&pool, product).await, dec!(6));
 }
 
 // --- Update path: the transaction must not change the answers -------------
@@ -2692,9 +2442,7 @@ async fn group_detail_lists_members_with_stock_and_last_purchase_cost(pool: PgPo
     // A standalone product is not a member of anything.
     create_product_json(&pool, &cookie, "Harina 000", None).await;
 
-    move_stock(&pool, actor, bosch, MovementReason::Purchase, dec!(4))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, bosch, dec!(4)).await;
     record_purchase_unit_cost(&pool, actor, bosch, dec!(120)).await;
     // An inactive member stays in the detail: a variant is hidden from the
     // catalog, not forgotten by its group.
@@ -5039,7 +4787,7 @@ async fn a_move_with_an_inactive_category_is_rejected_even_confirmed(pool: PgPoo
 /// behind it first, because that is what makes the table identifiable in
 /// `pg_locks`: a single waiter waits on the holder's `transactionid`, while the
 /// next one queues on the tuple lock and that row is not granted (see
-/// `record_movement_waits_for_product_lock` for the single-waiter shape).
+/// `stock_adjustment_waits_for_product_lock` for the single-waiter shape).
 ///
 /// What this pins is that the request waits on the group row and writes nothing
 /// while it does. It cannot pin the order against the `products` row: an
@@ -5209,7 +4957,7 @@ async fn a_confirmed_shared_cost_edit_waits_for_the_group_lock(pool: PgPool) {
 /// other and the group still ends up carrying one cost.
 ///
 /// Both waits are *observed* in `pg_locks`, the way
-/// `record_movement_waits_for_product_lock` does it: a sleep would also pass if
+/// `stock_adjustment_waits_for_product_lock` does it: a sleep would also pass if
 /// the second task had not started yet.
 #[sqlx::test]
 async fn concurrent_sibling_cost_edits_serialize_on_the_group_lock(pool: PgPool) {
@@ -6540,15 +6288,9 @@ async fn catalog_search_by_group_name_returns_the_group_with_its_members(pool: P
     let bosch = create_search_item(&pool, &cookie, "Bosch 0986B00018", None, Some(oil)).await;
     let wega = create_search_item(&pool, &cookie, "Wega WO-370", None, Some(oil)).await;
     let mann = create_search_item(&pool, &cookie, "Mann-Filter W 719/5", None, Some(oil)).await;
-    move_stock(&pool, actor, bosch, MovementReason::Purchase, dec!(4))
-        .await
-        .unwrap();
-    move_stock(&pool, actor, wega, MovementReason::Purchase, dec!(7))
-        .await
-        .unwrap();
-    move_stock(&pool, actor, mann, MovementReason::Purchase, dec!(2))
-        .await
-        .unwrap();
+    seed_stock(&pool, actor, bosch, dec!(4)).await;
+    seed_stock(&pool, actor, wega, dec!(7)).await;
+    seed_stock(&pool, actor, mann, dec!(2)).await;
 
     let body = catalog_search(&pool, &cookie, "?search=oil").await;
     assert_eq!(body["total"], 1, "the group is one catalog item");
@@ -6614,9 +6356,7 @@ async fn catalog_search_by_variant_name_or_sku_names_the_matched_variant(pool: P
     )
     .await;
     for (product, quantity) in [(bosch, dec!(1)), (wega, dec!(9)), (mann, dec!(3))] {
-        move_stock(&pool, actor, product, MovementReason::Purchase, quantity)
-            .await
-            .unwrap();
+        seed_stock(&pool, actor, product, quantity).await;
     }
 
     // By SKU: the exact case the spec names.
@@ -8397,7 +8137,7 @@ async fn product_unit_appears_on_every_read_path(pool: PgPool) {
 // --- Product units: quantity rules (S3/S4) -----------------------------
 
 #[sqlx::test]
-async fn http_fractional_movement_on_whole_unit_product_is_422(pool: PgPool) {
+async fn http_fractional_adjustment_on_whole_unit_product_is_422(pool: PgPool) {
     let (_, password) = seed_user_with_password(&pool, "user_a", Role::Owner).await;
     let cookie = login_cookie(&pool, "user_a", &password).await;
 
@@ -8423,11 +8163,20 @@ async fn http_fractional_movement_on_whole_unit_product_is_422(pool: PgPool) {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/products/{id}/movements"))
+                .uri("/api/v1/stock-adjustments")
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
                 .body(Body::from(
-                    json!({ "reason": "purchase", "quantity": "1.5" }).to_string(),
+                    json!({
+                        "reason": "count_correction",
+                        "note": "Count",
+                        "items": [{
+                            "product_id": id,
+                            "direction": "in",
+                            "quantity": "1.5"
+                        }]
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )
@@ -8463,11 +8212,20 @@ async fn http_fractional_movement_on_whole_unit_product_is_422(pool: PgPool) {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/products/{gram_id}/movements"))
+                .uri("/api/v1/stock-adjustments")
                 .header("content-type", "application/json")
                 .header("cookie", format!("session={cookie}"))
                 .body(Body::from(
-                    json!({ "reason": "purchase", "quantity": "1.5" }).to_string(),
+                    json!({
+                        "reason": "count_correction",
+                        "note": "Count",
+                        "items": [{
+                            "product_id": gram_id,
+                            "direction": "in",
+                            "quantity": "1.5"
+                        }]
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )
@@ -8527,9 +8285,7 @@ async fn http_patch_to_whole_unit_with_fractional_history_is_409(pool: PgPool) {
     let cookie = login_cookie(&pool, "user_a", &password).await;
     let product = seed_product(&pool, ProductKind::Product, "Flour", None).await;
     assign_gram_unit(&pool, product).await;
-    move_stock(&pool, actor, product, MovementReason::Purchase, dec!(1.5))
-        .await
-        .expect("stock entry");
+    seed_stock(&pool, actor, product, dec!(1.5)).await;
 
     let patched = app(pool.clone())
         .oneshot(

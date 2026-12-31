@@ -109,6 +109,7 @@ export const en = {
 			sales: 'Sales',
 			purchases: 'Purchases',
 			expenses: 'Expenses',
+			stockAdjustments: 'Stock adjustments',
 			payroll: 'Payroll',
 			purchaseOrders: 'Purchase orders',
 			operationalPayments: 'Payments',
@@ -271,7 +272,25 @@ export const en = {
 			creditNoteReversal: 'Credit note reversal',
 			purchaseReturnReversal: 'Purchase return reversal',
 			adjustment: 'Adjustment',
-			loss: 'Loss'
+			loss: 'Loss',
+			adjustmentOut: 'Adjustment out',
+			adjustmentReversal: 'Adjustment reversal',
+			adjustmentOutReversal: 'Adjustment out reversal',
+			lossReversal: 'Loss reversal',
+		},
+		stockAdjustmentReason: {
+			damage: 'Damage',
+			expiration: 'Expiration',
+			loss: 'Loss',
+			countCorrection: 'Count correction'
+		},
+		stockAdjustmentDirection: {
+			in: 'In',
+			out: 'Out'
+		},
+		stockAdjustmentStatus: {
+			active: 'Active',
+			reversed: 'Reversed'
 		},
 		customerEntry: {
 			saleCharge: 'Sale',
@@ -2378,6 +2397,112 @@ export const en = {
 			empty: 'No suppliers with an open balance or available credit.',
 			partyPlural: 'suppliers',
 			partyHead: 'Supplier'
+		}
+	},
+	stockAdjustments: {
+		title: 'Stock adjustments',
+		description:
+			'Record damage, expiration, loss, and physical count corrections with full ledger traceability.',
+		documentTitle: 'Stock adjustment',
+		openDocument: 'Open stock adjustment {docNumber}',
+		createAction: 'New adjustment',
+		filters: {
+			searchLabel: 'Search stock adjustments',
+			searchPlaceholder: 'Search note, document, or product…',
+			reason: 'Reason',
+			allReasons: 'All reasons',
+			status: 'Status',
+			allStatuses: 'All statuses',
+			clear: 'Clear filters'
+		},
+		table: {
+			document: 'Document',
+			reason: 'Reason',
+			note: 'Note',
+			items: 'Items',
+			totalCost: 'Cost impact',
+			operator: 'Operator',
+			date: 'Date',
+			status: 'Status',
+			openDetail: 'Open adjustment {docNumber}'
+		},
+		empty: 'No stock adjustments recorded yet.',
+		emptyFiltered: 'No stock adjustments match these filters.',
+		listError: 'Could not load stock adjustments.',
+		totalCount_one: '{count} adjustment',
+		totalCount_other: '{count} adjustments',
+		create: {
+			title: 'New stock adjustment',
+			subtitle:
+				'Loss-type reasons remove stock only; count corrections may add or remove stock.',
+			reason: 'Reason',
+			note: 'Note',
+			notePlaceholder: 'Explain what happened and why stock is being adjusted',
+			noteHint: 'Required, up to {max} characters.',
+			noteRequired: 'Enter a note for the adjustment.',
+			noteTooLong: 'The note is too long (maximum {max} characters).',
+			items: 'Items',
+			addItem: 'Add product',
+			removeItem: 'Remove product',
+			product: 'Product',
+			selectProduct: 'Select a product',
+			noProducts: 'No active stock-tracking products are available.',
+			productsLoadFailed: 'Could not load the product list.',
+			stock: 'Current stock',
+			cost: 'Unit cost',
+			direction: 'Direction',
+			directionLocked: 'Removes stock',
+			directionLockedHint: 'Damage, expiration, and loss adjustments always remove stock.',
+			quantity: 'Quantity',
+			quantityPlaceholder: '0',
+			lineNote: 'Line note',
+			lineNotePlaceholder: 'Optional detail for this product',
+			lineCost: 'Line cost',
+			totalCost: 'Total cost impact',
+			submit: 'Create adjustment',
+			creating: 'Creating…',
+			created: 'Adjustment {docNumber} created.',
+			errors: {
+				itemsRequired: 'Add at least one product.',
+				productRequired: 'Select a product for every line.',
+				duplicateProduct: 'Each product can appear only once.',
+				directionNotAllowed: 'This reason only allows stock-out lines.',
+				quantityRequired: 'Enter a quantity.',
+				quantityDecimal: 'Enter a number with at most three decimals.',
+				quantityPositive: 'Enter a quantity greater than zero.',
+				quantityWhole: 'This product uses whole units ({unit}).',
+				exceedsStock: 'The quantity exceeds the current stock ({stock}).',
+				lineNoteTooLong: 'The line note is too long (maximum {max} characters).',
+				fixErrors: 'Fix the highlighted fields before creating the adjustment.'
+			}
+		},
+		detail: {
+			title: 'Stock adjustment',
+			loading: 'Loading adjustment…',
+			loadFailed: 'Could not load this stock adjustment.',
+			status: 'Status',
+			reason: 'Reason',
+			note: 'Note',
+			created: 'Created',
+			createdBy: 'Created by',
+			reversedAt: 'Reversed at',
+			reversedBy: 'Reversed by',
+			reversalReason: 'Reversal reason',
+			items: 'Items',
+			product: 'Product',
+			direction: 'Direction',
+			quantity: 'Quantity',
+			unitCost: 'Unit cost',
+			lineCost: 'Line cost',
+			lineNote: 'Line note',
+			totalCost: 'Total cost impact',
+			reverseAction: 'Reverse adjustment',
+			reversalNotice: 'Adjustment reversed.',
+			reversalTitle: 'Reverse stock adjustment',
+			reversalDescription:
+				'Reversing restores the affected stock and keeps the original document in the ledger.',
+			refreshFailed:
+				'The adjustment was reversed, but the screen could not refresh. Reload the page.'
 		}
 	},
 	movements: {

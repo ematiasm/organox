@@ -4,7 +4,7 @@
 //! draft creation from preview lines, reads, validation, authentication, and
 //! the guarantee that Pedidos never move stock or the ledger.
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_actor, seed_stock, seed_user_with_password};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -189,16 +189,8 @@ async fn deactivate_product_direct(pool: &PgPool, product_id: Uuid) {
 }
 
 async fn add_stock(pool: &PgPool, product_id: Uuid, quantity: Decimal) {
-    sqlx::query(
-        "INSERT INTO stock_movements (id, product_id, reason, quantity)
-         VALUES ($1, $2, 'adjustment', $3)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(product_id)
-    .bind(quantity)
-    .execute(pool)
-    .await
-    .expect("seed stock movement");
+    let actor = seed_actor(pool, "stock-actor").await;
+    seed_stock(pool, actor, product_id, quantity).await;
 }
 
 #[allow(clippy::too_many_arguments)]

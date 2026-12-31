@@ -17,7 +17,7 @@ Two conventions, and the reason for the second:
 1. **System-wide documents live by type**: `architecture/`, `adr/`, `security/`, `operations/`, `api/`.
 2. **Feature documents live flat, at `docs/<feature>.md`**, not under `docs/features/<feature>/`.
 
-The 17 feature documents run from 146 to 784 lines each (fourteen predate this tree) and are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:3-30`) with the routes merged under `/api/v1` (`src/routes.rs:196-225`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
+The 18 feature documents are linked from the repository `README.md`; the code is organised by domain module under `src/` (`src/lib.rs:3-30`) with the routes merged under `/api/v1` (`src/routes.rs:196-227`). Moving them into per-feature folders would have split the same facts across a second home for no gain, so each feature keeps one document, and the material that would have been `data.md` / `states.md` / `flows.md` lives in exactly one place:
 
 - **tables, columns, writers and money rules** → [data-model.md](data-model.md);
 - **lifecycles** → a `## Lifecycle` section inside the feature document that owns the state: the `status` column (`text` with `CHECK (status IN ('draft', 'completed'))`) for sales and purchases, the four-state `purchase_orders.status` (`draft`, `confirmed`, `converted`, `cancelled`), the derived `ledger_expense_balances.status` (`pending`, `partial`, `paid`, `voided`) for expenses, the derived `ledger_payroll_settlement_balances.status` (`pending`, `partial`, `paid`, `voided`) for payroll settlements, and for auth the activity flag plus the session row — `users.is_active` is a `boolean` and a session is live while `expires_at > now()` (`docs/auth.md:331-338`);
@@ -31,6 +31,7 @@ The 17 feature documents run from 146 to 784 lines each (fourteen predate this t
 | Login rate limiting | Per-account and per-IP limits on the credential endpoints | [ratelimit.md](ratelimit.md) |
 | Business profile | Store identity, contact, optional document footer, owner-only bank data, logo and the public letterhead projection | [business-profile.md](business-profile.md) |
 | Catalog and stock | Products, units of measure, groups, categories, shared costs/prices, barcodes, supplier costs, the movement ledger | [catalog.md](catalog.md) |
+| Stock adjustments | Auditable, reversible adjustments for damage, expiration, loss, and count corrections; movement ledger and `signed_quantity` | [stock-adjustments.md](stock-adjustments.md) |
 | Sales | The server-side cart, drafts, completion, on-account sales | [sales.md](sales.md) |
 | Payments | Payment methods, wallets, the unified double-entry sub-ledger and trial balance | [payments.md](payments.md) |
 | Expenses | Expense categories, `EXP-XXXXXX` documents, accrual/partial/immediate payments, voiding, reversals, quick expense and consolidated outflows summary | [expenses.md](expenses.md) |
@@ -67,6 +68,7 @@ Accepted ADRs, each recording a decision the repository already enforces. They e
 | [0013](adr/0013-supplier-credit-limit-is-informational.md) | The supplier credit limit is informational, not a purchase ceiling |
 | [0014](adr/0014-quantity-rules-follow-the-product-unit.md) | Quantity rules follow the product unit — whole quantities only for non-fractional units, no quantity rows for services, enforced by database triggers |
 | [0015](adr/0015-unified-double-entry-sub-ledger.md) | Unified double-entry sub-ledger with full counterparty traceability |
+| [0016](adr/0016-stock-adjustments-and-inventory-ledger-hardening.md) | Stock adjustments as auditable reversible documents; `signed_quantity` single source of truth; cost snapshots; sourceless manual movements retired |
 
 ## Operations and security
 

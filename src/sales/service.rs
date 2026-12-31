@@ -25,6 +25,9 @@ pub enum SalesError {
     #[error("product not found")]
     ProductNotFound,
 
+    #[error("the product {name} is deactivated and cannot be sold")]
+    ProductInactive { name: String },
+
     #[error("a service does not track stock: it cannot be sold as a sale item")]
     ServiceNotSellable,
 
@@ -130,6 +133,7 @@ fn map_repo_error(err: RepoError) -> SalesError {
     match err {
         RepoError::NotFound => SalesError::NotFound,
         RepoError::ProductNotFound => SalesError::ProductNotFound,
+        RepoError::ProductInactive { name } => SalesError::ProductInactive { name },
         RepoError::ProductDoesNotTrackStock => SalesError::ServiceNotSellable,
         RepoError::ProductHasNoPrice => SalesError::ProductHasNoPrice,
         RepoError::InsufficientStock {

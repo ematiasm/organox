@@ -14,13 +14,13 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{app, test_password};
+use common::{app, seed_stock, test_password};
 use organox::auth::model::Role;
 use organox::auth::password;
 use organox::auth::repository::{self as auth_repo, NewUser};
 use organox::auth::validation;
-use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::payments::service::{self as payments, CreateMethodInput, CreateWalletInput};
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
@@ -150,19 +150,7 @@ async fn seed_product(
     )
     .await
     .expect("product");
-    catalog::record_movement(
-        pool,
-        RecordMovementInput {
-            product_id: id,
-            reason: MovementReason::Purchase,
-            quantity: dec!(50),
-            unit_cost: None,
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("stock");
+    seed_stock(pool, actor, id, dec!(50)).await;
     id
 }
 

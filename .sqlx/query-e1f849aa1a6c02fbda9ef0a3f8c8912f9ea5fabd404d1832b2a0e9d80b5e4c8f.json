@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO stock_movements\n            (id, product_id, reason, quantity, unit_cost, note, created_by,\n             sale_id, purchase_id, credit_note_id, purchase_return_id)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n        ",
+  "query": "\n        INSERT INTO stock_movements\n            (id, product_id, reason, quantity, unit_cost, note, created_by,\n             sale_id, purchase_id, credit_note_id, purchase_return_id, stock_adjustment_id)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n        ",
   "describe": {
     "columns": [],
     "parameters": {
@@ -19,7 +19,11 @@
                 "return",
                 "purchase_return",
                 "credit_note_reversal",
-                "purchase_return_reversal"
+                "purchase_return_reversal",
+                "adjustment_out",
+                "adjustment_reversal",
+                "adjustment_out_reversal",
+                "loss_reversal"
               ]
             }
           }
@@ -31,10 +35,11 @@
         "Uuid",
         "Uuid",
         "Uuid",
+        "Uuid",
         "Uuid"
       ]
     },
     "nullable": []
   },
-  "hash": "538256bd4a7edbd084bbe0a62b71f240bf26dab00297934a1699729c7a90fd61"
+  "hash": "e1f849aa1a6c02fbda9ef0a3f8c8912f9ea5fabd404d1832b2a0e9d80b5e4c8f"
 }

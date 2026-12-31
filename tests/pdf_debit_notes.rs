@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use organox::auth::model::Role;
-use organox::catalog::model::{MovementReason, ProductKind};
-use organox::catalog::service::{self as catalog, CreateProductInput, RecordMovementInput};
+use organox::catalog::model::ProductKind;
+use organox::catalog::service::{self as catalog, CreateProductInput};
 use organox::customers::service::{self as customers, CreateCustomerInput};
 use organox::sales::service as sales;
 use rust_decimal_macros::dec;
@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::common::{app, seed_user_with_password};
+use crate::common::{app, seed_stock, seed_user_with_password};
 
 const CUSTOMER_NAME: &str = "Panaderia Debit PDF";
 const CUSTOMER_TAX_ID: &str = "30-70999888-1";
@@ -164,19 +164,7 @@ async fn seed_product(pool: &PgPool, actor: Uuid) -> Uuid {
     .await
     .expect("create product");
 
-    catalog::record_movement(
-        pool,
-        RecordMovementInput {
-            product_id,
-            reason: MovementReason::Purchase,
-            quantity: dec!(100),
-            unit_cost: None,
-            note: None,
-            actor_id: actor,
-        },
-    )
-    .await
-    .expect("record stock");
+    seed_stock(pool, actor, product_id, dec!(100)).await;
 
     product_id
 }
