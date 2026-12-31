@@ -59,7 +59,7 @@ make e2e PROBE=drawer     # single legacy probe
 ## What it includes
 
 - **Auth & security:** revocable DB sessions, `HttpOnly` + `SameSite=Strict` cookies, Argon2id, `owner`/`manager` RBAC, and per-account + per-IP login rate limiting (`429` + `Retry-After`).
-- **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost, shared price and shared category, SKU and barcode lookup, and an append-only stock ledger (stock is always derived, never stored).
+- **Catalog & stock:** products and services, categories, product groups/variants with optional shared cost, shared price and shared category, SKU and barcode lookup, an append-only stock ledger (stock is always derived from the movement ledger, never stored), and auditable reversible stock adjustments (`ADJ-` / `AJ-`) for damage, expiration, loss and count corrections with frozen cost snapshots.
 - **Sales & POS:** server-persisted cart with barcode scanning, split till payments, on-account checkout with credit limits and FIFO credit application, partial/full credit notes, and owner-configurable unpaid-sale price updates recorded as append-only debit notes (`DN-` / `ND-`).
 - **Purchases & returns:** draft-to-complete purchase workspace, upfront wallet and on-account payments, partial/full purchase returns settling debt first and refunding wallets or supplier credit, and purchase orders (Pedidos) generated from stock min/max with preferred supplier, configurable fallback, confirmation/cancellation and 1:1 conversion into a linked purchase draft.
 - **Accounts & wallets:** append-only customer receivables and supplier payables ledgers with unpaid-sale price updates and debit notes, `0–30` / `31–60` / `61–90` / `90+` aging reports, wallets, and payment methods.
@@ -84,7 +84,7 @@ curl -b jar.txt http://localhost:3000/api/v1/auth/me
 
 | Path | Role |
 |---|---|
-| `src/` | Axum API modules (`auth`, `catalog`, `sales`, `credit_notes`, `debit_notes`, `purchases`, `purchase_orders`, `purchase_returns`, `customers`, `customer_accounts`, `suppliers`, `supplier_accounts`, `payments`, `payroll`, `ratelimit`, `accounts`) |
+| `src/` | Axum API modules (`auth`, `catalog`, `stock_adjustments`, `sales`, `credit_notes`, `debit_notes`, `purchases`, `purchase_orders`, `purchase_returns`, `customers`, `customer_accounts`, `suppliers`, `supplier_accounts`, `payments`, `payroll`, `ratelimit`, `accounts`) |
 | `src/bin/` | Standalone CLIs: `migrate`, `create-user`, `openapi` |
 | `migrations/` | Immutable versioned SQL migrations (embedded into `migrate` at build time) |
 | `tests/` | Real-Postgres integration tests (`#[sqlx::test]` + in-memory Axum router) and compose/workflow guards |
@@ -96,7 +96,7 @@ curl -b jar.txt http://localhost:3000/api/v1/auth/me
 Key invariants:
 
 - **No migrations on server startup:** `organox` never migrates on boot; `migrate` runs explicitly as a one-shot step (`scripts/dev.sh` locally, the `migrate` service in `compose.prod.yaml`).
-- **Append-only ledgers:** stock, wallet movements, and account entries are never mutated in place — corrections are recorded as adjustments or returns.
+- **Append-only ledgers:** stock, wallet movements, and account entries are never mutated in place — corrections are recorded as stock adjustments, returns, or reversals.
 - **Single-origin SPA:** Axum serves `/api/v1/*`, `/healthz`, and `/readyz` first, then falls back to `frontend/build/index.html`.
 - **Offline Rust builds:** CI builds with `SQLX_OFFLINE=true`; run `make prepare` whenever SQL macros change.
 

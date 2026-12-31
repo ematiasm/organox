@@ -19,8 +19,12 @@ sources:
   - compose.prod.yaml
   - Makefile
   - migrations/0001_init.sql
+  - migrations/0015_stock_adjustments_enum.sql
+  - migrations/0016_stock_adjustments.sql
+  - migrations/0017_stock_movements_require_source.sql
+  - src/stock_adjustments/**
   - .github/workflows/ci.yml
-verified: f53bfa9
+verified: 13ca126
 status: current
 ---
 
@@ -72,10 +76,11 @@ turns it on (`src/config.rs:92`, `compose.prod.yaml:28-30`).
 
 ## Shape of the API
 
-The generated contract groups its operations under 14 tags: `auth`, `settings`,
-`business_profile`, `catalog`, `customers`, `customer_accounts`, `sales`,
-`payments`, `credit_notes`, `suppliers`, `supplier_accounts`, `purchases`,
-`purchase_returns` and `ledger` (`src/openapi.rs:321-334`, `openapi.json`).
+The generated contract groups its operations under 19 tags: `auth`, `settings`,
+`business_profile`, `catalog`, `expenses`, `customers`, `customer_accounts`,
+`debit_notes`, `sales`, `payments`, `payroll`, `credit_notes`, `suppliers`,
+`supplier_accounts`, `purchases`, `purchase_orders`, `purchase_returns`,
+`stock_adjustments` and `ledger` (`src/openapi.rs`, `openapi.json`).
 
 ### Base path and health endpoints
 

@@ -5,8 +5,9 @@ sources:
   - src/sales/**
   - src/ledger/**
   - migrations/0001_init.sql
+  - migrations/0016_stock_adjustments.sql
   - tests/sales.rs
-verified: f53bfa9
+verified: 13ca126
 status: current
 ---
 
@@ -36,7 +37,8 @@ A sale writes `stock_movements` and its double-entry `journal_entries` **only at
 checkout**. Discarding a draft (`POST /api/v1/sales/{id}/cancel`) physically
 deletes the draft and its `sale_items` (`ON DELETE CASCADE`) and leaves no trace
 in either ledger. Each sale stock movement carries `sale_id = sale.id` and
-leaves `purchase_id`, `credit_note_id`, and `purchase_return_id` `NULL`.
+leaves `purchase_id`, `credit_note_id`, `purchase_return_id`, and
+`stock_adjustment_id` `NULL`.
 
 That is why the `sales` table needs no stock or balance column, and why
 discarding only applies to drafts: there is nothing to revert.
@@ -76,15 +78,16 @@ BEGIN
     FROM sales WHERE id = ? FOR UPDATE   -- the sale
   load items and read app_settings.allow_out_of_stock_sales
   for each item (ordered by product_id):
-    SELECT id FROM products WHERE id = ? FOR UPDATE  -- the product
-    SUM(movements) → available stock
+    SELECT is_active, cost, name FROM products WHERE id = ? FOR UPDATE  -- the product
+    if not is_active → ROLLBACK, 409
+    SUM(signed_quantity) → available stock
     if !allow_out_of_stock_sales and not enough → ROLLBACK, 409
-    accumulate server-calculated total
+    remember products.cost snapshot and accumulate server-calculated total
   verify Σ payments + on_account == total and active payment methods / wallets
   if customer_id IS NOT NULL and total > 0:
     lock_customer(customer.ledger_account_id) (SET LOCAL lock_timeout = '5s')
     if on_account > 0 → authorize_credit (active customer + credit_limit)
-  for each item: INSERT stock_movements (reason='sale', sale_id=sale.id)
+  for each item: INSERT stock_movements (reason='sale', sale_id=sale.id, unit_cost=<locked products.cost snapshot>)
   UPDATE sale_items SET product_name=?, sku=?, unit_code=? FROM locked products + product_units
   UPDATE sales SET status='completed', doc_number=nextval('public.sales_doc_number_seq'),
     total=?, completed_at=now(), idempotency_key=?, customer_name=?, customer_tax_id=?, due_date=...
@@ -95,12 +98,20 @@ BEGIN
 COMMIT
 ```
 
-Same discipline as `record_movement`. When `app_settings.allow_out_of_stock_sales`
-is `false` (the default), with two registers selling the last unit, one wins and
-the other gets `409` with the exact available quantity. Covered by
-`two_drafts_competing_for_the_last_units`. When the setting is `true`, the stock
-check is skipped and the stock balance may go negative; the product row locks
-still serialize concurrent sales.
+The completion transaction re-checks `products.is_active` under that same
+`FOR UPDATE` product lock. A product deactivated after being added to a draft
+cannot be sold on completion: the request fails with `409 Conflict` (`the product
+… is deactivated and cannot be sold`) and leaves stock, sale status, and ledger
+unchanged. The locked row also supplies the `products.cost` snapshot written to
+each sale movement's `unit_cost` (never the retail `unit_price`); credit-note
+returns and reversals carry that cost forward.
+
+Same discipline as every other stock document (for example stock adjustments).
+When `app_settings.allow_out_of_stock_sales` is `false` (the default), with two
+registers selling the last unit, one wins and the other gets `409` with the
+exact available quantity. Covered by `two_drafts_competing_for_the_last_units`.
+When the setting is `true`, the stock check is skipped and the stock balance may
+go negative; the product row locks still serialize concurrent sales.
 
 When the setting disallows out-of-stock sales and stock is missing **nothing is
 written**: no movements, no journal entry, no status change. Covered by
@@ -126,7 +137,7 @@ becomes an item that does not deduct stock, and that needs its own reasoning
 about the ledger.
 
 That refusal now also holds in the database, not only in this service: a
-trigger on `sale_items` (one function shared by all five quantity tables)
+trigger on `sale_items` (one function shared by all six quantity tables, including `stock_adjustment_items`)
 raises `23514` (`a service does not track stock: only products record
 quantities`) for any quantity row naming a service, so direct SQL cannot put a
 service in a cart either. A product with quantity history likewise cannot be
