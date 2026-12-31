@@ -18,7 +18,7 @@ export const PRODUCT_KIND_LABEL = {
 	service: 'enums.productKind.service'
 } as const satisfies Record<string, MessagesKey>;
 
-/** Stock movement reasons, read from the product drawer history. */
+/** Stock movement reasons, read from the product drawer and movements history. */
 export const MOVEMENT_REASON_LABEL = {
 	purchase: 'enums.movementReason.purchase',
 	sale: 'enums.movementReason.sale',
@@ -27,7 +27,31 @@ export const MOVEMENT_REASON_LABEL = {
 	credit_note_reversal: 'enums.movementReason.creditNoteReversal',
 	purchase_return_reversal: 'enums.movementReason.purchaseReturnReversal',
 	adjustment: 'enums.movementReason.adjustment',
-	loss: 'enums.movementReason.loss'
+	loss: 'enums.movementReason.loss',
+	adjustment_out: 'enums.movementReason.adjustmentOut',
+	adjustment_reversal: 'enums.movementReason.adjustmentReversal',
+	adjustment_out_reversal: 'enums.movementReason.adjustmentOutReversal',
+	loss_reversal: 'enums.movementReason.lossReversal'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Why a stock adjustment exists. */
+export const STOCK_ADJUSTMENT_REASON_LABEL = {
+	damage: 'enums.stockAdjustmentReason.damage',
+	expiration: 'enums.stockAdjustmentReason.expiration',
+	loss: 'enums.stockAdjustmentReason.loss',
+	count_correction: 'enums.stockAdjustmentReason.countCorrection'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Whether a stock adjustment item adds or removes stock. */
+export const STOCK_ADJUSTMENT_DIRECTION_LABEL = {
+	in: 'enums.stockAdjustmentDirection.in',
+	out: 'enums.stockAdjustmentDirection.out'
+} as const satisfies Record<string, MessagesKey>;
+
+/** Stock adjustment document status filter/badge values. */
+export const STOCK_ADJUSTMENT_STATUS_LABEL = {
+	active: 'enums.stockAdjustmentStatus.active',
+	reversed: 'enums.stockAdjustmentStatus.reversed'
 } as const satisfies Record<string, MessagesKey>;
 
 /** Ledger badges for the customer account statement entry kinds. */
