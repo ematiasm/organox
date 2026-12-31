@@ -14,7 +14,11 @@ sources:
   - migrations/0010_debit_notes_enum.sql
   - migrations/0011_debit_notes.sql
   - migrations/0012_credit_note_line_reconciliation.sql
+  - migrations/0015_stock_adjustments_enum.sql
+  - migrations/0016_stock_adjustments.sql
+  - migrations/0017_stock_movements_require_source.sql
   - docs/adr/0015-unified-double-entry-sub-ledger.md
+  - docs/adr/0016-stock-adjustments-and-inventory-ledger-hardening.md
   - src/ledger/mod.rs
   - src/money.rs
   - src/catalog/service.rs
@@ -27,8 +31,9 @@ sources:
   - src/expenses/service.rs
   - src/payroll/service.rs
   - src/debit_notes/mod.rs
+  - src/stock_adjustments/mod.rs
   - src/auth/service.rs
-verified: a8318dd
+verified: 13ca126
 status: current
 ---
 
@@ -36,7 +41,7 @@ status: current
 
 ## How to read this document
 
-The schema is 38 tables and 5 derived balance views in one Postgres database.
+The schema is 40 tables and 5 derived balance views in one Postgres database.
 `migrations/0001_init.sql` is the single consolidated pre-production baseline
 (including `product_groups.share_price`, the composite return line-item foreign
 keys and ceiling triggers, the operational/ledger actor foreign keys, and the
@@ -67,7 +72,16 @@ links debit notes into `journal_entries`, updates `ledger_party_balances` to
 include `price_credit`, and replaces the credit-note ceiling triggers with
 effective-price valuations. `migrations/0012_credit_note_line_reconciliation.sql`
 adds `credit_note_items.line_total` and reconciles the effective-price line
-ceiling and debit-note reversal guard.
+ceiling and debit-note reversal guard. `migrations/0015_stock_adjustments_enum.sql`
+appends the four adjustment `movement_reason` values and creates
+`stock_adjustment_reason` and `stock_adjustment_direction`;
+`migrations/0016_stock_adjustments.sql` adds `stock_adjustments` (with
+`stock_adjustments_doc_number_seq`) and append-only `stock_adjustment_items`,
+adds the generated stored `stock_movements.signed_quantity` column, adds the
+fifth typed document FK `stock_movements.stock_adjustment_id`, and updates the
+stock source constraints and triggers; `migrations/0017_stock_movements_require_source.sql`
+adds the `NOT VALID` `stock_movements_require_document_source` check and guards
+reversed adjustments against new items.
 
 Three mechanisms enforce financial and operational integrity at the database
 layer:
@@ -76,7 +90,9 @@ layer:
   so neither `stock_movements`, nor any row of the unified double-entry ledger
   (`ledger_accounts`, `journal_entries`, `journal_lines`, `ledger_allocations`),
   nor operational payment history (`payments`, `payment_tenders`), nor
-  debit notes (`debit_notes`, `debit_note_items`) can be rewritten.
+  debit notes (`debit_notes`, `debit_note_items`), nor `stock_adjustment_items`
+  can be rewritten. `stock_adjustments` headers are immutable except for one
+  unreversed-to-reversed transition.
 - **Double-entry balance & allocation triggers** enforce `SUM(debit) = SUM(credit)`
   with at least two lines per `journal_entries` row (`DEFERRABLE INITIALLY DEFERRED`),
   exact allocation ceilings, and full refund attribution inside Postgres.
@@ -108,7 +124,10 @@ layer:
   forbid `DELETE` and any change to `id`, `user_id`, `ledger_account_id`, or
   `created_at`; payroll settlements forbid `DELETE` and allow only `due_date`,
   `note`, and `updated_at` updates; and `payroll_settlement_items` are
-  append-only (`migrations/0008_payroll.sql`).
+  append-only (`migrations/0008_payroll.sql`). Stock adjustments follow the same
+  document discipline: `stock_adjustment_items` are append-only targets, and a
+  `stock_adjustments` header accepts only its single reversal transition
+  (`migrations/0016_stock_adjustments.sql`).
 
 ## Catalog and stock
 
@@ -118,6 +137,9 @@ erDiagram
     categories ||--o{ products : "organizes"
     product_units ||--o{ products : "measures"
     products ||--o{ stock_movements : "records"
+    products ||--o{ stock_adjustment_items : "adjusted as"
+    stock_adjustments ||--|{ stock_adjustment_items : "has"
+    stock_adjustments ||--o{ stock_movements : "posts"
 
     product_groups {
         uuid id PK
@@ -170,6 +192,7 @@ erDiagram
         uuid product_id FK
         movement_reason reason
         numeric quantity
+        numeric signed_quantity
         numeric unit_cost
         text note
         uuid created_by FK
@@ -177,7 +200,32 @@ erDiagram
         uuid purchase_id FK
         uuid credit_note_id FK
         uuid purchase_return_id FK
+        uuid stock_adjustment_id FK
         timestamptz created_at
+    }
+    stock_adjustments {
+        uuid id PK
+        bigint doc_number
+        stock_adjustment_reason reason
+        text note
+        text idempotency_key
+        text idempotency_hash
+        uuid created_by FK
+        timestamptz created_at
+        timestamptz reversed_at
+        uuid reversed_by FK
+        text reversal_reason
+        text reversal_idempotency_key
+        text reversal_idempotency_hash
+    }
+    stock_adjustment_items {
+        uuid id PK
+        uuid adjustment_id FK
+        uuid product_id FK
+        stock_adjustment_direction direction
+        numeric quantity
+        numeric unit_cost
+        text note
     }
 ```
 
@@ -778,7 +826,8 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 - `created_at` / `updated_at` on mutable tables are maintained by the
   `set_updated_at()` trigger, never by the `UPDATE` statement.
 - Enum types are Postgres enums (`user_role`, `product_kind`,
-  `movement_reason`, `credit_note_surplus_mode`, `purchase_return_surplus_mode`,
+  `movement_reason`, `stock_adjustment_reason`, `stock_adjustment_direction`,
+  `credit_note_surplus_mode`, `purchase_return_surplus_mode`,
   `ledger_account_kind`, `posting_side`, `journal_entry_type`,
   `journal_line_kind`); `sales.status`, `purchases.status`, `purchase_orders.status`,
   `payments.kind`, `payments.direction`, and `expenses.document_type` are
@@ -790,6 +839,7 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
   `purchase_orders.cancelled_by`, `credit_notes.created_by`,
   `debit_notes.created_by`, `purchase_returns.created_by`, `expenses.created_by`,
   `payroll_settlements.created_by`, `stock_movements.created_by`,
+  `stock_adjustments.created_by`, `stock_adjustments.reversed_by`,
   `journal_entries.created_by`, and `payments.created_by`. Users are
   soft-deactivated (`users.is_active`, ADR 0009), never deleted while referenced,
   so historical attribution stays verifiable. `login_attempts.username` remains
@@ -804,7 +854,9 @@ tracking cannot enumerate accounts (`migrations/0001_init.sql:2947`).
 | `product_units` | Editable units of measure (`unit`, `g`, `kg`, `ml`, `l`, `m`, plus shop-defined); `code` and `allows_fractional` are immutable | `id uuid PK`, `code text`, `name text`, `allows_fractional boolean`, `is_active boolean` | `catalog::service` | No — `name`/`is_active` only |
 | `product_groups` | Named variant groups with `share_cost`, `share_price` and `share_category` flags; `share_price` (in the `migrations/0001_init.sql` baseline, `:629`) means every member carries one sale price, propagated to all members including inactive ones, and the shared price is never stored on the group | `id uuid PK`, `name text`, `description text`, `share_cost boolean`, `share_price boolean`, `share_category boolean`, `is_active boolean` | `catalog::service` | No |
 | `categories` | Flat 1:N taxonomy above products and services | `id uuid PK`, `name text` (case-insensitive unique) | `catalog::service` | No |
-| `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason`, `quantity numeric(12,3) > 0`, `unit_cost numeric(12,2)`, `created_by uuid FK`, nullable typed source FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id` (at most one, matching `reason`) | `catalog`, `sales`, `purchases`, `credit_notes`, `purchase_returns` | **Yes** — `stock_movements_no_update` |
+| `stock_movements` | The stock ledger; stock is derived from it, never stored | `id uuid PK`, `product_id`, `reason movement_reason` (12 values), `quantity numeric(12,3) > 0`, `signed_quantity numeric(12,3) GENERATED ALWAYS ... STORED NOT NULL` (single source of truth for stock sums), `unit_cost numeric(12,2)`, `created_by uuid FK`, nullable typed source FKs `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`, `stock_adjustment_id` (at most one, matching `reason`; new `sale`/`purchase`/`adjustment`/`loss` rows require the matching FK via `stock_movements_require_document_source`); `stock_adjustment_id` indexed `WHERE stock_adjustment_id IS NOT NULL` | `sales`, `purchases`, `credit_notes`, `purchase_returns`, `stock_adjustments` | **Yes** — `stock_movements_no_update` |
+| `stock_adjustments` | Auditable, reversible stock adjustment document for `damage`, `expiration`, `loss`, and `count_correction` (`ADJ-` en / `AJ-` es) | `id uuid PK`, `doc_number bigint NOT NULL UNIQUE` (default from `stock_adjustments_doc_number_seq`), `reason stock_adjustment_reason`, `note text` (non-blank), `idempotency_key`/`idempotency_hash` (paired), `created_by uuid FK`, `created_at`, single-transition reversal metadata `reversed_at`, `reversed_by uuid FK`, `reversal_reason`, `reversal_idempotency_key`/`reversal_idempotency_hash` | `stock_adjustments::service` | **Append-only except single reversal** — `stock_adjustments_no_rewrite` forbids `DELETE` and allows only one `unreversed -> reversed` update |
+| `stock_adjustment_items` | Lines of a stock adjustment; one row per product | `id uuid PK`, `adjustment_id uuid FK`, `product_id uuid FK`, `direction stock_adjustment_direction`, `quantity numeric(12,3) > 0`, nullable `unit_cost numeric(12,2) >= 0`, nullable `note text`, `UNIQUE (adjustment_id, product_id)`; `damage`/`expiration`/`loss` require `out`; per-line quantity and product-unit triggers apply | `stock_adjustments::service` | **Yes** — `stock_adjustment_items_no_update` |
 | `customers` | Counterparty with optional credit limit, optional default payment term, and 1:1 `customer_ar` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `customers::service` | No |
 | `suppliers` | Counterparty on the buying side with optional credit limit, optional default payment term, and 1:1 `supplier_ap` account | `id uuid PK`, `name text`, `tax_id text`, `credit_limit numeric(14,2)`, `payment_term_days integer` (0 = same day, 1..3650 = +N days, `NULL` = no default), `ledger_account_id uuid UNIQUE` | `suppliers::service` | No |
 | `product_supplier_costs` | Latest and previous distinct positive unit cost per `(product_id, supplier_id)`, plus the explicit preferred-supplier flag | `product_id PK`, `supplier_id PK`, `current_cost`, `previous_cost`, `last_purchase_id`, `is_preferred boolean NOT NULL DEFAULT false` (partial unique index `product_supplier_costs_one_preferred_per_product` on `(product_id) WHERE is_preferred` allows at most one preferred supplier per product) | `purchases::repository::complete`; `catalog::service` (preferred flag only) | No — upserted on purchase completion; `is_preferred` changes only through its explicit endpoint |
@@ -854,8 +906,8 @@ document's ceiling:
 
 | Precision | Holds | Examples |
 |---|---|---|
-| `numeric(12,2)` | Unit prices, unit costs and line amounts | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `credit_note_items.line_total`, `debit_note_items.{previous_unit_price,new_unit_price,delta_amount}`, `debit_notes.{total,baseline_basket_total,new_basket_total}`, `purchase_items.unit_cost`, `purchase_order_items.unit_cost`, `purchase_return_items.unit_cost` |
-| `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity`, `debit_note_items.net_quantity` |
+| `numeric(12,2)` | Unit prices, unit costs and line amounts | `products.price`, `products.cost`, `product_supplier_costs.*_cost`, `sale_items.unit_price`, `credit_note_items.unit_price`, `credit_note_items.line_total`, `debit_note_items.{previous_unit_price,new_unit_price,delta_amount}`, `debit_notes.{total,baseline_basket_total,new_basket_total}`, `purchase_items.unit_cost`, `purchase_order_items.unit_cost`, `purchase_return_items.unit_cost`, `stock_adjustment_items.unit_cost` |
+| `numeric(12,3)` | Quantities and stock bounds | `sale_items.quantity`, `stock_movements.quantity`, `stock_movements.signed_quantity`, `products.min_stock`, `products.max_stock`, `purchase_order_items.quantity`, `debit_note_items.net_quantity`, `stock_adjustment_items.quantity` |
 | `numeric(12,6)` | Stored unpaid-share ratio | `debit_notes.unpaid_ratio` (`0 < ratio <= 1`) |
 | `numeric(14,2)` | Totals, payments, credit limits, journal lines, allocations | `sales.total`, `purchases.total`, `purchase_orders.total`, `credit_notes.total`, `expenses.total`, `payroll_profiles.base_salary`, `payroll_settlements.{base_amount,additions_total,deductions_total,net_total}`, `payroll_settlement_items.amount`, `payments.total`, `payment_tenders.amount`, `journal_lines.debit`, `journal_lines.credit`, `ledger_allocations.amount`, `customers.credit_limit` |
 | `numeric(20,2)` | Derived ledger view balances, lifetime totals, running balances, aging buckets, and cumulative aggregates | `ledger_wallet_balances.balance`, `ledger_party_balances.{balance,charged_total,credited_total,outstanding_total,available_credit}`, `ledger_expense_balances.{paid_total,outstanding_total}`, `ledger_payroll_settlement_balances.{paid_total,outstanding_total}`, `ledger_employee_balances.{accrued_total,paid_total,allocated_total,payable_balance,advance_credit,net_balance}` |
@@ -928,6 +980,13 @@ Document headers and lines enforce these constraints at the schema level:
 | `purchase_return_items_product_name_not_blank` | `btrim(product_name) <> ''` |
 | `purchase_return_items_sku_not_blank` | `sku IS NULL OR btrim(sku) <> ''` |
 | `purchase_return_items_unit_code_not_blank` | `btrim(unit_code) <> ''` |
+| `stock_adjustments_doc_number_positive` | `doc_number > 0` |
+| `stock_adjustments_note_not_blank` | `btrim(note) <> ''` |
+| `stock_adjustments_idempotency_pair` | `(idempotency_key IS NULL) = (idempotency_hash IS NULL)` |
+| `stock_adjustments_reversal_fields_consistent` | Reversal fields are all absent or all present (with the reversal idempotency pair matching) |
+| `stock_adjustment_items_quantity_positive` | `quantity > 0` |
+| `stock_adjustment_items_unit_cost_not_negative` | `unit_cost IS NULL OR unit_cost >= 0` |
+| `stock_adjustment_items_note_not_blank` | `note IS NULL OR btrim(note) <> ''` |
 | `expense_categories_name_not_blank` | `btrim(name) <> ''` |
 | `expenses_doc_number_positive` | `doc_number > 0` |
 | `expenses_document_type_valid` | `document_type IN ('invoice', 'receipt', 'ticket', 'tax_bill', 'other')` |
@@ -1101,31 +1160,48 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
   `payments_validate_before_insert` verifies `employee_payment` entry type,
   profile/settlement ownership, and the profile's `employee_ap` payment line on
   the backing entry.
-- **Actor foreign keys**: all fifteen operational/ledger actor columns
+- **Actor foreign keys**: all seventeen operational/ledger actor columns
   (`sales.created_by`, `sales.completed_by`, `purchases.created_by`,
   `purchases.completed_by`, `purchase_orders.created_by`,
   `purchase_orders.confirmed_by`, `purchase_orders.cancelled_by`,
   `credit_notes.created_by`, `debit_notes.created_by`,
   `purchase_returns.created_by`, `expenses.created_by`,
   `payroll_settlements.created_by`, `stock_movements.created_by`,
+  `stock_adjustments.created_by`, `stock_adjustments.reversed_by`,
   `journal_entries.created_by`, `payments.created_by`) enforce
   `REFERENCES public.users(id) ON DELETE RESTRICT`, consistent with soft
   deactivation (`users.is_active`); `login_attempts.username` remains
   intentionally unlinked from `users`.
-- **Stock movement source integrity**: `stock_movements` carries four nullable
-  typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
-  `purchase_return_id`), each `REFERENCES ... ON DELETE RESTRICT` and backed by
+- **Stock movement source integrity**: `stock_movements.signed_quantity` (the
+  generated stored sign column) covers all 12 `movement_reason` values; every
+  stock-sum query reads it. `stock_movements` carries five nullable typed
+  document FKs (`sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`,
+  `stock_adjustment_id`), each `REFERENCES ... ON DELETE RESTRICT` and backed by
   a partial btree index (`stock_movements_sale_id_idx`,
   `stock_movements_purchase_id_idx`, `stock_movements_credit_note_id_idx`,
-  `stock_movements_purchase_return_id_idx`). `stock_movements_single_source`
+  `stock_movements_purchase_return_id_idx`,
+  `stock_movements_stock_adjustment_id_idx`). `stock_movements_single_source`
   allows at most one non-null source per movement, and
-  `stock_movements_source_matches_reason` requires `sale` to allow only
-  `sale_id`, `purchase` only `purchase_id`, `return` and `credit_note_reversal`
-  (sign `-1`) a non-null `credit_note_id` (other three FKs `NULL`),
-  `purchase_return` and `purchase_return_reversal` (sign `+1`) a non-null
-  `purchase_return_id` (other three FKs `NULL`), and `adjustment`/`loss` no
-  source. Manual movements leave all four NULL; document and reversal writers
-  populate their matching FK.
+  `stock_movements_source_matches_reason` binds `return`/`credit_note_reversal`
+  to `credit_note_id`, `purchase_return`/`purchase_return_reversal` to
+  `purchase_return_id`, `adjustment_out`/`adjustment_reversal`/`adjustment_out_reversal`/`loss_reversal`
+  to `stock_adjustment_id`, permits `stock_adjustment_id` on legacy
+  `adjustment`/`loss` rows, and forbids the other sources on each reason.
+  Migration `0017` adds `stock_movements_require_document_source` (`NOT VALID`):
+  new `sale` rows require `sale_id`, new `purchase` rows require `purchase_id`,
+  and new `adjustment`/`loss` rows require `stock_adjustment_id`; historical
+  sourceless rows remain readable, but the manual sourceless movement endpoint
+  is retired.
+- **Stock adjustment immutability and integrity**: `stock_adjustments_no_rewrite`
+  forbids `DELETE` and rejects every update except one `unreversed -> reversed`
+  transition; `stock_adjustment_items_no_update` forbids `UPDATE`/`DELETE`;
+  `stock_adjustment_items_enforce_direction` reads the header and rejects `in`
+  items for `damage`/`expiration`/`loss` and (migration `0017`) rejects any new
+  item on a reversed adjustment; `stock_adjustment_items_quantity_valid` runs
+  `product_quantities_are_valid()` so services and fractional whole-unit
+  quantities are refused; and `products_keep_their_quantity_history_valid()`
+  refuses a service conversion or non-fractional unit move while fractional
+  adjustment-item history exists.
 - **Journal entry document source integrity**: `journal_entries` carries seven
   nullable typed document FKs (`sale_id`, `purchase_id`, `credit_note_id`,
   `debit_note_id`, `purchase_return_id`, `expense_id`,
@@ -1193,19 +1269,21 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
 - **Sequential document numbers & UI prefixes**: `sales.doc_number`,
   `purchases.doc_number`, `purchase_orders.doc_number`,
   `credit_notes.doc_number`, `debit_notes.doc_number`,
-  `purchase_returns.doc_number`, `payments.doc_number`, `expenses.doc_number`,
+  `purchase_returns.doc_number`, `stock_adjustments.doc_number`,
+  `payments.doc_number`, `expenses.doc_number`,
   and `payroll_settlements.doc_number` store plain positive `bigint` values
   from independent PostgreSQL sequences (`sales_doc_number_seq`,
   `purchases_doc_number_seq`, `purchase_orders_doc_number_seq`,
   `credit_notes_doc_number_seq`, `debit_notes_doc_number_seq`,
-  `purchase_returns_doc_number_seq`, `payments_doc_number_seq`,
-  `expenses_doc_number_seq`, `payroll_settlements_doc_number_seq`) — `NULL` on
+  `purchase_returns_doc_number_seq`, `stock_adjustments_doc_number_seq`,
+  `payments_doc_number_seq`, `expenses_doc_number_seq`,
+  `payroll_settlements_doc_number_seq`) — `NULL` on
   open sale, purchase and Pedido drafts and assigned on completion,
   confirmation, issue, expense creation, or settlement creation without stored
-  prefixes. The UI formats the sale, purchase, return and payment numbers per
-  active locale via `formatDocNumber` (`frontend/src/lib/i18n/core.ts`): `en`
-  uses `S-`, `P-`, `CN-`, `DN-`, `PR-`, `PAY-`; `es` uses `V-`, `C-`, `NC-`,
-  `ND-`, `DP-`, `PAG-`. Expense and
+  prefixes. The UI formats the sale, purchase, return, adjustment and payment
+  numbers per active locale via `formatDocNumber` (`frontend/src/lib/i18n/core.ts`): `en`
+  uses `S-`, `P-`, `CN-`, `DN-`, `PR-`, `ADJ-`, `PAY-`; `es` uses `V-`, `C-`,
+  `NC-`, `ND-`, `DP-`, `AJ-`, `PAG-`. Expense and
   payroll settlement numbers are zero-padded to six digits as `EXP-XXXXXX` and
   `PAY-XXXXXX` respectively in both locales, distinct from the unpadded
   payment `PAY-`/`PAG-` numbers. A Pedido `doc_number` is shown as `#N` in `en`
@@ -1213,8 +1291,8 @@ Database triggers enforce the double-entry sub-ledger invariants across rows:
 
 Quantity rules follow the product's unit (`docs/adr/0014-quantity-rules-follow-the-product-unit.md`):
 - **No quantity row for a service** across `stock_movements`, `sale_items`,
-  `purchase_items`, `purchase_order_items`, `credit_note_items`, and
-  `purchase_return_items`.
+  `purchase_items`, `purchase_order_items`, `credit_note_items`,
+  `purchase_return_items`, and `stock_adjustment_items`.
 - **Whole quantities for non-fractional units** (`allows_fractional = false`),
   including `products.min_stock` and `products.max_stock`.
 - **No unit change or service conversion** that would orphan existing history:

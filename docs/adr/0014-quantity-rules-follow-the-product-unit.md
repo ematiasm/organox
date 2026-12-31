@@ -3,13 +3,14 @@ title: 0014 — Quantity rules follow the product unit
 owner: TBD
 sources:
   - migrations/0001_init.sql
+  - migrations/0016_stock_adjustments.sql
   - src/catalog/validation.rs
   - src/catalog/service.rs
   - src/error.rs
   - docs/catalog.md
   - docs/data-model.md
   - tests/db_invariants.rs
-verified: aa9c094
+verified: 13ca126
 status: current
 ---
 
@@ -18,7 +19,7 @@ status: current
 - **Status:** accepted
 - **Date:** 2026-12-09
 - **Deciders:** TBD
-- **Affects:** catalog, sales, purchases, credit notes, purchase returns, db schema
+- **Affects:** catalog, sales, purchases, credit notes, purchase returns, stock adjustments, db schema
 
 ## Context
 
@@ -49,13 +50,14 @@ to the seeded whole-number `unit` row, and the quantity rules are enforced by
 database triggers (migration `0016`):
 
 - One function, `public.product_quantities_are_valid()`, attached
-  `BEFORE INSERT OR UPDATE` to all five quantity tables (`stock_movements`,
+  `BEFORE INSERT OR UPDATE` to all six quantity tables (`stock_movements`,
   `sale_items`, `purchase_items`, `credit_note_items`,
-  `purchase_return_items`), raises `23514` when the product is a `service` or
-  when the quantity is fractional for a unit that does not allow fractions.
+  `purchase_return_items`, and `stock_adjustment_items` added by migration
+  `0016`), raises `23514` when the product is a `service` or when the quantity
+  is fractional for a unit that does not allow fractions.
 - `public.products_keep_their_quantity_history_valid()` refuses turning a
   product with quantity history into a `service`, and refuses moving a product
-  to a non-fractional unit while any of the five tables holds a fractional
+  to a non-fractional unit while any of the six tables holds a fractional
   quantity for it; `public.products_are_consistent_with_their_unit()` applies
   the same whole-number rule to `min_stock`.
 - `public.product_units_keep_their_identity()` makes `code` and
@@ -114,8 +116,9 @@ same deploy with no operator window in between. See
 ## Consequences
 
 - Good: the guarantee holds for every writer — API, script, migration or
-  ad-hoc SQL — because it lives in one trigger function on the five quantity
-  tables, not in five copies of a check.
+  ad-hoc SQL — because it lives in one trigger function on the six quantity
+  tables (`stock_adjustment_items` joined in migration `0016`), not in
+  per-table copies of a check.
 - Good: `FOR SHARE OF p` closes the write-skew hole without serialising
   ordinary quantity writes against each other (`FOR KEY SHARE` compatibility).
 - Bad: residual deadlock risk. A transaction that updates one product row and

@@ -7,8 +7,13 @@ sources:
   - src/search.rs
   - migrations/0001_init.sql
   - migrations/0003_purchase_orders.sql
+  - migrations/0015_stock_adjustments_enum.sql
+  - migrations/0016_stock_adjustments.sql
+  - migrations/0017_stock_movements_require_source.sql
+  - src/stock_adjustments/**
   - tests/catalog.rs
-verified: 48087a6
+  - tests/db_invariants.rs
+verified: 13ca126
 status: current
 ---
 
@@ -17,21 +22,17 @@ status: current
 ## The central decision: stock is not stored, it is calculated
 
 `products` **has no** stock column. Stock is the signed sum of
-`stock_movements`.
+`stock_movements.signed_quantity`.
 
 ```sql
-SELECT SUM(CASE reason
-    WHEN 'purchase'                THEN quantity
-    WHEN 'return'                  THEN quantity
-    WHEN 'adjustment'              THEN quantity
-    WHEN 'purchase_return_reversal' THEN quantity
-    WHEN 'sale'                    THEN -quantity
-    WHEN 'purchase_return'         THEN -quantity
-    WHEN 'credit_note_reversal'    THEN -quantity
-    WHEN 'loss'                    THEN -quantity
-END)
+SELECT COALESCE(SUM(signed_quantity), 0)
 FROM stock_movements WHERE product_id = $1;
 ```
+
+`signed_quantity numeric(12,3)` is a `GENERATED ALWAYS AS (...) STORED NOT NULL`
+column added by `migrations/0016_stock_adjustments.sql`; it encodes the sign of
+all 12 `movement_reason` values in one place in Postgres. Every stock-sum query
+in `src/` reads it, so no duplicated `CASE reason` expression remains.
 
 Storing `products.stock_actual` as an editable number guarantees that the DB and
 the physical warehouse will eventually disagree, and nobody will be able to
@@ -50,18 +51,18 @@ thousands of rows, it is negligible.
 ERROR:  stock_movements is append-only: record an adjustment instead of rewriting history
 ```
 
-An entry error is corrected with an `adjustment` movement, exactly as in a real
-warehouse: it leaves a trace of the correction.
+An entry error is corrected with a stock adjustment document
+(`stock_adjustments`), exactly as in a real warehouse: it leaves a trace of the
+correction, and reversing a mistaken adjustment appends mirrored movements
+instead of erasing the first rows.
 
 `stock_movements.created_by` enforces `REFERENCES public.users(id) ON DELETE
-RESTRICT` (`migrations/0001_init.sql:1450-1451`), matching the other eleven
-operational and ledger actor columns — `sales.created_by`,
-`sales.completed_by`, `purchases.created_by`, `purchases.completed_by`,
-`purchase_orders.created_by`, `purchase_orders.confirmed_by`,
-`purchase_orders.cancelled_by`, `credit_notes.created_by`,
-`purchase_returns.created_by`, `journal_entries.created_by`, and
-`payments.created_by` (`migrations/0001_init.sql:1391-1451`,
-`migrations/0003_purchase_orders.sql`). Users are
+RESTRICT` (`migrations/0001_init.sql:1450-1451`), matching every other
+operational and ledger actor column in the schema (`migrations/0001_init.sql`,
+`migrations/0003_purchase_orders.sql`, `migrations/0006_expenses.sql`,
+`migrations/0008_payroll.sql`, `migrations/0011_debit_notes.sql`,
+`migrations/0016_stock_adjustments.sql`), including
+`stock_adjustments.created_by` and `stock_adjustments.reversed_by`. Users are
 soft-deactivated (`users.is_active`) rather than deleted, so attribution stays
 verifiable and immutable ledger history is never rewritten or orphaned.
 `ON DELETE SET NULL` would have to touch historical rows, which the append-only
@@ -71,51 +72,69 @@ trigger rejects; `login_attempts.username` remains deliberately unlinked from
 ## Document source links
 
 Each `stock_movements` row carries at most one nullable typed document source
-foreign key: `sale_id`, `purchase_id`, `credit_note_id`, or
-`purchase_return_id`. All four use `ON DELETE RESTRICT` and have a partial
-btree index (`WHERE <column> IS NOT NULL`). Two CHECK constraints keep the link
-honest: `stock_movements_single_source` permits at most one non-null source,
-and `stock_movements_source_matches_reason` permits `sale_id` only on `sale`,
-`purchase_id` only on `purchase`, requires `credit_note_id` on `return` and
-`credit_note_reversal`, requires `purchase_return_id` on `purchase_return`
-and `purchase_return_reversal`, and forbids every source on
-`adjustment` and `loss`. Manual movements recorded through
-`POST /api/v1/products/{id}/movements` leave all four columns `NULL`;
-completed sales, purchases, credit notes, and purchase returns populate their
-matching column (`sale_id`, `purchase_id`, `credit_note_id`, or
-`purchase_return_id`).
+foreign key: `sale_id`, `purchase_id`, `credit_note_id`, `purchase_return_id`,
+or `stock_adjustment_id` (the fifth, added by
+`migrations/0016_stock_adjustments.sql`). All five use `ON DELETE RESTRICT` and
+have a partial btree index (`WHERE <column> IS NOT NULL`).
+`stock_movements_single_source` permits at most one non-null source, and
+`stock_movements_source_matches_reason` binds each reason to its document:
+`credit_note_id` for `return`/`credit_note_reversal`, `purchase_return_id` for
+`purchase_return`/`purchase_return_reversal`, `stock_adjustment_id` for
+`adjustment_out`/`adjustment_reversal`/`adjustment_out_reversal`/`loss_reversal`
+(and permitted on legacy `adjustment`/`loss` rows), while forbidding the other
+typed FKs on each reason.
 
-`MovementResponse.source` exposes that link to clients as a tagged union
-(`null` for manual movements): `{ kind: "sale", id }`,
-`{ kind: "purchase", id }`, `{ kind: "credit_note", id, sale_id }`, and
-`{ kind: "purchase_return", id, purchase_id }`. A credit note and a purchase
-return carry their parent document id so a client can open the document's own
-screen without a second lookup.
+Migration `0017_stock_movements_require_source.sql` adds the `NOT VALID` check
+`stock_movements_require_document_source`: every new `sale` insert must carry
+`sale_id`, every new `purchase` must carry `purchase_id`, and every new
+`adjustment`/`loss` must carry `stock_adjustment_id`. Historical sourceless
+rows predating the deployment remain valid and readable, but the sourceless
+`POST /api/v1/products/{id}/movements` endpoint was retired (the route is
+GET-only; `POST` answers `405 Method Not Allowed`).
 
-## Sign: quantity is always positive
+`MovementResponse.source` exposes the link to clients as a tagged union:
+`{ kind: "sale", id }`, `{ kind: "purchase", id }`,
+`{ kind: "credit_note", id, sale_id }`,
+`{ kind: "purchase_return", id, purchase_id }`, and
+`{ kind: "stock_adjustment", id, doc_number }` (or `null` only for legacy
+sourceless rows). A credit note, purchase return, or stock adjustment carries
+its parent identifier (and the adjustment its `doc_number`) so a client can open
+the originating screen without a second lookup.
 
-`quantity` has `CHECK (quantity > 0)`. The reason determines the sign, in one
-place (`MovementReason::sign`):
+## Sign: quantity is always positive, `signed_quantity` carries the sign
+
+`quantity` has `CHECK (quantity > 0)`. The reason determines the sign in
+Postgres through the generated column `signed_quantity`, which is the single
+source of truth for stock sums; `MovementReason::sign` mirrors the same mapping
+for Rust-side helpers:
 
 | Reason | Effect | Purpose |
 |---|---|---|
 | `purchase` | `+` | Purchase from a supplier |
 | `return` | `+` | Customer return (credit note) |
 | `purchase_return_reversal` | `+` | Reversal of a purchase return (restores stock) |
-| `adjustment` | `+` | Inventory correction |
+| `adjustment` | `+` | Count correction adding stock |
+| `loss_reversal` | `+` | Reversal of a loss/damage/expiration adjustment (restores stock) |
+| `adjustment_out_reversal` | `+` | Reversal of a negative count correction (restores stock) |
 | `sale` | `−` | Sale to a customer |
 | `purchase_return` | `−` | Return of purchased goods to a supplier |
 | `credit_note_reversal` | `−` | Reversal of a credit note (removes goods) |
-| `loss` | `−` | Breakage, expiry, theft |
+| `loss` | `−` | Breakage, expiry, theft (stock adjustment) |
+| `adjustment_out` | `−` | Count correction removing stock |
+| `adjustment_reversal` | `−` | Reversal of a positive count correction |
 
-`return` and `purchase_return` cannot be recorded through the manual
-`POST /api/v1/products/{id}/movements` endpoint (`422 Unprocessable Entity`):
-they are written exclusively by credit notes and purchase returns so stock
-history stays linked to its source document.
+Every movement now comes from a document. The manual
+`POST /api/v1/products/{id}/movements` endpoint was retired in favor of
+`stock_adjustments` (`docs/stock-adjustments.md`): `GET
+/api/v1/products/{id}/movements` remains, `POST` answers `405 Method Not
+Allowed`, and new inserts are required by
+`stock_movements_require_document_source` (migration 0017) to carry the
+matching document FK. Historical sourceless rows may still exist and read as
+`source: null`.
 
 Storing negative quantities allows "a sale of -5" that adds stock: a sign error
-waiting to happen. With positive quantity and a derived sign, that bug is only
-representable if someone changes the reason.
+waiting to happen. With positive quantity and a DB-generated `signed_quantity`,
+that bug is only representable if someone changes the reason.
 
 ## You cannot sell what is not available
 
@@ -131,16 +150,17 @@ the available and requested quantities.
 To prevent two simultaneous sales of the last unit, the product row is locked
 with `SELECT ... FOR UPDATE` before reading stock.
 
-The `record_movement_waits_for_product_lock` test isolates that lock. Its
-blocker takes `FOR KEY SHARE` instead of `FOR UPDATE`, and that is the mode the
-`stock_movements` foreign key acquires on the parent row; a lock mode never
-conflicts with itself, so the foreign key check can never wait here, whatever
-the service does. `FOR KEY SHARE` conflicts with exactly one request,
+The `stock_adjustment_waits_for_product_lock` test in `tests/catalog.rs` isolates
+that lock. Its blocker takes `FOR KEY SHARE` instead of `FOR UPDATE`, and that
+is the mode the `stock_movements` foreign key acquires on the parent row; a lock
+mode never conflicts with itself, so the foreign key check can never wait here,
+whatever the service does. `FOR KEY SHARE` conflicts with exactly one request,
 `FOR UPDATE`, so a backend seen waiting for that row is waiting on the service's
 own lock. The test reads the wait from `pg_locks` rather than assuming it from a
 sleep, so it also fails when the movement never asks for the lock: removing
-`FOR UPDATE` was verified to fail it. The business rule and the DB `CHECK` are
-covered on their own by `sale_cannot_make_stock_negative`.
+`FOR UPDATE` was verified to fail it. Stock adjustments apply the same product
+lock and enforce sufficient stock on outgoing lines regardless of
+`allow_out_of_stock_sales`.
 
 An earlier version of this test blocked with `FOR UPDATE`. The foreign key's own
 `FOR KEY SHARE` conflicts with that too, so the test passed with the service's
@@ -164,12 +184,12 @@ showing "out of stock" for a delivery service.
 
 A service cannot receive movements either. The service layer refuses them, and
 the database now refuses them too: one trigger function on `stock_movements`
-(and on the five document-line tables: `sale_items`, `purchase_items`,
-`credit_note_items`, `purchase_return_items` and `purchase_order_items`) raises
-`23514` for any quantity row naming a service, so direct SQL cannot slip a
-movement past the API. Turning a product with stock movements or sale, purchase,
-credit-note or purchase-return line history into a `service` is rejected the
-same way at the database level.
+(and on the six document-line tables: `sale_items`, `purchase_items`,
+`credit_note_items`, `purchase_return_items`, `purchase_order_items`, and
+`stock_adjustment_items`) raises `23514` for any quantity row naming a service,
+so direct SQL cannot slip a movement past the API. Turning a product with stock
+movements or sale, purchase, credit-note, purchase-return or stock-adjustment
+item history into a `service` is rejected the same way at the database level.
 
 ## Stock bounds (`min_stock` / `max_stock`)
 
@@ -246,10 +266,10 @@ any other unit in use is allowed: existing products keep it, and assigning it
 to a product afterwards is `422`.
 
 The unit decides the shape of quantities. A product whose unit does not allow
-fractions takes whole quantities only — in a manual movement, on a sale or
+fractions takes whole quantities only — in a stock adjustment, on a sale or
 purchase line, on a credit-note or purchase-return line — and its `min_stock`
 and `max_stock` must be whole too. The service answers `422` at the moment the quantity is
-entered (`docs/sales.md`, `docs/purchases.md`); the same rules are database
+entered (`docs/sales.md`, `docs/purchases.md`, `docs/stock-adjustments.md`); the same rules are database
 triggers, and a `23514` that slips past the service checks (a concurrent commit
 in between) is answered `409` with a fixed message, never a `500`. Moving a
 product to a non-fractional unit while it already has fractional quantities is
@@ -672,8 +692,7 @@ operational work: `owner` and `manager` can do it.
 | POST | `/api/v1/products/{id}/deactivate` | Soft-deactivate, idempotent |
 | GET | `/api/v1/products/{id}/supplier-costs` | Read-only per-supplier cost history (`previous_cost`, `current_cost`, `change_percent`, `current_cost_updated_at`, `last_purchase_id`, `is_preferred`, supplier name/status) recorded from completed purchases with `unit_cost > 0` |
 | PATCH | `/api/v1/products/{id}/supplier-costs/{supplier_id}` | Explicitly sets the product-supplier `is_preferred` flag (`{"is_preferred": true\|false}`); `true` atomically clears any other preferred row for the product, returns `200` with the updated `ProductSupplierCostResponse`, `404` for a missing relation, `422` for invalid input |
-| GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated; `null` only when `created_by` is `NULL`, never because a referenced user was deleted) instead of a raw `created_by` UUID, and `source` naming the document that originated the movement (`null` for manual `adjustment`/`loss`) |
-| POST | `/api/v1/products/{id}/movements` | Records a movement |
+| GET | `/api/v1/products/{id}/movements` | History, newest first; each `MovementResponse` carries `signed_quantity`, `operator: { id, display_name } \| null` (`ActorRef`, preserved if deactivated; `null` only when `created_by` is `NULL`, never because a referenced user was deleted) instead of a raw `created_by` UUID, and `source` naming the document that originated the movement (`sale`, `purchase`, `credit_note`, `purchase_return`, or `stock_adjustment { id, doc_number }`; `null` only for legacy sourceless rows) |
 | GET | `/api/v1/product-units` | The whole unit collection with product counts (`include_inactive`); no pagination, search or `total` |
 | POST | `/api/v1/product-units` | Create a unit (`code`, `name`, `allows_fractional`); `201` |
 | GET | `/api/v1/product-units/{id}` | Unit details with its product count |
@@ -722,9 +741,9 @@ curl -b jar.txt -X POST localhost:3000/api/v1/products \
   -H 'content-type: application/json' \
   -d '{"kind":"product","name":"Flour 000","sku":"HAR-001","barcode":"7790895000997","cost":"1200.00","markup_percent":"25","min_stock":"10","max_stock":"20"}'
 
-curl -b jar.txt -X POST localhost:3000/api/v1/products/<id>/movements \
+curl -b jar.txt -X POST localhost:3000/api/v1/stock-adjustments \
   -H 'content-type: application/json' \
-  -d '{"reason":"purchase","quantity":"50","unit_cost":"1200"}'
+  -d '{"reason":"count_correction","note":"Opening count","items":[{"product_id":"<id>","direction":"in","quantity":"50"}]}'
 ```
 
 ## Validation rules
@@ -774,11 +793,13 @@ while fallback modes are computed per generation and never write it.
 
 ## What is missing
 
-- **Editing a movement's reason**: unavailable by design. Correct it with an
-  adjustment.
-- **Inventory valuation report**: `unit_cost` exists per movement, so the data is
-  there; the query and the decision on which cost to use (last, weighted average,
-  FIFO) are missing.
+- **Editing a movement's reason**: unavailable by design. Correct it with a
+  `stock_adjustments` document or reverse an existing adjustment.
+- **Inventory valuation report**: `unit_cost` exists per movement and carries
+  frozen cost snapshots (sales and adjustments snapshot `products.cost`, credit
+  notes carry the original sale movement's cost, reversals carry the reversed
+  movement's cost), so the data is there; the query and the decision on which
+  cost to use (last, weighted average, FIFO) are missing.
 - **Low stock alerts**: `low_stock` is calculated and exposed, but there is no
   notification.
 - **Bulk catalog import**.
