@@ -72,15 +72,15 @@
 		{t('movements.empty')}
 	</div>
 {:else}
-	<div class="overflow-hidden rounded-lg border border-border">
-		<Table>
+	<div class="table-wrap w-full max-w-full overflow-x-auto rounded-lg border border-border bg-background">
+		<Table class="min-w-[58rem]">
 			<TableHeader>
 				<TableRow>
 					<TableHead>{t('common.date')}</TableHead>
 					<TableHead>{t('common.product')}</TableHead>
 					<TableHead>{t('movements.sku')}</TableHead>
 					<TableHead>{t('common.reason')}</TableHead>
-					<TableHead class="text-right">{t('movements.quantity')}</TableHead>
+					<TableHead class="pr-7 text-right">{t('movements.quantity')}</TableHead>
 					<TableHead>{t('common.operator')}</TableHead>
 					<TableHead>{t('common.note')}</TableHead>
 				</TableRow>
@@ -103,31 +103,36 @@
 							><Badge variant="outline">{reasonLabel(movement.reason)}</Badge></TableCell
 						>
 						<TableCell
-							class={cn('text-right tabular-nums', isOut(movement) && 'text-destructive')}
+							class={cn(
+								'whitespace-nowrap pr-7 text-right tabular-nums',
+								isOut(movement) && 'text-destructive'
+							)}
 						>
 							{quantityLabel(movement.signed_quantity)}
 						</TableCell>
 						<TableCell class="text-muted-foreground"
 							>{movement.operator?.display_name ?? t('common.none')}</TableCell
 						>
-						<TableCell class="text-muted-foreground">
+						<TableCell class="max-w-xs whitespace-normal text-muted-foreground">
 							{#if stockAdjustment}
 								{@const docNumber = adjustmentDocNumber(stockAdjustment)}
-								<button
-									type="button"
-									class="rounded-sm text-left font-mono text-xs underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-									aria-label={t('stockAdjustments.openDocument', { docNumber })}
-									title={t('stockAdjustments.openDocument', { docNumber })}
-									onclick={(event) => {
-										event.stopPropagation();
-										openSource(stockAdjustment);
-									}}
-								>
-									{docNumber}
-								</button>
-								<span class="mt-0.5 block text-xs text-muted-foreground">
-									{movement.note ?? t('common.none')}
-								</span>
+								<div class="flex min-w-0 flex-col items-start gap-0.5">
+									<button
+										type="button"
+										class="rounded-sm text-left font-mono text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+										aria-label={t('stockAdjustments.openDocument', { docNumber })}
+										title={t('stockAdjustments.openDocument', { docNumber })}
+										onclick={(event) => {
+											event.stopPropagation();
+											openSource(stockAdjustment);
+										}}
+									>
+										{docNumber}
+									</button>
+									<span class="text-xs leading-snug text-muted-foreground">
+										{movement.note ?? t('common.none')}
+									</span>
+								</div>
 							{:else if source}
 								<button
 									type="button"

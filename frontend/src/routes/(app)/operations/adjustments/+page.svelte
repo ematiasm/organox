@@ -8,7 +8,7 @@
 	} from '$lib/api/client';
 	import CreateDialog from './create-dialog.svelte';
 	import DetailDrawer from './detail-drawer.svelte';
-	import { Badge, type BadgeVariant } from '$lib/components/ui/badge';
+	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import * as Select from '$lib/components/ui/select';
@@ -58,8 +58,16 @@
 		return key ? t(key) : value;
 	}
 
-	function statusVariant(value: StockAdjustmentStatus): BadgeVariant {
-		return value === 'reversed' ? 'destructive' : 'outline';
+	function reasonBadgeClass(value: StockAdjustmentReason): string {
+		return value === 'count_correction'
+			? 'border-primary/35 bg-primary/10 text-primary dark:border-primary/30 dark:bg-primary/15'
+			: 'border-destructive/35 bg-destructive/10 text-destructive dark:border-destructive/30 dark:bg-destructive/15';
+	}
+
+	function statusBadgeClass(value: StockAdjustmentStatus): string {
+		return value === 'reversed'
+			? 'border-warn/50 bg-warn/15 text-foreground dark:border-warn/40 dark:bg-warn/15 dark:text-warn'
+			: 'border-primary/40 bg-primary/10 text-primary dark:border-primary/35 dark:bg-primary/15';
 	}
 
 	function adjustmentsUrl(params: {
@@ -147,11 +155,11 @@
 </div>
 
 <form
-	class="mb-4 flex flex-wrap items-end gap-2.5"
+	class="mb-4 flex min-w-0 flex-wrap items-end gap-2.5"
 	onsubmit={onSearchSubmit}
 	aria-label={t('stockAdjustments.filters.searchLabel')}
 >
-	<div class="min-w-[220px] flex-1 sm:max-w-xs">
+	<div class="w-full min-w-0 flex-1 sm:max-w-xs">
 		<Input
 			id="adjustments-search"
 			type="search"
@@ -170,7 +178,7 @@
 	>
 		<Select.Trigger
 			id="adjustments-reason-filter"
-			class="w-48"
+			class="w-full min-w-0 sm:w-48"
 			aria-label={t('stockAdjustments.filters.reason')}
 		>
 			{data.reason ? reasonLabel(data.reason) : t('stockAdjustments.filters.allReasons')}
@@ -191,7 +199,7 @@
 	>
 		<Select.Trigger
 			id="adjustments-status-filter"
-			class="w-44"
+			class="w-full min-w-0 sm:w-44"
 			aria-label={t('stockAdjustments.filters.status')}
 		>
 			{data.status ? statusLabel(data.status) : t('stockAdjustments.filters.allStatuses')}
@@ -205,7 +213,7 @@
 	</Select.Root>
 
 	{#if hasActiveFilters}
-		<Button type="button" variant="ghost" size="sm" onclick={clearFilters}>
+		<Button type="button" variant="ghost" size="sm" class="w-full sm:w-auto" onclick={clearFilters}>
 			{t('stockAdjustments.filters.clear')}
 		</Button>
 	{/if}
@@ -227,15 +235,15 @@
 		</div>
 	{/if}
 {:else}
-	<div class="overflow-hidden rounded-lg border border-border">
-		<Table>
+	<div class="table-wrap w-full max-w-full overflow-x-auto rounded-lg border border-border bg-background">
+		<Table class="min-w-[62rem]">
 			<TableHeader>
 				<TableRow>
 					<TableHead>{t('stockAdjustments.table.document')}</TableHead>
 					<TableHead>{t('stockAdjustments.table.reason')}</TableHead>
 					<TableHead>{t('stockAdjustments.table.note')}</TableHead>
-					<TableHead class="text-right">{t('stockAdjustments.table.items')}</TableHead>
-					<TableHead class="text-right">{t('stockAdjustments.table.totalCost')}</TableHead>
+					<TableHead class="pr-7 text-right">{t('stockAdjustments.table.items')}</TableHead>
+					<TableHead class="pr-7 text-right">{t('stockAdjustments.table.totalCost')}</TableHead>
 					<TableHead>{t('stockAdjustments.table.operator')}</TableHead>
 					<TableHead>{t('stockAdjustments.table.date')}</TableHead>
 					<TableHead>{t('stockAdjustments.table.status')}</TableHead>
@@ -247,14 +255,14 @@
 					{@const status: StockAdjustmentStatus = item.is_reversed ? 'reversed' : 'active'}
 					{@const isSelected = data.id === item.id}
 					<TableRow
-						class={cn('cursor-pointer', isSelected && 'bg-muted/55')}
+						class={cn('group cursor-pointer', isSelected && 'bg-muted/60')}
 						data-active={isSelected}
 						onclick={() => openDetail(item.id)}
 					>
 						<TableCell class="font-mono text-xs font-medium whitespace-nowrap tabular-nums">
 							<button
 								type="button"
-								class="text-left underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+								class="rounded-sm text-left font-mono font-medium text-primary underline-offset-2 hover:underline group-hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
 								aria-label={t('stockAdjustments.table.openDetail', { docNumber })}
 								onclick={(event) => {
 									event.stopPropagation();
@@ -265,25 +273,33 @@
 							</button>
 						</TableCell>
 						<TableCell>
-							<Badge variant="outline">{reasonLabel(item.reason)}</Badge>
+							<Badge variant="outline" class={reasonBadgeClass(item.reason)}>
+								{reasonLabel(item.reason)}
+							</Badge>
 						</TableCell>
 						<TableCell class="max-w-xs whitespace-normal">
 							<span class="line-clamp-2" title={item.note}>{item.note}</span>
 						</TableCell>
-						<TableCell class="text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+						<TableCell
+							class="pr-7 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+						>
 							{tp('common.itemCount', item.item_count)}
 						</TableCell>
-						<TableCell class="text-right text-sm font-medium whitespace-nowrap tabular-nums">
+						<TableCell
+							class="pr-7 text-right text-sm font-medium whitespace-nowrap tabular-nums"
+						>
 							{formatMoney(item.total_cost)}
 						</TableCell>
-						<TableCell class="text-muted-foreground">
+						<TableCell class="whitespace-nowrap text-muted-foreground">
 							{item.operator?.display_name ?? t('common.none')}
 						</TableCell>
 						<TableCell class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
 							{formatDateTime(item.created_at)}
 						</TableCell>
 						<TableCell>
-							<Badge variant={statusVariant(status)}>{statusLabel(status)}</Badge>
+							<Badge variant="outline" class={statusBadgeClass(status)}>
+								{statusLabel(status)}
+							</Badge>
 						</TableCell>
 					</TableRow>
 				{/each}
