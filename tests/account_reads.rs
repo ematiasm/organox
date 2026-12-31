@@ -2736,3 +2736,291 @@ async fn account_statement_price_credit_rows_and_outstanding_include_decreases(p
     assert_eq!(row["outstanding_total"], "160.00");
     assert_eq!(row["aging"]["days_0_30"], "160.00");
 }
+
+// =========================================================================
+// 4. GET /customers/{id}/unpaid-sales — unpaid sales with product detail
+// =========================================================================
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unpaid_sales_summary_lists_open_sales_with_product_items(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let (_wallet_id, method_id) = seed_method(&pool).await;
+    let app = app(pool);
+    let cookie = login(&app, "owner", &pw).await;
+
+    // Unauthenticated and unknown-customer contracts.
+    let missing = Uuid::now_v7();
+    let missing_uri = format!("/api/v1/customers/{missing}/unpaid-sales");
+    let (status, _) = send(&app, "GET", &missing_uri, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "unauthenticated");
+    let (status, _) = send(&app, "GET", &missing_uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown customer");
+
+    // A customer with no unpaid sales gets an empty summary.
+    let empty_customer =
+        create_customer(&app, &cookie, "No Debt Co", Some("30-10000000-1"), None).await;
+    let (status, empty) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{empty_customer}/unpaid-sales"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "empty unpaid sales: {empty}");
+    assert_eq!(empty["customer_id"], empty_customer.to_string());
+    assert_eq!(empty["customer_name"], "No Debt Co");
+    assert_eq!(empty["customer_tax_id"], "30-10000000-1");
+    assert_eq!(empty["outstanding_total"], "0.00");
+    assert_eq!(empty["sales"], json!([]));
+
+    // A customer with a settled sale, a partially paid sale, and an unpaid sale.
+    let customer_id = create_customer(&app, &cookie, "Debt Co", Some("30-20000000-2"), None).await;
+    let product_a = create_product_with_stock(&app, &cookie, "SKU-A", "100.00", "50.00").await;
+    let product_b = create_product_with_stock(&app, &cookie, "SKU-B", "50.00", "50.00").await;
+
+    let (settled_sale, _) =
+        complete_on_account_sale(&app, &cookie, customer_id, product_b, "1", "50.00", None).await;
+    let (partial_sale, _) =
+        complete_on_account_sale(&app, &cookie, customer_id, product_a, "2", "200.00", None).await;
+    let (unpaid_sale, _) =
+        complete_on_account_sale(&app, &cookie, customer_id, product_b, "3", "150.00", None).await;
+
+    for (sale_id, amount, label) in [
+        (settled_sale, "50.00", "settle sale"),
+        (partial_sale, "75.00", "partially pay sale"),
+    ] {
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/v1/customers/{customer_id}/receipts"),
+            Some(&cookie),
+            Some(json!({
+                "payment_method_id": method_id,
+                "amount": amount,
+                "allocations": [{ "sale_id": sale_id, "amount": amount }],
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{label}: {body}");
+    }
+
+    let (status, summary) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{customer_id}/unpaid-sales"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "unpaid sales: {summary}");
+    assert_eq!(summary["customer_id"], customer_id.to_string());
+    assert_eq!(summary["customer_name"], "Debt Co");
+    assert_eq!(summary["customer_tax_id"], "30-20000000-2");
+    assert_eq!(summary["outstanding_total"], "275.00");
+
+    let sales = summary["sales"].as_array().expect("sales array");
+    assert_eq!(sales.len(), 2, "settled sale must be omitted: {summary}");
+    assert!(
+        sales
+            .iter()
+            .all(|sale| sale["sale_id"] != settled_sale.to_string()),
+        "settled sale must not appear: {summary}"
+    );
+
+    // Oldest first: the partially paid sale was completed before the unpaid one.
+    let first = &sales[0];
+    assert_eq!(first["sale_id"], partial_sale.to_string());
+    assert_eq!(first["charged"], "200.00");
+    assert_eq!(first["cancelled"], "0.00");
+    assert_eq!(first["allocated"], "75.00");
+    assert_eq!(first["outstanding"], "125.00");
+    let first_items = first["items"].as_array().expect("items array");
+    assert_eq!(first_items.len(), 1);
+    assert_eq!(first_items[0]["product_id"], product_a.to_string());
+    assert_eq!(first_items[0]["product_name"], "Item SKU-A");
+    assert_eq!(first_items[0]["product_sku"], "SKU-A");
+    assert_eq!(first_items[0]["unit_code"], "unit");
+    assert_eq!(first_items[0]["quantity"], "2");
+    assert_eq!(first_items[0]["unit_price"], "100.00");
+    assert_eq!(first_items[0]["subtotal"], "200.00");
+
+    let second = &sales[1];
+    assert_eq!(second["sale_id"], unpaid_sale.to_string());
+    assert_eq!(second["charged"], "150.00");
+    assert_eq!(second["cancelled"], "0.00");
+    assert_eq!(second["allocated"], "0.00");
+    assert_eq!(second["outstanding"], "150.00");
+    let second_items = second["items"].as_array().expect("items array");
+    assert_eq!(second_items.len(), 1);
+    assert_eq!(second_items[0]["product_id"], product_b.to_string());
+    assert_eq!(second_items[0]["product_name"], "Item SKU-B");
+    assert_eq!(second_items[0]["product_sku"], "SKU-B");
+    assert_eq!(second_items[0]["unit_code"], "unit");
+    assert_eq!(second_items[0]["quantity"], "3");
+    assert_eq!(second_items[0]["unit_price"], "50.00");
+    assert_eq!(second_items[0]["subtotal"], "150.00");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unpaid_sales_summary_includes_active_debit_notes_and_excludes_reversed(pool: PgPool) {
+    let (_owner_id, pw) = seed_owner(&pool).await;
+    let app = app(pool.clone());
+    let cookie = login(&app, "owner", &pw).await;
+
+    let product_id = create_product_with_stock(&app, &cookie, "SKU-DN", "100.00", "50.00").await;
+    let active_customer = create_customer(&app, &cookie, "Active DN Co", None, None).await;
+    let (active_sale, _) = complete_on_account_sale(
+        &app,
+        &cookie,
+        active_customer,
+        product_id,
+        "2",
+        "200.00",
+        None,
+    )
+    .await;
+    let reversed_customer = create_customer(&app, &cookie, "Reversed DN Co", None, None).await;
+    let (reversed_sale, _) = complete_on_account_sale(
+        &app,
+        &cookie,
+        reversed_customer,
+        product_id,
+        "2",
+        "200.00",
+        None,
+    )
+    .await;
+
+    sqlx::query("UPDATE products SET price = 120.00 WHERE id = $1")
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .expect("price increase");
+
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        "/api/v1/settings",
+        Some(&cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "immediately",
+            "unpaid_sale_price_update_direction": "up_only",
+            "unpaid_sale_price_update_allow_waive": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enable price updates");
+
+    let (status, active_emitted) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{active_customer}/debit-notes"),
+        Some(&cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "emit active DN: {active_emitted}"
+    );
+    let active_dn = &active_emitted["debit_notes"][0];
+    let active_dn_id = active_dn["id"].as_str().expect("active DN id");
+    let active_dn_doc_number = active_dn["doc_number"]
+        .as_i64()
+        .expect("active DN doc number");
+
+    let (status, reversed_emitted) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{reversed_customer}/debit-notes"),
+        Some(&cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "emit reversed DN");
+    let reversed_dn_id = reversed_emitted["debit_notes"][0]["id"]
+        .as_str()
+        .expect("reversed DN id");
+    assert!(reversed_emitted["debit_notes"][0]["doc_number"].is_i64());
+
+    let (status, active_summary) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{active_customer}/unpaid-sales"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "active unpaid sales");
+    assert_eq!(active_summary["outstanding_total"], "240.00");
+    let sale = active_summary["sales"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sale| sale["sale_id"] == active_sale.to_string())
+        .expect("active sale");
+    assert_eq!(sale["charged"], "240.00");
+    assert_eq!(sale["outstanding"], "240.00");
+    let applied_notes = sale["debit_notes"]
+        .as_array()
+        .expect("active debit_notes array");
+    assert_eq!(
+        applied_notes.len(),
+        1,
+        "expected one active adjustment note"
+    );
+    let note = &applied_notes[0];
+    assert_eq!(note["id"], active_dn_id);
+    assert_eq!(note["doc_number"], active_dn_doc_number);
+    assert!(
+        note["created_at"].is_string(),
+        "created_at must be a string"
+    );
+    assert_eq!(note["unpaid_ratio"], "1.000000");
+    assert_eq!(note["total"], "40.00");
+    let items = note["items"].as_array().expect("debit note items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["product_name"], "Item SKU-DN");
+    assert_eq!(items[0]["sku"], "SKU-DN");
+    assert_eq!(items[0]["unit_code"], "unit");
+    assert_eq!(items[0]["net_quantity"], "2");
+    assert_eq!(items[0]["previous_unit_price"], "100.00");
+    assert_eq!(items[0]["new_unit_price"], "120.00");
+    assert_eq!(items[0]["delta_amount"], "40.00");
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/v1/customers/{reversed_customer}/debit-notes/{reversed_dn_id}/reverse"),
+        Some(&cookie),
+        Some(json!({ "reason": "Corrected price" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse DN");
+
+    let (status, reversed_summary) = send(
+        &app,
+        "GET",
+        &format!("/api/v1/customers/{reversed_customer}/unpaid-sales"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reversed unpaid sales");
+    assert_eq!(reversed_summary["outstanding_total"], "200.00");
+    let reversed_sale_row = reversed_summary["sales"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sale| sale["sale_id"] == reversed_sale.to_string())
+        .expect("reversed sale");
+    assert_eq!(reversed_sale_row["charged"], "200.00");
+    assert_eq!(
+        reversed_sale_row["debit_notes"],
+        json!([]),
+        "reversed adjustment note must be excluded"
+    );
+}

@@ -2243,3 +2243,377 @@ async fn partial_receipt_pdf_shows_emitted_debit_note_price_breakdown(pool: PgPo
         }
     }
 }
+
+#[sqlx::test]
+async fn unpaid_sales_pdf_a4_ticket80_headers_details_and_localization(pool: PgPool) {
+    let (owner_id, password) =
+        seed_user_with_password(&pool, "unpaid_sales_pdf_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "unpaid_sales_pdf_owner", &password).await;
+
+    // Unauthenticated requests are rejected before customer lookup.
+    let (status, headers, _) = send_raw(
+        &pool,
+        "GET",
+        &format!("/api/v1/customers/{}/unpaid-sales/pdf", Uuid::now_v7()),
+        None,
+        None,
+    )
+    .await;
+    assert_problem(
+        status,
+        &headers,
+        StatusCode::UNAUTHORIZED,
+        "unpaid sales pdf",
+    );
+
+    // Unknown customer returns 404.
+    let (status, headers, _) = send_raw(
+        &pool,
+        "GET",
+        &format!("/api/v1/customers/{}/unpaid-sales/pdf", Uuid::now_v7()),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_problem(
+        status,
+        &headers,
+        StatusCode::NOT_FOUND,
+        "unknown customer unpaid sales pdf",
+    );
+
+    let customer_id =
+        seed_customer(&pool, CUSTOMER_NAME, CUSTOMER_TAX_ID, Some(dec!(50000.00))).await;
+    let product_id = seed_product(&pool, owner_id, "unpaid_pdf").await;
+    let product_name = format!("{PRODUCT_NAME} unpaid_pdf");
+    let (sale_id, _) = sales::open_draft(&pool, owner_id).await.expect("open sale");
+    sales::set_customer(&pool, sale_id, Some(customer_id))
+        .await
+        .expect("set customer");
+    sales::add_item(&pool, sale_id, product_id, dec!(2))
+        .await
+        .expect("add item");
+    sales::complete_with_on_account(&pool, sale_id, owner_id, &[], dec!(200.00))
+        .await
+        .expect("complete sale on account");
+    let sale_doc_number: i64 = sqlx::query_scalar("SELECT doc_number FROM sales WHERE id = $1")
+        .bind(sale_id)
+        .fetch_one(&pool)
+        .await
+        .expect("sale doc number");
+
+    let uri = format!("/api/v1/customers/{customer_id}/unpaid-sales/pdf");
+
+    // Invalid format query returns 400.
+    let (status, headers, _) = send_raw(
+        &pool,
+        "GET",
+        &format!("{uri}?format=letter"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_problem(
+        status,
+        &headers,
+        StatusCode::BAD_REQUEST,
+        "invalid unpaid sales pdf format",
+    );
+
+    // Default is inline A4 in English.
+    let (status, headers, a4_bytes) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_pdf_contract(&headers, "inline", "unpaid-sales-PanaderiaCentral.pdf");
+    assert!(a4_bytes.starts_with(b"%PDF-"));
+    if let Some(text) = extract_pdf_text_if_available(&a4_bytes) {
+        for expected in [
+            "Unpaid sales summary",
+            CUSTOMER_NAME,
+            &format!("S-{sale_doc_number}"),
+            product_name.as_str(),
+        ] {
+            assert!(
+                text.contains(expected),
+                "A4 unpaid sales PDF must contain {expected:?}; got:\n{text}"
+            );
+        }
+    }
+
+    // Ticket 80mm with attachment disposition.
+    let (status, headers, ticket_bytes) = send_raw(
+        &pool,
+        "GET",
+        &format!("{uri}?format=ticket80&disposition=attachment"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_pdf_contract(&headers, "attachment", "unpaid-sales-PanaderiaCentral.pdf");
+    assert!(ticket_bytes.starts_with(b"%PDF-"));
+    assert_ne!(
+        ticket_bytes, a4_bytes,
+        "ticket80 unpaid sales layout must differ from A4"
+    );
+    if let Some(text) = extract_pdf_text_if_available(&ticket_bytes) {
+        for expected in [
+            CUSTOMER_NAME,
+            &format!("S-{sale_doc_number}"),
+            product_name.as_str(),
+        ] {
+            assert!(
+                text.contains(expected),
+                "ticket80 unpaid sales PDF must contain {expected:?}; got:\n{text}"
+            );
+        }
+    }
+
+    // Spanish locale localizes the title and filename.
+    let (status, headers, es_bytes) =
+        send_raw(&pool, "GET", &format!("{uri}?lang=es"), Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_pdf_contract(&headers, "inline", "ventas-impagas-PanaderiaCentral.pdf");
+    assert!(es_bytes.starts_with(b"%PDF-"));
+    if let Some(text) = extract_pdf_text_if_available(&es_bytes) {
+        assert!(
+            text.contains("Resumen de ventas impagas"),
+            "es unpaid sales PDF must localize title; got:\n{text}"
+        );
+        assert!(
+            text.contains(CUSTOMER_NAME),
+            "es unpaid sales PDF must show customer name; got:\n{text}"
+        );
+        assert!(
+            text.contains(&format!("V-{sale_doc_number}")),
+            "es unpaid sales PDF must show localized sale document; got:\n{text}"
+        );
+        assert!(
+            text.contains(product_name.as_str()),
+            "es unpaid sales PDF must show product name; got:\n{text}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn unpaid_sales_pdf_includes_active_debit_notes_and_excludes_reversed(pool: PgPool) {
+    let (owner_id, password) =
+        seed_user_with_password(&pool, "unpaid_sales_dn_pdf_owner", Role::Owner).await;
+    let cookie = login_cookie(&pool, "unpaid_sales_dn_pdf_owner", &password).await;
+
+    let customer_id =
+        seed_customer(&pool, CUSTOMER_NAME, CUSTOMER_TAX_ID, Some(dec!(50000.00))).await;
+    let product_id = seed_product(&pool, owner_id, "unpaid_dn_pdf").await;
+    let product_name = format!("{PRODUCT_NAME} unpaid_dn_pdf");
+    let (sale_id, _) = sales::open_draft(&pool, owner_id).await.expect("open sale");
+    sales::set_customer(&pool, sale_id, Some(customer_id))
+        .await
+        .expect("set customer");
+    sales::add_item(&pool, sale_id, product_id, dec!(2))
+        .await
+        .expect("add item");
+    sales::complete_with_on_account(&pool, sale_id, owner_id, &[], dec!(200.00))
+        .await
+        .expect("complete sale on account");
+    let sale_doc_number: i64 = sqlx::query_scalar("SELECT doc_number FROM sales WHERE id = $1")
+        .bind(sale_id)
+        .fetch_one(&pool)
+        .await
+        .expect("sale doc number");
+
+    sqlx::query("UPDATE products SET price = $2 WHERE id = $1")
+        .bind(product_id)
+        .bind(dec!(120.00))
+        .execute(&pool)
+        .await
+        .expect("update product price");
+
+    let (status, _, _) = send_raw(
+        &pool,
+        "PATCH",
+        "/api/v1/settings",
+        Some(&cookie),
+        Some(json!({
+            "unpaid_sale_price_update_enabled": true,
+            "unpaid_sale_price_update_timing": "immediately",
+            "unpaid_sale_price_update_direction": "up_only",
+            "unpaid_sale_price_update_allow_waive": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "configure price updates");
+
+    let (status, _, emitted_bytes) = send_raw(
+        &pool,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/debit-notes"),
+        Some(&cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "emit debit note");
+    let emitted = parse_json(&emitted_bytes);
+    let dn_id = emitted["debit_notes"][0]["id"]
+        .as_str()
+        .expect("debit note id");
+    let dn_doc_number = emitted["debit_notes"][0]["doc_number"]
+        .as_i64()
+        .expect("debit note doc number");
+
+    let summary_uri = format!("/api/v1/customers/{customer_id}/unpaid-sales");
+    let (status, _, summary_bytes) =
+        send_raw(&pool, "GET", &summary_uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "unpaid sales summary");
+    let summary = parse_json(&summary_bytes);
+    let sale = summary["sales"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sale| sale["sale_id"] == sale_id.to_string())
+        .expect("sale in unpaid summary");
+    assert_eq!(sale["debit_notes"][0]["id"], dn_id);
+    assert_eq!(sale["debit_notes"][0]["doc_number"], dn_doc_number);
+    assert_eq!(sale["debit_notes"][0]["total"], "40.00");
+    assert_eq!(sale["debit_notes"][0]["unpaid_ratio"], "1.000000");
+
+    let uri = format!("/api/v1/customers/{customer_id}/unpaid-sales/pdf");
+    let cases = [
+        (
+            "A4 en",
+            "",
+            "inline",
+            "unpaid-sales-PanaderiaCentral.pdf",
+            "Unpaid sales summary",
+            "S-",
+            "DN-",
+            "Price updates breakdown",
+            "Unpaid share: 100% — Total: 40.00",
+            "100.00 → 120.00",
+            "Delta: 40.00",
+        ),
+        (
+            "ticket80 en",
+            "?format=ticket80",
+            "inline",
+            "unpaid-sales-PanaderiaCentral.pdf",
+            "Unpaid sales summary",
+            "S-",
+            "DN-",
+            "Price updates breakdown",
+            "Unpaid share: 100% — Total: 40.00",
+            "100.00 → 120.00",
+            "Delta: 40.00",
+        ),
+        (
+            "A4 es",
+            "?lang=es",
+            "inline",
+            "ventas-impagas-PanaderiaCentral.pdf",
+            "Resumen de ventas impagas",
+            "V-",
+            "ND-",
+            "Detalle de actualizaciones de precio",
+            "Parte impaga: 100% — Total: 40,00",
+            "100,00 → 120,00",
+            "Diferencia: 40,00",
+        ),
+        (
+            "ticket80 es",
+            "?lang=es&format=ticket80&disposition=attachment",
+            "attachment",
+            "ventas-impagas-PanaderiaCentral.pdf",
+            "Resumen de ventas impagas",
+            "V-",
+            "ND-",
+            "Detalle de actualizaciones de precio",
+            "Parte impaga: 100% — Total: 40,00",
+            "100,00 → 120,00",
+            "Diferencia: 40,00",
+        ),
+    ];
+
+    for (
+        label,
+        query,
+        disposition,
+        filename,
+        title,
+        sale_prefix,
+        dn_prefix,
+        breakdown_title,
+        unpaid_line,
+        price_line,
+        delta_line,
+    ) in cases
+    {
+        let (status, headers, bytes) =
+            send_raw(&pool, "GET", &format!("{uri}{query}"), Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK, "{label} unpaid sales PDF");
+        assert_pdf_contract(&headers, disposition, filename);
+        assert!(bytes.starts_with(b"%PDF-"), "{label} must return a PDF");
+        if let Some(text) = extract_pdf_text_if_available(&bytes) {
+            let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let expected = [
+                title.to_string(),
+                format!("{sale_prefix}{sale_doc_number}"),
+                breakdown_title.to_string(),
+                format!("{dn_prefix}{dn_doc_number}"),
+                unpaid_line.to_string(),
+                product_name.clone(),
+                "2 unit".to_string(),
+                price_line.to_string(),
+                delta_line.to_string(),
+            ];
+            for expected in &expected {
+                assert!(
+                    normalized.contains(expected.as_str()),
+                    "{label} unpaid sales PDF must contain {expected:?}; got:\n{text}"
+                );
+            }
+        }
+    }
+
+    let (status, _, _) = send_raw(
+        &pool,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/debit-notes/{dn_id}/reverse"),
+        Some(&cookie),
+        Some(json!({ "reason": "Corrected price" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reverse debit note");
+
+    let (status, _, summary_bytes) =
+        send_raw(&pool, "GET", &summary_uri, Some(&cookie), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unpaid sales summary after reversal"
+    );
+    let summary = parse_json(&summary_bytes);
+    let sale = summary["sales"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sale| sale["sale_id"] == sale_id.to_string())
+        .expect("sale after reversal");
+    assert_eq!(
+        sale["debit_notes"],
+        json!([]),
+        "reversed debit note must be excluded from the summary"
+    );
+
+    let (status, _, bytes) = send_raw(&pool, "GET", &uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "unpaid sales PDF after reversal");
+    assert!(bytes.starts_with(b"%PDF-"));
+    if let Some(text) = extract_pdf_text_if_available(&bytes) {
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            !normalized.contains(&format!("DN-{dn_doc_number}")),
+            "reversed debit note must not appear in the PDF; got:\n{text}"
+        );
+        assert!(
+            !normalized.contains("Price updates breakdown"),
+            "reversed debit note section heading must not appear; got:\n{text}"
+        );
+    }
+}

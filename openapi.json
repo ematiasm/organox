@@ -2451,6 +2451,145 @@
         }
       }
     },
+    "/api/v1/customers/{id}/unpaid-sales": {
+      "get": {
+        "tags": [
+          "customer_accounts"
+        ],
+        "summary": "Customer's unpaid sales with each sale's frozen product line items and active debit notes.",
+        "operationId": "customer_accounts_get_unpaid_sales",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer unpaid sales with product line items and active debit notes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerUnpaidSalesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/customers/{id}/unpaid-sales/pdf": {
+      "get": {
+        "tags": [
+          "customer_accounts"
+        ],
+        "summary": "Render a customer's unpaid sales summary with product detail as A4 or 80mm PDF.",
+        "operationId": "customer_accounts_get_unpaid_sales_pdf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Paper format: `a4` (default) or `ticket80`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfFormat"
+            }
+          },
+          {
+            "name": "disposition",
+            "in": "query",
+            "description": "Response disposition: `inline` (default) or `attachment`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PdfDisposition"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Document language override: `en` or `es` (defaults to store settings).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AppLocale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer unpaid sales summary PDF",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown customer",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/expense-categories": {
       "get": {
         "tags": [
@@ -13709,6 +13848,43 @@
           }
         }
       },
+      "CustomerUnpaidSalesResponse": {
+        "type": "object",
+        "description": "Summary of every unpaid sale for one customer, including product line items.",
+        "required": [
+          "customer_id",
+          "customer_name",
+          "outstanding_total",
+          "sales"
+        ],
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "customer_tax_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outstanding_total": {
+            "type": "string",
+            "description": "Sum of what every unpaid sale still owes.",
+            "example": "325.00"
+          },
+          "sales": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnpaidSaleDetailResponse"
+            },
+            "description": "Unpaid sales ordered oldest first."
+          }
+        }
+      },
       "DebitNoteItemResponse": {
         "type": "object",
         "required": [
@@ -20890,6 +21066,161 @@
           "total_debit": {
             "type": "string",
             "example": "1500.00"
+          }
+        }
+      },
+      "UnpaidSaleDebitNoteResponse": {
+        "type": "object",
+        "description": "One active price-update debit note applied to an unpaid sale.",
+        "required": [
+          "id",
+          "doc_number",
+          "created_at",
+          "unpaid_ratio",
+          "total",
+          "items"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "doc_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptPriceAdjustmentItemResponse"
+            }
+          },
+          "total": {
+            "type": "string",
+            "example": "40.00"
+          },
+          "unpaid_ratio": {
+            "type": "string",
+            "example": "1.000000"
+          }
+        }
+      },
+      "UnpaidSaleDetailResponse": {
+        "type": "object",
+        "description": "One unpaid sale with its amounts, frozen product line items, and active\ndebit notes.",
+        "required": [
+          "sale_id",
+          "completed_at",
+          "charged",
+          "cancelled",
+          "allocated",
+          "outstanding",
+          "items",
+          "debit_notes"
+        ],
+        "properties": {
+          "allocated": {
+            "type": "string",
+            "example": "50.00"
+          },
+          "cancelled": {
+            "type": "string",
+            "example": "25.00"
+          },
+          "charged": {
+            "type": "string",
+            "example": "250.00"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "debit_notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnpaidSaleDebitNoteResponse"
+            }
+          },
+          "doc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequential human-readable document number of the sale."
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Optional payment due date (`YYYY-MM-DD`)."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnpaidSaleItemResponse"
+            }
+          },
+          "outstanding": {
+            "type": "string",
+            "example": "175.00"
+          },
+          "sale_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "UnpaidSaleItemResponse": {
+        "type": "object",
+        "description": "One frozen product line item belonging to an unpaid sale.",
+        "required": [
+          "id",
+          "product_id",
+          "product_name",
+          "unit_code",
+          "quantity",
+          "unit_price",
+          "subtotal"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "product_sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "type": "string",
+            "example": "2.5"
+          },
+          "subtotal": {
+            "type": "string",
+            "example": "250.00"
+          },
+          "unit_code": {
+            "type": "string"
+          },
+          "unit_price": {
+            "type": "string",
+            "example": "100.00"
           }
         }
       },

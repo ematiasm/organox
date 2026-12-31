@@ -7,6 +7,7 @@ import {
 	commercialPdfPath,
 	customerDebitNotePdfPath,
 	customerReceiptPdfPath,
+	customerUnpaidSalesPdfPath,
 	downloadPdf,
 	expensePdfPath,
 	fetchPdfBlob,
@@ -145,6 +146,25 @@ describe('Phase 3 Treasury and Expenses PDF paths', () => {
 		assert.equal(
 			buildPdfUrl(customerDebitNotePdfPath('cust-1', 'dn-1'), { format: 'a4', lang: 'en' }),
 			'/api/v1/customers/cust-1/debit-notes/dn-1/pdf?format=a4&lang=en'
+		);
+	});
+
+	it('builds encoded customer unpaid sales summary paths with format and language options', () => {
+		assert.equal(
+			customerUnpaidSalesPdfPath('cust-1'),
+			'/api/v1/customers/cust-1/unpaid-sales/pdf'
+		);
+		assert.equal(
+			customerUnpaidSalesPdfPath('a/b?c'),
+			'/api/v1/customers/a%2Fb%3Fc/unpaid-sales/pdf'
+		);
+		assert.equal(
+			buildPdfUrl(customerUnpaidSalesPdfPath('cust-1'), {
+				format: 'ticket80',
+				disposition: 'attachment',
+				lang: 'es'
+			}),
+			'/api/v1/customers/cust-1/unpaid-sales/pdf?format=ticket80&disposition=attachment&lang=es'
 		);
 	});
 

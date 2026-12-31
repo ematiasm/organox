@@ -165,6 +165,11 @@ export function customerDebitNotePdfPath(customerId: string, debitNoteId: string
 	return `/api/v1/customers/${encodeURIComponent(customerId)}/debit-notes/${encodeURIComponent(debitNoteId)}/pdf`;
 }
 
+/** Build the A4/ticket80 PDF API path for a customer's unpaid sales summary. */
+export function customerUnpaidSalesPdfPath(customerId: string): string {
+	return `/api/v1/customers/${encodeURIComponent(customerId)}/unpaid-sales/pdf`;
+}
+
 /** Build the A4 PDF API path for a supplier payment. */
 export function supplierPaymentPdfPath(supplierId: string, paymentId: string): string {
 	return `/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments/${encodeURIComponent(paymentId)}/pdf`;

@@ -12,7 +12,7 @@ use crate::customer_accounts::model::{
     AccountPosition, AgingBuckets, CustomerAccountEntry, CustomerAccountEntryKind,
     ReceiptAllocationDetail, ReceiptDetail, ReceiptLogAllocation, ReceiptLogItem,
     ReceiptPriceAdjustment, ReceiptPriceAdjustmentItem, ReceivableCustomer, ReceivablesTotals,
-    SaleOutstanding, StatementOrder,
+    SaleOutstanding, StatementOrder, UnpaidSaleDebitNote, UnpaidSaleItem,
 };
 use crate::ledger::{self, JournalEntryType, JournalLineKind};
 
@@ -204,6 +204,198 @@ pub async fn customer_exists_in(
     .await?;
 
     Ok(found.is_some())
+}
+
+#[derive(sqlx::FromRow)]
+struct CustomerIdentityRow {
+    name: String,
+    tax_id: Option<String>,
+}
+
+/// Load a customer's public identity (`name`, `tax_id`) inside a transaction,
+/// or `None` if the customer does not exist.
+pub async fn customer_identity_in(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+) -> Result<Option<(String, Option<String>)>, RepoError> {
+    let row: Option<CustomerIdentityRow> =
+        sqlx::query_as(r#"SELECT name, tax_id FROM customers WHERE id = $1"#)
+            .bind(customer_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+
+    Ok(row.map(|r| (r.name, r.tax_id)))
+}
+
+#[derive(sqlx::FromRow)]
+struct UnpaidSaleItemRow {
+    id: Uuid,
+    sale_id: Uuid,
+    product_id: Uuid,
+    product_name: String,
+    product_sku: Option<String>,
+    unit_code: String,
+    quantity: Decimal,
+    unit_price: Decimal,
+}
+
+/// Load frozen product line items for a set of completed sales, preserving
+/// their original line order (`created_at ASC, id ASC`).
+pub async fn sale_items_for_sales_in(
+    conn: &mut PgConnection,
+    sale_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<UnpaidSaleItem>>, RepoError> {
+    if sale_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows: Vec<UnpaidSaleItemRow> = sqlx::query_as(
+        r#"
+        SELECT si.id,
+               si.sale_id,
+               si.product_id,
+               si.product_name,
+               si.sku AS product_sku,
+               si.unit_code,
+               si.quantity,
+               si.unit_price
+        FROM sale_items si
+        WHERE si.sale_id = ANY($1)
+        ORDER BY si.created_at ASC, si.id ASC
+        "#,
+    )
+    .bind(sale_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut by_sale: HashMap<Uuid, Vec<UnpaidSaleItem>> = HashMap::with_capacity(sale_ids.len());
+    for row in rows {
+        by_sale
+            .entry(row.sale_id)
+            .or_default()
+            .push(UnpaidSaleItem {
+                id: row.id,
+                product_id: row.product_id,
+                product_name: row.product_name,
+                product_sku: row.product_sku,
+                unit_code: row.unit_code,
+                quantity: row.quantity,
+                unit_price: row.unit_price,
+            });
+    }
+
+    Ok(by_sale)
+}
+
+#[derive(sqlx::FromRow)]
+struct UnpaidSaleDebitNoteRow {
+    id: Uuid,
+    sale_id: Uuid,
+    doc_number: i64,
+    created_at: DateTime<Utc>,
+    unpaid_ratio: Decimal,
+    total: Decimal,
+}
+
+/// Load active (non-reversed) debit notes and their frozen price-adjustment
+/// items for a set of sales, ordered per sale by creation time and document
+/// number.
+pub async fn debit_notes_for_sales_in(
+    conn: &mut PgConnection,
+    customer_id: Uuid,
+    sale_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<UnpaidSaleDebitNote>>, RepoError> {
+    if sale_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows: Vec<UnpaidSaleDebitNoteRow> = sqlx::query_as(
+        r#"
+        SELECT dn.id,
+               dn.sale_id,
+               dn.doc_number,
+               dn.created_at,
+               dn.unpaid_ratio,
+               dn.total
+        FROM debit_notes dn
+        WHERE dn.customer_id = $1
+          AND dn.sale_id = ANY($2)
+          AND EXISTS (
+              SELECT 1
+              FROM journal_entries je
+              WHERE je.debit_note_id = dn.id
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM journal_entries rev
+                    WHERE rev.reverses_entry_id = je.id
+                )
+          )
+        ORDER BY dn.created_at ASC, dn.doc_number ASC
+        "#,
+    )
+    .bind(customer_id)
+    .bind(sale_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let debit_note_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let item_rows: Vec<ReceiptPriceAdjustmentItemRow> = sqlx::query_as(
+        r#"
+        SELECT debit_note_id,
+               product_name,
+               sku,
+               unit_code,
+               net_quantity,
+               previous_unit_price,
+               new_unit_price,
+               delta_amount
+        FROM debit_note_items
+        WHERE debit_note_id = ANY($1)
+        ORDER BY debit_note_id ASC, id ASC
+        "#,
+    )
+    .bind(&debit_note_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut items_by_note: HashMap<Uuid, Vec<ReceiptPriceAdjustmentItem>> =
+        HashMap::with_capacity(debit_note_ids.len());
+    for item in item_rows {
+        items_by_note
+            .entry(item.debit_note_id)
+            .or_default()
+            .push(ReceiptPriceAdjustmentItem {
+                product_name: item.product_name,
+                sku: item.sku,
+                unit_code: item.unit_code,
+                net_quantity: item.net_quantity,
+                previous_unit_price: item.previous_unit_price,
+                new_unit_price: item.new_unit_price,
+                delta_amount: item.delta_amount,
+            });
+    }
+
+    let mut by_sale: HashMap<Uuid, Vec<UnpaidSaleDebitNote>> =
+        HashMap::with_capacity(sale_ids.len());
+    for row in rows {
+        by_sale
+            .entry(row.sale_id)
+            .or_default()
+            .push(UnpaidSaleDebitNote {
+                id: row.id,
+                doc_number: row.doc_number,
+                created_at: row.created_at,
+                unpaid_ratio: row.unpaid_ratio,
+                total: row.total,
+                items: items_by_note.remove(&row.id).unwrap_or_default(),
+            });
+    }
+
+    Ok(by_sale)
 }
 
 /// A bounded window of AR ledger entries for a customer ordered strictly by

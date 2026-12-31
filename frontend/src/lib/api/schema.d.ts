@@ -618,6 +618,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/customers/{id}/unpaid-sales": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Customer's unpaid sales with each sale's frozen product line items and active debit notes. */
+        get: operations["customer_accounts_get_unpaid_sales"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customers/{id}/unpaid-sales/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render a customer's unpaid sales summary with product detail as A4 or 80mm PDF. */
+        get: operations["customer_accounts_get_unpaid_sales_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/expense-categories": {
         parameters: {
             query?: never;
@@ -3678,6 +3712,20 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        /** @description Summary of every unpaid sale for one customer, including product line items. */
+        CustomerUnpaidSalesResponse: {
+            /** Format: uuid */
+            customer_id: string;
+            customer_name: string;
+            customer_tax_id?: string | null;
+            /**
+             * @description Sum of what every unpaid sale still owes.
+             * @example 325.00
+             */
+            outstanding_total: string;
+            /** @description Unpaid sales ordered oldest first. */
+            sales: components["schemas"]["UnpaidSaleDetailResponse"][];
+        };
         DebitNoteItemResponse: {
             delta_amount: string;
             net_quantity: string;
@@ -6611,6 +6659,66 @@ export interface components {
             /** @example 1500.00 */
             total_debit: string;
         };
+        /** @description One active price-update debit note applied to an unpaid sale. */
+        UnpaidSaleDebitNoteResponse: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            doc_number: number;
+            /** Format: uuid */
+            id: string;
+            items: components["schemas"]["ReceiptPriceAdjustmentItemResponse"][];
+            /** @example 40.00 */
+            total: string;
+            /** @example 1.000000 */
+            unpaid_ratio: string;
+        };
+        /**
+         * @description One unpaid sale with its amounts, frozen product line items, and active
+         *     debit notes.
+         */
+        UnpaidSaleDetailResponse: {
+            /** @example 50.00 */
+            allocated: string;
+            /** @example 25.00 */
+            cancelled: string;
+            /** @example 250.00 */
+            charged: string;
+            /** Format: date-time */
+            completed_at: string;
+            debit_notes: components["schemas"]["UnpaidSaleDebitNoteResponse"][];
+            /**
+             * Format: int64
+             * @description Sequential human-readable document number of the sale.
+             */
+            doc_number?: number | null;
+            /**
+             * Format: date
+             * @description Optional payment due date (`YYYY-MM-DD`).
+             */
+            due_date?: string | null;
+            items: components["schemas"]["UnpaidSaleItemResponse"][];
+            /** @example 175.00 */
+            outstanding: string;
+            /** Format: uuid */
+            sale_id: string;
+        };
+        /** @description One frozen product line item belonging to an unpaid sale. */
+        UnpaidSaleItemResponse: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            product_id: string;
+            product_name: string;
+            product_sku?: string | null;
+            /** @example 2.5 */
+            quantity: string;
+            /** @example 250.00 */
+            subtotal: string;
+            unit_code: string;
+            /** @example 100.00 */
+            unit_price: string;
+        };
         /**
          * @description Direction allowed when updating prices on unpaid sales.
          * @enum {string}
@@ -8908,6 +9016,104 @@ export interface operations {
                 };
             };
             /** @description Unknown customer or receipt */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    customer_accounts_get_unpaid_sales: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Customer unpaid sales with product line items and active debit notes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerUnpaidSalesResponse"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    customer_accounts_get_unpaid_sales_pdf: {
+        parameters: {
+            query?: {
+                /** @description Paper format: `a4` (default) or `ticket80`. */
+                format?: components["schemas"]["PdfFormat"];
+                /** @description Response disposition: `inline` (default) or `attachment`. */
+                disposition?: components["schemas"]["PdfDisposition"];
+                /** @description Document language override: `en` or `es` (defaults to store settings). */
+                lang?: components["schemas"]["AppLocale"];
+            };
+            header?: never;
+            path: {
+                /** @description Customer ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Customer unpaid sales summary PDF */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pdf": unknown;
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown customer */
             404: {
                 headers: {
                     [name: string]: unknown;

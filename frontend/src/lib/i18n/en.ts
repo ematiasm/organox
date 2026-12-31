@@ -1594,6 +1594,28 @@ export const en = {
 			creditInFavor: 'Credit in favor',
 			noPendingCredit: 'No open sales are pending a price update in this credit balance.'
 		},
+		unpaidSales: {
+			button: 'Unpaid sales',
+			buttonWithCount: 'Unpaid sales ({count})',
+			title: 'Unpaid sales',
+			description: 'Open sales with product details ready to print or download.',
+			loading: 'Loading unpaid sales…',
+			loadFailed: 'Could not load unpaid sales.',
+			empty: 'This customer has no unpaid sales.',
+			summaryCount_one: '{count} unpaid sale',
+			summaryCount_other: '{count} unpaid sales',
+			totalDue: 'Total due',
+			charged: 'Charged',
+			credited: 'Credited',
+			paid: 'Paid',
+			balanceDue: 'Balance due',
+			item: 'Item',
+			qty: 'Qty',
+			unitPrice: 'Unit price',
+			noItems: 'No product lines recorded on this sale.',
+			debitNotesHeading: 'Price updates (debit notes)',
+			pdfFilenamePrefix: 'unpaid-sales'
+		},
 		supplier: {
 			negativeHint: 'Credit with supplier',
 			positiveHint: 'We owe supplier',
