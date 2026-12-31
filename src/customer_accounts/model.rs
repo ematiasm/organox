@@ -170,6 +170,61 @@ pub struct SaleOutstanding {
     pub outstanding: Decimal,
 }
 
+/// Frozen product line item belonging to an unpaid sale.
+#[derive(Debug, Clone)]
+pub struct UnpaidSaleItem {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub product_sku: Option<String>,
+    pub unit_code: String,
+    pub quantity: Decimal,
+    pub unit_price: Decimal,
+}
+
+impl UnpaidSaleItem {
+    /// Line subtotal rounded half-away-from-zero to cents.
+    pub fn subtotal(&self) -> Decimal {
+        crate::money::line_subtotal(self.quantity, self.unit_price)
+    }
+}
+
+/// One active price-update debit note applied to an unpaid sale.
+#[derive(Debug, Clone)]
+pub struct UnpaidSaleDebitNote {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub created_at: DateTime<Utc>,
+    pub unpaid_ratio: Decimal,
+    pub total: Decimal,
+    pub items: Vec<ReceiptPriceAdjustmentItem>,
+}
+
+/// One unpaid sale paired with its frozen product line items and active debit notes.
+#[derive(Debug, Clone)]
+pub struct UnpaidSaleDetail {
+    pub sale_id: Uuid,
+    pub doc_number: Option<i64>,
+    pub completed_at: DateTime<Utc>,
+    pub due_date: Option<NaiveDate>,
+    pub charged: Decimal,
+    pub cancelled: Decimal,
+    pub allocated: Decimal,
+    pub outstanding: Decimal,
+    pub items: Vec<UnpaidSaleItem>,
+    pub debit_notes: Vec<UnpaidSaleDebitNote>,
+}
+
+/// Summary of every unpaid sale for one customer, including product line items.
+#[derive(Debug, Clone)]
+pub struct CustomerUnpaidSalesSummary {
+    pub customer_id: Uuid,
+    pub customer_name: String,
+    pub customer_tax_id: Option<String>,
+    pub outstanding_total: Decimal,
+    pub sales: Vec<UnpaidSaleDetail>,
+}
+
 /// One ledger line paired with the customer's running balance immediately after it.
 #[derive(Debug, Clone)]
 pub struct AccountStatementEntry {

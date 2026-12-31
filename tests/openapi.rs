@@ -1830,3 +1830,168 @@ fn debit_note_pdf_endpoint_query_parameters_responses_and_schemas_are_documented
         "200 response must document application/pdf"
     );
 }
+
+#[test]
+fn customer_unpaid_sales_endpoints_and_schemas_are_documented() {
+    let doc = spec_json();
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    let list = paths
+        .get("/api/v1/customers/{id}/unpaid-sales")
+        .and_then(|entry| entry.get("get"))
+        .expect("missing GET /api/v1/customers/{id}/unpaid-sales");
+    assert_eq!(list["operationId"], "customer_accounts_get_unpaid_sales");
+    let tags = list["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|tag| tag == "customer_accounts"),
+        "GET /api/v1/customers/{{id}}/unpaid-sales must be tagged under customer_accounts"
+    );
+    let parameters = list["parameters"].as_array().expect("parameters");
+    let path_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "path")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    assert_eq!(path_names, vec!["id"]);
+    for status in ["200", "401", "404"] {
+        assert!(
+            !list["responses"][status].is_null(),
+            "GET /api/v1/customers/{{id}}/unpaid-sales missing {status} response"
+        );
+    }
+    assert_eq!(
+        list["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/CustomerUnpaidSalesResponse",
+        "GET /api/v1/customers/{{id}}/unpaid-sales 200 response must reference CustomerUnpaidSalesResponse"
+    );
+
+    let pdf = paths
+        .get("/api/v1/customers/{id}/unpaid-sales/pdf")
+        .and_then(|entry| entry.get("get"))
+        .expect("missing GET /api/v1/customers/{id}/unpaid-sales/pdf");
+    assert_eq!(pdf["operationId"], "customer_accounts_get_unpaid_sales_pdf");
+    let tags = pdf["tags"].as_array().expect("tags array");
+    assert!(
+        tags.iter().any(|tag| tag == "customer_accounts"),
+        "GET /api/v1/customers/{{id}}/unpaid-sales/pdf must be tagged under customer_accounts"
+    );
+    let parameters = pdf["parameters"].as_array().expect("parameters");
+    let query_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "query")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    for name in ["format", "disposition", "lang"] {
+        assert!(
+            query_names.contains(&name),
+            "GET /api/v1/customers/{{id}}/unpaid-sales/pdf missing query parameter {name}"
+        );
+    }
+    let path_names: Vec<&str> = parameters
+        .iter()
+        .filter(|param| param["in"] == "path")
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    assert_eq!(path_names, vec!["id"]);
+    for status in ["200", "400", "401", "404"] {
+        assert!(
+            !pdf["responses"][status].is_null(),
+            "GET /api/v1/customers/{{id}}/unpaid-sales/pdf missing {status} response"
+        );
+    }
+    assert!(
+        !pdf["responses"]["200"]["content"]["application/pdf"].is_null(),
+        "GET /api/v1/customers/{{id}}/unpaid-sales/pdf 200 response must document application/pdf"
+    );
+
+    let schemas = &doc["components"]["schemas"];
+    for name in [
+        "CustomerUnpaidSalesResponse",
+        "UnpaidSaleDetailResponse",
+        "UnpaidSaleItemResponse",
+        "UnpaidSaleDebitNoteResponse",
+    ] {
+        assert!(!schemas[name].is_null(), "missing OpenAPI schema {name}");
+    }
+    for field in [
+        "customer_id",
+        "customer_name",
+        "customer_tax_id",
+        "outstanding_total",
+        "sales",
+    ] {
+        assert!(
+            !schemas["CustomerUnpaidSalesResponse"]["properties"][field].is_null(),
+            "CustomerUnpaidSalesResponse.{field} missing"
+        );
+    }
+    for field in [
+        "sale_id",
+        "doc_number",
+        "completed_at",
+        "due_date",
+        "charged",
+        "cancelled",
+        "allocated",
+        "outstanding",
+        "items",
+        "debit_notes",
+    ] {
+        assert!(
+            !schemas["UnpaidSaleDetailResponse"]["properties"][field].is_null(),
+            "UnpaidSaleDetailResponse.{field} missing"
+        );
+    }
+    for field in [
+        "id",
+        "product_id",
+        "product_name",
+        "product_sku",
+        "unit_code",
+        "quantity",
+        "unit_price",
+        "subtotal",
+    ] {
+        assert!(
+            !schemas["UnpaidSaleItemResponse"]["properties"][field].is_null(),
+            "UnpaidSaleItemResponse.{field} missing"
+        );
+    }
+    for field in [
+        "id",
+        "doc_number",
+        "created_at",
+        "unpaid_ratio",
+        "total",
+        "items",
+    ] {
+        assert!(
+            !schemas["UnpaidSaleDebitNoteResponse"]["properties"][field].is_null(),
+            "UnpaidSaleDebitNoteResponse.{field} missing"
+        );
+    }
+    for (schema_name, fields) in [
+        ("CustomerUnpaidSalesResponse", &["outstanding_total"][..]),
+        (
+            "UnpaidSaleDetailResponse",
+            &["charged", "cancelled", "allocated", "outstanding"][..],
+        ),
+        (
+            "UnpaidSaleItemResponse",
+            &["quantity", "unit_price", "subtotal"][..],
+        ),
+        (
+            "UnpaidSaleDebitNoteResponse",
+            &["unpaid_ratio", "total"][..],
+        ),
+    ] {
+        for field in fields {
+            let raw = serde_json::to_string(&schemas[schema_name]["properties"][field])
+                .unwrap_or_else(|_| panic!("{schema_name}.{field} missing"));
+            assert!(
+                raw.contains("\"string\"") && !raw.contains("\"number\""),
+                "{schema_name}.{field} must be documented as string: {raw}"
+            );
+        }
+    }
+}

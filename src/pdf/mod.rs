@@ -15,6 +15,7 @@ pub mod sales;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod treasury;
+pub mod unpaid_sales;
 pub mod world;
 
 pub use format::{

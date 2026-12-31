@@ -584,6 +584,34 @@ impl PdfLabels {
     pub fn document_type_other(&self) -> &'static str {
         self.pick("Other", "Otro")
     }
+
+    pub fn unpaid_sales_summary_title(&self) -> &'static str {
+        self.pick("Unpaid sales summary", "Resumen de ventas impagas")
+    }
+
+    pub fn unpaid_sales_count(&self) -> &'static str {
+        self.pick("Unpaid sales", "Ventas impagas")
+    }
+
+    pub fn charged(&self) -> &'static str {
+        self.pick("Charged", "Cargado")
+    }
+
+    pub fn credited(&self) -> &'static str {
+        self.pick("Credited", "Acreditado")
+    }
+
+    pub fn balance_due(&self) -> &'static str {
+        self.pick("Balance due", "Saldo pendiente")
+    }
+
+    pub fn total_due(&self) -> &'static str {
+        self.pick("Total due", "Total adeudado")
+    }
+
+    pub fn no_unpaid_sales(&self) -> &'static str {
+        self.pick("No unpaid sales.", "No hay ventas impagas.")
+    }
 }
 
 #[cfg(test)]
@@ -748,5 +776,28 @@ mod tests {
         assert_eq!(es.employer_signature(), "Firma del empleador");
         assert_eq!(en.employee_signature(), "Employee signature");
         assert_eq!(es.employee_signature(), "Firma del empleado");
+    }
+
+    #[test]
+    fn unpaid_sales_labels_are_localized() {
+        let en = PdfLabels::new(AppLocale::En);
+        let es = PdfLabels::new(AppLocale::Es);
+
+        assert_eq!(en.unpaid_sales_summary_title(), "Unpaid sales summary");
+        assert_eq!(es.unpaid_sales_summary_title(), "Resumen de ventas impagas");
+        assert_eq!(en.unpaid_sales_count(), "Unpaid sales");
+        assert_eq!(es.unpaid_sales_count(), "Ventas impagas");
+        assert_eq!(en.charged(), "Charged");
+        assert_eq!(es.charged(), "Cargado");
+        assert_eq!(en.credited(), "Credited");
+        assert_eq!(es.credited(), "Acreditado");
+        assert_eq!(en.paid(), "Paid");
+        assert_eq!(es.paid(), "Pagado");
+        assert_eq!(en.balance_due(), "Balance due");
+        assert_eq!(es.balance_due(), "Saldo pendiente");
+        assert_eq!(en.total_due(), "Total due");
+        assert_eq!(es.total_due(), "Total adeudado");
+        assert_eq!(en.no_unpaid_sales(), "No unpaid sales.");
+        assert_eq!(es.no_unpaid_sales(), "No hay ventas impagas.");
     }
 }

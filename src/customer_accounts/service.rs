@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::accounts::{AmountError, IdempotencyKeyError, LIST_MAX_LIMIT, STATEMENT_MAX_LIMIT};
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, ReceiptDetail, ReceiptLogItem, ReceivablesSummary,
-    StatementOrder,
+    AccountStatement, AccountStatementEntry, CustomerUnpaidSalesSummary, ReceiptDetail,
+    ReceiptLogItem, ReceivablesSummary, StatementOrder, UnpaidSaleDetail,
 };
 use crate::customer_accounts::repository::{self, RepoError};
 use crate::debit_notes::model::{DebitNoteDetail, DebitNoteTriggerSource};
@@ -868,5 +868,65 @@ pub async fn receivables(
         aging: totals.aging,
         items,
         items_total: totals.items_total,
+    })
+}
+
+/// Summary of every unpaid sale for one customer, paired with each sale's
+/// frozen product line items and active debit notes in a single repeatable-read
+/// snapshot.
+pub async fn get_unpaid_sales_summary(
+    pool: &PgPool,
+    customer_id: Uuid,
+) -> Result<CustomerUnpaidSalesSummary, ReceiptsError> {
+    let mut tx = begin_read_snapshot(pool).await?;
+
+    let Some((customer_name, customer_tax_id)) =
+        repository::customer_identity_in(&mut tx, customer_id).await?
+    else {
+        return Err(ReceiptsError::CustomerNotFound);
+    };
+
+    let outstanding_sales = repository::outstanding_by_sale_in(&mut tx, customer_id).await?;
+    let sale_ids: Vec<Uuid> = outstanding_sales.iter().map(|s| s.sale_id).collect();
+    let mut items_by_sale = repository::sale_items_for_sales_in(&mut tx, &sale_ids).await?;
+    let mut debit_notes_by_sale =
+        repository::debit_notes_for_sales_in(&mut tx, customer_id, &sale_ids).await?;
+    tx.commit().await?;
+
+    let outstanding_total = outstanding_sales
+        .iter()
+        .try_fold(Decimal::ZERO, |acc, sale| acc.checked_add(sale.outstanding))
+        .ok_or_else(|| {
+            ReceiptsError::InternalText("unpaid sales outstanding total overflowed".to_string())
+        })?;
+
+    let sales = outstanding_sales
+        .into_iter()
+        .map(|sale| {
+            let items = items_by_sale.remove(&sale.sale_id).unwrap_or_default();
+            let debit_notes = debit_notes_by_sale
+                .remove(&sale.sale_id)
+                .unwrap_or_default();
+            UnpaidSaleDetail {
+                sale_id: sale.sale_id,
+                doc_number: sale.doc_number,
+                completed_at: sale.completed_at,
+                due_date: sale.due_date,
+                charged: sale.charged,
+                cancelled: sale.cancelled,
+                allocated: sale.allocated,
+                outstanding: sale.outstanding,
+                items,
+                debit_notes,
+            }
+        })
+        .collect();
+
+    Ok(CustomerUnpaidSalesSummary {
+        customer_id,
+        customer_name,
+        customer_tax_id,
+        outstanding_total: crate::money::round_money(outstanding_total),
+        sales,
     })
 }

@@ -23,8 +23,10 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::AuthUser;
 use crate::customer_accounts::model::{
-    AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind, ReceiptDetail,
-    ReceiptLogItem, ReceivableCustomer, ReceivablesSummary, SaleOutstanding, StatementOrder,
+    AccountStatement, AccountStatementEntry, AgingBuckets, CustomerAccountEntryKind,
+    CustomerUnpaidSalesSummary, ReceiptDetail, ReceiptLogItem, ReceivableCustomer,
+    ReceivablesSummary, SaleOutstanding, StatementOrder, UnpaidSaleDebitNote, UnpaidSaleDetail,
+    UnpaidSaleItem,
 };
 use crate::customer_accounts::service::{self, CollectedReceipt, ReceiptsError, RefundedCredit};
 use crate::error::AppError;
@@ -33,6 +35,11 @@ use crate::extract::{AppJson, AppPath, AppQuery};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/customers/{id}/account", get(get_account_statement))
+        .route("/customers/{id}/unpaid-sales", get(get_unpaid_sales))
+        .route(
+            "/customers/{id}/unpaid-sales/pdf",
+            get(get_unpaid_sales_pdf),
+        )
         .route(
             "/customers/{id}/receipts",
             get(list_receipts).post(collect_receipt),
@@ -286,6 +293,70 @@ pub struct OutstandingSaleResponse {
     pub allocated: String,
     #[schema(value_type = String, example = "100.00")]
     pub outstanding: String,
+}
+
+/// One frozen product line item belonging to an unpaid sale.
+#[derive(Serialize, ToSchema)]
+pub struct UnpaidSaleItemResponse {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub product_sku: Option<String>,
+    pub unit_code: String,
+    #[schema(value_type = String, example = "2.5")]
+    pub quantity: String,
+    #[schema(value_type = String, example = "100.00")]
+    pub unit_price: String,
+    #[schema(value_type = String, example = "250.00")]
+    pub subtotal: String,
+}
+
+/// One active price-update debit note applied to an unpaid sale.
+#[derive(Serialize, ToSchema)]
+pub struct UnpaidSaleDebitNoteResponse {
+    pub id: Uuid,
+    pub doc_number: i64,
+    pub created_at: DateTime<Utc>,
+    #[schema(value_type = String, example = "1.000000")]
+    pub unpaid_ratio: String,
+    #[schema(value_type = String, example = "40.00")]
+    pub total: String,
+    pub items: Vec<ReceiptPriceAdjustmentItemResponse>,
+}
+
+/// One unpaid sale with its amounts, frozen product line items, and active
+/// debit notes.
+#[derive(Serialize, ToSchema)]
+pub struct UnpaidSaleDetailResponse {
+    pub sale_id: Uuid,
+    /// Sequential human-readable document number of the sale.
+    pub doc_number: Option<i64>,
+    pub completed_at: DateTime<Utc>,
+    /// Optional payment due date (`YYYY-MM-DD`).
+    pub due_date: Option<NaiveDate>,
+    #[schema(value_type = String, example = "250.00")]
+    pub charged: String,
+    #[schema(value_type = String, example = "25.00")]
+    pub cancelled: String,
+    #[schema(value_type = String, example = "50.00")]
+    pub allocated: String,
+    #[schema(value_type = String, example = "175.00")]
+    pub outstanding: String,
+    pub items: Vec<UnpaidSaleItemResponse>,
+    pub debit_notes: Vec<UnpaidSaleDebitNoteResponse>,
+}
+
+/// Summary of every unpaid sale for one customer, including product line items.
+#[derive(Serialize, ToSchema)]
+pub struct CustomerUnpaidSalesResponse {
+    pub customer_id: Uuid,
+    pub customer_name: String,
+    pub customer_tax_id: Option<String>,
+    /// Sum of what every unpaid sale still owes.
+    #[schema(value_type = String, example = "325.00")]
+    pub outstanding_total: String,
+    /// Unpaid sales ordered oldest first.
+    pub sales: Vec<UnpaidSaleDetailResponse>,
 }
 
 /// One product line in a pending unpaid-sale price-update preview.
@@ -825,6 +896,84 @@ async fn get_receipt_pdf(
     ))
 }
 
+/// Customer's unpaid sales with each sale's frozen product line items and active debit notes.
+#[utoipa::path(
+    get,
+    operation_id = "customer_accounts_get_unpaid_sales",
+    path = "/api/v1/customers/{id}/unpaid-sales",
+    tag = "customer_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Customer ID"),
+    ),
+    responses(
+        (status = 200, description = "Customer unpaid sales with product line items and active debit notes", body = CustomerUnpaidSalesResponse),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown customer", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_unpaid_sales(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+) -> Result<Json<CustomerUnpaidSalesResponse>, AppError> {
+    let summary = service::get_unpaid_sales_summary(&state.pool, id).await?;
+    Ok(Json(to_unpaid_sales_response(summary)))
+}
+
+/// Render a customer's unpaid sales summary with product detail as A4 or 80mm PDF.
+#[utoipa::path(
+    get,
+    operation_id = "customer_accounts_get_unpaid_sales_pdf",
+    path = "/api/v1/customers/{id}/unpaid-sales/pdf",
+    tag = "customer_accounts",
+    params(
+        ("id" = Uuid, Path, description = "Customer ID"),
+        crate::pdf::PdfQuery,
+    ),
+    responses(
+        (status = 200, description = "Customer unpaid sales summary PDF", content_type = "application/pdf"),
+        (status = 400, description = "Invalid query parameter", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 401, description = "No session", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+        (status = 404, description = "Unknown customer", body = crate::openapi::Problem,
+         content_type = "application/problem+json"),
+    )
+)]
+async fn get_unpaid_sales_pdf(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    AppPath(id): AppPath<Uuid>,
+    AppQuery(query): AppQuery<crate::pdf::PdfQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let summary = service::get_unpaid_sales_summary(&state.pool, id).await?;
+    let context = crate::pdf::resolve_pdf_context(&state.pool, query.lang).await?;
+    let bytes = crate::pdf::unpaid_sales::render_unpaid_sales_pdf(
+        &summary,
+        &context,
+        query.format(),
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, customer_id = %id, "failed to render unpaid sales PDF");
+        AppError::Internal("failed to render unpaid sales PDF".to_string())
+    })?;
+
+    let prefix = match context.locale {
+        crate::settings::model::AppLocale::En => "unpaid-sales",
+        crate::settings::model::AppLocale::Es => "ventas-impagas",
+    };
+    let filename = format!("{prefix}-{}", summary.customer_name);
+    Ok(crate::pdf::pdf_response(
+        bytes,
+        &filename,
+        query.disposition(),
+    ))
+}
+
 /// Accounts receivable report across customers with an open position.
 ///
 /// Lists customers whose `balance != 0` or `available_credit != 0`, ordered by
@@ -988,6 +1137,76 @@ fn to_pending_price_update_response(
             .items
             .into_iter()
             .map(to_pending_item_response)
+            .collect(),
+    }
+}
+
+fn to_unpaid_sale_item(item: UnpaidSaleItem) -> UnpaidSaleItemResponse {
+    let subtotal = item.subtotal();
+    UnpaidSaleItemResponse {
+        id: item.id,
+        product_id: item.product_id,
+        product_name: item.product_name,
+        product_sku: item.product_sku,
+        unit_code: item.unit_code,
+        quantity: crate::money::format_quantity(item.quantity),
+        unit_price: format_money(item.unit_price),
+        subtotal: format_money(subtotal),
+    }
+}
+
+fn to_unpaid_sale_debit_note(note: UnpaidSaleDebitNote) -> UnpaidSaleDebitNoteResponse {
+    UnpaidSaleDebitNoteResponse {
+        id: note.id,
+        doc_number: note.doc_number,
+        created_at: note.created_at,
+        unpaid_ratio: format_ratio(note.unpaid_ratio),
+        total: format_money(note.total),
+        items: note
+            .items
+            .into_iter()
+            .map(|item| ReceiptPriceAdjustmentItemResponse {
+                product_name: item.product_name,
+                sku: item.sku,
+                unit_code: item.unit_code,
+                net_quantity: crate::money::format_quantity(item.net_quantity),
+                previous_unit_price: format_money(item.previous_unit_price),
+                new_unit_price: format_money(item.new_unit_price),
+                delta_amount: format_money(item.delta_amount),
+            })
+            .collect(),
+    }
+}
+
+fn to_unpaid_sale_detail(sale: UnpaidSaleDetail) -> UnpaidSaleDetailResponse {
+    UnpaidSaleDetailResponse {
+        sale_id: sale.sale_id,
+        doc_number: sale.doc_number,
+        completed_at: sale.completed_at,
+        due_date: sale.due_date,
+        charged: format_money(sale.charged),
+        cancelled: format_money(sale.cancelled),
+        allocated: format_money(sale.allocated),
+        outstanding: format_money(sale.outstanding),
+        items: sale.items.into_iter().map(to_unpaid_sale_item).collect(),
+        debit_notes: sale
+            .debit_notes
+            .into_iter()
+            .map(to_unpaid_sale_debit_note)
+            .collect(),
+    }
+}
+
+fn to_unpaid_sales_response(summary: CustomerUnpaidSalesSummary) -> CustomerUnpaidSalesResponse {
+    CustomerUnpaidSalesResponse {
+        customer_id: summary.customer_id,
+        customer_name: summary.customer_name,
+        customer_tax_id: summary.customer_tax_id,
+        outstanding_total: format_money(summary.outstanding_total),
+        sales: summary
+            .sales
+            .into_iter()
+            .map(to_unpaid_sale_detail)
             .collect(),
     }
 }
