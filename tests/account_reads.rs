@@ -2940,17 +2940,11 @@ async fn unpaid_sales_summary_includes_active_debit_notes_and_excludes_reversed(
         Some(json!({})),
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "emit reversed DN: {reversed_emitted}"
-    );
+    assert_eq!(status, StatusCode::CREATED, "emit reversed DN");
     let reversed_dn_id = reversed_emitted["debit_notes"][0]["id"]
         .as_str()
         .expect("reversed DN id");
-    let reversed_dn_doc_number = reversed_emitted["debit_notes"][0]["doc_number"]
-        .as_i64()
-        .expect("reversed DN doc number");
+    assert!(reversed_emitted["debit_notes"][0]["doc_number"].is_i64());
 
     let (status, active_summary) = send(
         &app,
@@ -2960,11 +2954,7 @@ async fn unpaid_sales_summary_includes_active_debit_notes_and_excludes_reversed(
         None,
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "active unpaid sales: {active_summary}"
-    );
+    assert_eq!(status, StatusCode::OK, "active unpaid sales");
     assert_eq!(active_summary["outstanding_total"], "240.00");
     let sale = active_summary["sales"]
         .as_array()
@@ -2974,14 +2964,21 @@ async fn unpaid_sales_summary_includes_active_debit_notes_and_excludes_reversed(
         .expect("active sale");
     assert_eq!(sale["charged"], "240.00");
     assert_eq!(sale["outstanding"], "240.00");
-    let debit_notes = sale["debit_notes"]
+    let applied_notes = sale["debit_notes"]
         .as_array()
         .expect("active debit_notes array");
-    assert_eq!(debit_notes.len(), 1, "active summary: {active_summary}");
-    let note = &debit_notes[0];
+    assert_eq!(
+        applied_notes.len(),
+        1,
+        "expected one active adjustment note"
+    );
+    let note = &applied_notes[0];
     assert_eq!(note["id"], active_dn_id);
     assert_eq!(note["doc_number"], active_dn_doc_number);
-    assert!(note["created_at"].is_string(), "created_at: {note}");
+    assert!(
+        note["created_at"].is_string(),
+        "created_at must be a string"
+    );
     assert_eq!(note["unpaid_ratio"], "1.000000");
     assert_eq!(note["total"], "40.00");
     let items = note["items"].as_array().expect("debit note items");
@@ -3012,11 +3009,7 @@ async fn unpaid_sales_summary_includes_active_debit_notes_and_excludes_reversed(
         None,
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "reversed unpaid sales: {reversed_summary}"
-    );
+    assert_eq!(status, StatusCode::OK, "reversed unpaid sales");
     assert_eq!(reversed_summary["outstanding_total"], "200.00");
     let reversed_sale_row = reversed_summary["sales"]
         .as_array()
@@ -3028,8 +3021,6 @@ async fn unpaid_sales_summary_includes_active_debit_notes_and_excludes_reversed(
     assert_eq!(
         reversed_sale_row["debit_notes"],
         json!([]),
-        "reversed DN {} (doc {}) must be excluded: {reversed_summary}",
-        reversed_dn_id,
-        reversed_dn_doc_number
+        "reversed adjustment note must be excluded"
     );
 }
